@@ -36,6 +36,7 @@ code comes from them.
 4. Lay out Today's Answered today rows as the shared receipt.
 5. Typecheck against SDK 0.6.157, the SDK bb 0.50.1 bundles, and add it to CI.
 6. Version 0.3.0, the changelog, this document and the install notes.
+7. SECURITY.md: what Team stores and how answers are attributed.
 
 ## What the candidate fixes
 
