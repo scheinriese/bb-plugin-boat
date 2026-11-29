@@ -323,20 +323,20 @@ test("tray and strip redlines match the handoff tokens in dark and light", () =>
     assert.ok(start >= 0, selector);
     return css.slice(start, css.indexOf("}", start));
   };
-  const dark = block(".dark .team-ask-tray,\n.dark .team-ask-strip");
+  const dark = block(".dark .team-page,\n.dark .team-ask-tray,\n.dark .team-ask-strip");
   for (const [token, hex] of [
     ["surface", "#181818"], ["border", "#313131"], ["hairline", "#242424"], ["ink", "#ededed"],
     ["meta", "#8a8a8a"], ["amber", "#f0b135"], ["green", "#5bd08a"], ["link", "#7aa2e0"],
     ["button-border", "#333333"], ["primary", "#e6e6e6"],
   ])
     assert.match(dark, new RegExp(`--tt-${token}: ${hex};`), `dark ${token}`);
-  const light = block(".team-ask-tray,\n.team-ask-strip");
+  const light = block(".team-page,\n.team-ask-tray,\n.team-ask-strip");
   for (const [token, hex] of [
     ["surface", "#f9f9f9"], ["border", "#dfdfdf"], ["hairline", "#e9e9e9"], ["meta", "#707070"],
     ["amber", "#b45309"], ["button-border", "#8f8f8f"],
   ])
     assert.match(light, new RegExp(`--tt-${token}: ${hex};`), `light ${token}`);
-  assert.match(light, /max-width: 720px;/);
+  assert.match(css, /\n\.team-ask-tray,\n\.team-ask-strip \{\n  width: 100%;\n  max-width: 720px;/);
   assert.match(block(".team-ask-tray"), /border-radius: 10px;/);
   assert.match(block(".team-tray-head"), /gap: 8px;\s*padding: 10px 14px;/);
   assert.match(block(".team-ask-tray .team-ask"), /padding: 12px 14px;/);

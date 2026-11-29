@@ -390,7 +390,7 @@ function AskReceipt({
       : "Answered");
   const held = heldSeconds(ask, now);
   return (
-    <div className="team-receipt" data-held={held ? "" : undefined}>
+    <div className="team-receipt team-receipt-row" data-held={held ? "" : undefined}>
       <Icon
         name={held ? "Clock" : "Check"}
         className="team-receipt-icon size-3.5"
