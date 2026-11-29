@@ -9,3 +9,17 @@ Approval applies to the exact task generation and GitHub snapshot. Harbormaster 
 The UI uses bb's native pending-interaction frame. The SDK controls its header, requester attribution and scroll limits. Keyboard hints use the current bb bindings.
 
 Shipping uses the existing guarded service path. Before requesting approval it reads diff counts and checks rebase feasibility in a disposable clone with hooks disabled. It does not fetch, checkout or rebase the task checkout. Test counts are shown only when supplied by verified execution evidence; agent prose does not constitute independently run tests.
+
+Team's Merge… action uses this same request and renderer in the task chat.
+Choosing the Team option only records the handoff, including its surface and
+provenance. Team tokens cannot authorize a merge. The shared approval also
+checks the ask's revision; cancellation or changed work requires a new request.
+The ask records approval only after the shared confirmation passes its checks,
+and records a merged receipt only after GitHub confirms the outcome. A queued
+or unverified merge keeps the task open and raises an outcome-check incident.
+
+For an isolated interactive example-day preview, build the plugin, then run
+`HOST=0.0.0.0 PORT=4186 node scripts/team-preview-server.mjs` and open
+`/?scene=merge-flow` (add `&theme=light` for light). The preview renders the
+production components with fictional fixtures and simulates the outcome locally;
+it never contacts bb, GitHub or a provider.

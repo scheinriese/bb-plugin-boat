@@ -28,6 +28,14 @@ await build({
     },
   ],
 });
+await build({
+  entryPoints: ["scripts/team-merge-preview.tsx"], outfile: join(dir, "merge-preview.js"),
+  bundle: true, platform: "browser", format: "esm", loader: { ".css": "empty" }, logLevel: "silent",
+  plugins: [{ name: "merge-demo-host", setup(builder) {
+    builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, (args) =>
+      args.importer === shim ? undefined : { path: resolve("test/fixtures/team-merge-preview-sdk.tsx") });
+  } }],
+});
 const { renderScene, TEAM_PREVIEW_SCENES } = await import(
   pathToFileURL(join(dir, "render.mjs")).href
 );
@@ -45,6 +53,11 @@ createServer((req, res) => {
   if (url.pathname === "/ask-nora.js") {
     res.setHeader("Content-Type", "text/javascript");
     res.end(readFileSync(join(dir, "ask-nora.js")));
+    return;
+  }
+  if (url.pathname === "/merge-preview.js") {
+    res.setHeader("Content-Type", "text/javascript");
+    res.end(readFileSync(join(dir, "merge-preview.js")));
     return;
   }
   if (url.pathname === "/app.css") {

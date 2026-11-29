@@ -13,6 +13,7 @@ const TRAY_MOMENTS: Record<string, string> = {
 };
 export const TEAM_PREVIEW_SCENES = [
   "ask-nora",
+  "merge-flow",
   "today",
   "board",
   "tray",
@@ -78,6 +79,7 @@ export function renderScene(scene: string, card = false) {
       },
     ]);
   const state = engine.state();
+  if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
   const count = engine.sidebar()!.yourMove.count;
