@@ -538,3 +538,86 @@ test("wall timeout expires with an incident and wake; declared wait resumes; tre
   assert.equal(engine.store.list("incident").length, 1);
   assert.ok(engine.store.list("receipt").some((r) => r.kind === "result"));
 });
+
+function heldSend(fixture = setup()) {
+  const { engine, lead, chief } = fixture;
+  const work = engine.assign(assignmentInputSchema.parse({
+    assignee: lead.id, mode: "work", title: "Book service", brief: "Ask before sending",
+    doneWhen: "Booking receipt checked",
+  }), chief.id, "home-chief");
+  let k = ask(engine, lead, {
+    assignmentId: work.id, threadId: "booking-chat",
+    options: [{ ...option, tier: "confirm" }],
+    scope: { actionClass: "external-send", targets: ["garage"],
+      members: [lead.id], uses: 1, expiresAt: "2026-11-27T09:00:00Z" },
+  });
+  k = engine.answer(answer(k)).ask;
+  const token = engine.openConfirm(k.id, k.revision);
+  k = engine.confirm(k.id, k.revision, token.confirmToken);
+  return { ...fixture, k, grant: engine.store.list("grant").at(-1)!, token };
+}
+
+test("Cancel restores a held send without a send, member pause or incident; a fresh answer needs confirmation", () => {
+  const { engine, lead, k, grant, clock, token } = heldSend();
+  clock("2026-11-26T09:00:18Z");
+  assert.throws(() => engine.cancelHeldSend(k.id, k.revision - 1), /changed/);
+  const restored = engine.cancelHeldSend(k.id, k.revision);
+  assert.equal(restored.state, "open");
+  assert.equal(restored.answer, null);
+  assert.equal(engine.store.get("assignment", restored.assignmentId!).status, "needs-user");
+  assert.equal(restored.after.heldUntil, null);
+  assert.equal(restored.after.revocable, false);
+  assert.equal(engine.store.get("member", lead.id).status, "active");
+  assert.equal(engine.store.list("incident").length, 0);
+  clock("2026-11-26T09:00:31Z");
+  assert.throws(() => engine.useGrant(grant.id, lead.id, "external-send", "garage"), /No active grant/);
+  assert.throws(() => engine.effectRan(k.id, lead.id, "Not sent"), /grant|applied/);
+  assert.throws(() => engine.confirm(k.id, k.revision - 1, token.confirmToken), /changed/);
+  const again = engine.answer(answer(restored)).ask;
+  assert.equal(again.state, "confirming");
+  const fresh = engine.openConfirm(again.id, again.revision);
+  engine.confirm(again.id, again.revision, fresh.confirmToken);
+  assert.throws(() => engine.effectRan(k.id, lead.id, "Not sent"), /grant/);
+});
+
+test("Cancel and the send claim race deterministically at the hold boundary", () => {
+  for (const first of ["cancel", "send"]) {
+    const { engine, k, grant, lead, clock } = heldSend();
+    clock(grant.notBefore);
+    const cancel = () => engine.cancelHeldSend(k.id, k.revision);
+    const send = () => engine.useGrant(grant.id, lead.id, "external-send", "garage");
+    if (first === "cancel") {
+      cancel();
+      assert.throws(send, /No active grant/);
+      assert.equal(engine.store.get("ask", k.id).state, "open");
+    } else {
+      send();
+      assert.throws(cancel, /started or changed/);
+      assert.throws(send, /No active grant/, "a send is claimed only once");
+      const receipt = engine.effectRan(k.id, lead.id, "Delivery checked");
+      clock("2026-11-26T09:01:00Z");
+      assert.deepEqual(engine.effectRan(k.id, lead.id, "Delivery checked again"), receipt);
+    }
+    assert.equal(engine.store.list("incident").length, 0);
+  }
+});
+
+test("restart during hold preserves the deadline, cancellation and single send claim", () => {
+  for (const cancel of [true, false]) {
+    const { engine: old, k, grant, lead, clock } = heldSend();
+    let at = "2026-11-26T09:00:15Z";
+    // Reconstruct from persisted SQLite records, with no in-memory timer.
+    const engine = new TeamEngine(old.store, () => {}, () => new Date(at));
+    assert.equal(engine.store.get("ask", k.id).after.heldUntil, grant.notBefore);
+    assert.throws(() => engine.useGrant(grant.id, lead.id, "external-send", "garage"), /No active grant/);
+    if (cancel) engine.cancelHeldSend(k.id, k.revision);
+    at = "2026-11-26T09:00:30Z";
+    clock(at);
+    if (cancel) {
+      assert.throws(() => engine.useGrant(grant.id, lead.id, "external-send", "garage"), /No active grant/);
+    } else {
+      engine.useGrant(grant.id, lead.id, "external-send", "garage");
+      assert.equal(engine.effectRan(k.id, lead.id, "Delivery checked").after.ranAt, at.replace("Z", ".000Z"));
+    }
+  }
+});

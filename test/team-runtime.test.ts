@@ -101,6 +101,8 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
   const ask = team.engine.createAsk({
     memberId: lead.id,
     title: "Send a message",
+    scope: { actionClass: "external-send", targets: ["example-recipient"],
+      members: [lead.id], uses: 1, expiresAt: new Date(Date.now() + 60_000).toISOString() },
     verb: "Approve",
     unblocks: "Sending the message",
     options: [
@@ -150,6 +152,13 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
     confirmToken: token.confirmToken,
   })) as Ask;
   assert.equal(confirmed.state, "answered");
+  const cancelled = await harness.behavior.callRpc("cancelHeldSend", {
+    askId: confirmed.id, revision: confirmed.revision,
+  }) as Ask;
+  assert.equal(cancelled.state, "open");
+  assert.equal(cancelled.answer, null);
+  assert.equal(team.engine.store.get("member", lead.id).status, "active");
+  assert.equal(team.engine.store.list("incident").length, 0);
   await harness.behavior.callRpc("teamSave", { enabled: false });
   assert.equal(team.configure("home-chief", {}, 1), null);
   assert.equal(

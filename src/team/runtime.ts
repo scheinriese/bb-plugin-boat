@@ -395,6 +395,8 @@ export function createTeamRuntime(runtime: Runtime) {
     },
     cancelAskConfirm: (input) =>
       engine.cancelConfirm(input.askId, input.revision),
+    cancelHeldSend: (input) =>
+      engine.cancelHeldSend(input.askId, input.revision),
     resumeTeamMember: (input) => {
       engine.requireEnabled();
       engine.saveMember(engine.store.get("member", input.memberId), {

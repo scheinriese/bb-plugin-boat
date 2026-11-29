@@ -312,6 +312,10 @@ export const teamRpcContract = defineRpcContract({
     input: z.object({ askId: text(100), revision: z.number().int() }),
     output: askSchema,
   },
+  cancelHeldSend: {
+    input: z.object({ askId: text(100), revision: z.number().int() }),
+    output: askSchema,
+  },
   resumeTeamMember: {
     input: z.object({ memberId: text(100) }),
     output: z.object({ ok: z.literal(true) }),

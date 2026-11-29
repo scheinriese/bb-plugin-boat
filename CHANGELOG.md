@@ -12,6 +12,9 @@
   dispatch wait timing compatible with older bb releases, preserve the
   keeper's complete thread listing, and narrow the shared thread-role hook
   input to the IDs it uses. The minimum SDK and plugin versions are unchanged.
+- Team held sends have a real Cancel throughout the 30-second hold. Cancelling
+  restores the unanswered ask without pausing the member or opening a problem.
+  The sent receipt stays for 10 seconds while other asks remain interactive.
 
 - Team Merge actions now open Harbormaster's existing merge confirmation in
   the task chat. Team shows the approval and verified outcome as a receipt;

@@ -927,6 +927,38 @@ export class TeamEngine {
       throw new Error("This ask changed; check it again");
     return this.putAsk(a, { state: "open", answer: null });
   }
+  /** Cancel only while the send has not claimed its scoped grant. */
+  cancelHeldSend(askId: string, revision: number) {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      const grants = this.store.list("grant").filter((g) => g.askId === a.id);
+      if (
+        a.revision !== revision || a.state !== "answered" ||
+        !a.after.heldUntil || a.after.ranAt ||
+        !["external-send", "submit-personal"].includes(a.scope?.actionClass ?? "") ||
+        !grants.some((g) => g.status === "active") ||
+        grants.some((g) => g.usesLeft < g.uses && g.status !== "revoked")
+      )
+        throw new Error("This send has already started or changed; check it again");
+      for (const g of grants.filter((g) => g.status === "active"))
+        this.store.put("grant", {
+          ...g, status: "revoked", usesLeft: 0,
+          revision: g.revision + 1, updatedAt: this.at(),
+        }, g.revision);
+      const next = this.putAsk(a, {
+        state: "open", answer: null,
+        after: { ...a.after, heldUntil: null, ranAt: null, revocable: false },
+      });
+      if (a.assignmentId) {
+        const work = this.store.get("assignment", a.assignmentId);
+        if (work.status !== "closed")
+          this.updateAssignment(work, { status: "needs-user" }, "send-cancelled", "user");
+      }
+      this.store.event(a.id, "send-cancelled", "user", this.at(), {});
+      return next;
+    });
+  }
   expireConfirmations() {
     if (!this.enabled()) return;
     for (const a of this.store
@@ -1050,6 +1082,11 @@ export class TeamEngine {
         },
         g.revision,
       );
+      // This transaction is the send claim. Cancel and a claim cannot both win,
+      // including when the hold elapsed while the plugin was stopped.
+      const ask = this.store.get("ask", g.askId);
+      if (ask.after.heldUntil)
+        this.putAsk(ask, { after: { ...ask.after, heldUntil: null } });
       this.store.event(g.askId, "grant-used", memberId, this.at(), {
         target,
         actionClass,
@@ -1069,11 +1106,13 @@ export class TeamEngine {
         a.scope &&
         !this.store
           .list("grant")
-          .some((g) => g.askId === a.id && g.usesLeft < g.uses)
+          .some((g) => g.askId === a.id && g.status !== "revoked" && g.usesLeft < g.uses)
       )
         throw new Error("Consume the scoped grant before reporting an effect");
       if (!["answered", "verifying"].includes(a.state))
         throw new Error("This ask has no applied answer");
+      // Retrying an effect report must preserve the original receipt time.
+      if (a.after.ranAt) return a;
       this.store.event(a.id, "effect-reported", memberId, this.at(), {
         evidence,
       });
