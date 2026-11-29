@@ -17,16 +17,24 @@ export function setTeamClock(next: (() => number) | null) {
 
 const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
 export const isLiveAsk = (ask: Ask) => LIVE.has(ask.state);
-/** A slow merge gets its receipt window when the verified outcome arrives. */
+export const isSendAsk = (ask: Ask) =>
+  ["external-send", "submit-personal"].includes(ask.scope?.actionClass ?? "");
+/** The hold remains cancellable until the engine claims the send, even if late. */
+export const isHeldSend = (ask: Ask) =>
+  ask.state === "answered" && !!ask.after.heldUntil && !ask.after.ranAt;
+/** A slow merge or a held send gets its receipt window when the outcome arrives. */
 export const receiptAt = (ask: Ask) =>
-  ask.taskId && ask.after.ranAt ? ask.after.ranAt : ask.answer?.at;
-export const showsReceipt = (ask: Ask, now: number) =>
-  ask.state === "answered" &&
-  !!ask.answer &&
-  now - Date.parse(receiptAt(ask)!) < RECEIPT_MS;
+  (ask.taskId || isSendAsk(ask)) && ask.after.ranAt
+    ? ask.after.ranAt
+    : ask.answer?.at;
+export const receiptExpiresAt = (ask: Ask) =>
+  ask.state === "answered" && ask.answer
+    ? Date.parse(receiptAt(ask)!) + RECEIPT_MS
+    : NaN;
+export const showsReceipt = (ask: Ask, now: number) => now < receiptExpiresAt(ask);
 export const heldSeconds = (ask: Ask, now: number) =>
-  ask.state === "answered" && ask.after.heldUntil
-    ? Math.max(0, Math.ceil((Date.parse(ask.after.heldUntil) - now) / 1000))
+  isHeldSend(ask)
+    ? Math.max(0, Math.ceil((Date.parse(ask.after.heldUntil!) - now) / 1000))
     : 0;
 export const isOverdue = (ask: Ask, now: number) =>
   isLiveAsk(ask) && !!ask.due && Date.parse(ask.due) <= now;
@@ -94,7 +102,7 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
   const receipts = state.asks.filter((a) => showsReceipt(a, now));
   const held = state.asks
     .map((ask) => ({ ask, seconds: heldSeconds(ask, now) }))
-    .filter((h) => h.seconds > 0);
+    .filter((h) => isHeldSend(h.ask));
   // An answered row keeps its place for its receipt; the others stay put.
   const all = sortAsks([...live, ...receipts], now);
   if (!all.length && !held.length) return null;
@@ -116,7 +124,7 @@ export function stripModel(state: TeamState, threadId: string, now: number) {
     state.asks.filter(
       (a) =>
         a.threadId === threadId &&
-        (isLiveAsk(a) || showsReceipt(a, now) || heldSeconds(a, now) > 0),
+        (isLiveAsk(a) || showsReceipt(a, now) || isHeldSend(a)),
     ),
     now,
   );

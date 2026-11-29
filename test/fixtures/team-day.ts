@@ -233,6 +233,12 @@ export function replayDay(
         due +
         ":00Z",
       context: effect,
+      scope: key === "K3" || key === "K11" ? {
+        actionClass: key === "K3" ? "external-send" : "submit-personal",
+        targets: [key === "K3" ? "garage" : "careers-form"],
+        members: [members[owner].id], uses: 1,
+        expiresAt: "2026-11-28T00:00:00Z",
+      } : null,
       confirmLabel:
         key === "K11"
           ? "Send the application"
@@ -401,12 +407,11 @@ export function replayDay(
     ["13:10", () => answer("K3")],
     [
       "13:11",
-      () =>
-        engine.effectRan(
-          asks.K3.id,
-          members.Olive.id,
-          "Garage confirmed booking",
-        ),
+      () => {
+        const grant = engine.store.list("grant").find((g) => g.askId === asks.K3.id)!;
+        engine.useGrant(grant.id, members.Olive.id, "external-send", "garage");
+        engine.effectRan(asks.K3.id, members.Olive.id, "Garage confirmed booking");
+      },
     ],
     [
       "13:12",

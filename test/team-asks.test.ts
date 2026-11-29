@@ -282,20 +282,34 @@ test("a receipt stays 10 s in place while the other rows remain answerable, foll
   assert.equal(nextLineText({ ask: state.asks[0], then: 2 }), "then 2 more", "§6.4: the real count");
 });
 
-test("a confirmed send shows its held countdown at the top of the tray", () => {
+test("held sends count down with a real Cancel for the full hold, then keep the sent receipt for 10 s", () => {
   const { state: replayed } = day("13:10");
-  // The engine holds a confirmed external send for 30 s; replay that hold.
-  const state = {
-    ...replayed,
-    asks: replayed.asks.map((a) =>
-      a.title.startsWith("Book the car service")
-        ? { ...a, after: { ...a.after, ranAt: null, heldUntil: "2026-11-26T13:10:30.000Z" } }
-        : a,
-    ),
-  };
-  const html = render.renderTray(state, at("13:10") + 12_000);
-  assert.match(html, /team-tray-held/);
-  assert.match(html, /Book the car service for Thu 3 Dec, 08:30<\/span><span>· Sending in 18 s/);
+  const send = replayed.asks.find((a) => a.title.startsWith("Book the car service"))!;
+  const makeState = (patch: Partial<typeof send>) => ({ ...replayed,
+    asks: replayed.asks.map((a) => a.id === send.id ? { ...a, ...patch } : a) });
+  const held = makeState({ after: { ...send.after, ranAt: null,
+    heldUntil: "2026-11-26T13:10:30.000Z" } });
+  for (const [elapsed, seconds] of [[0, 30], [12_000, 18], [29_001, 1], [30_000, 0]]) {
+    const now = at("13:10") + elapsed;
+    for (const html of [render.renderTray(held, now), render.renderStrip(held, send.threadId!, now)]) {
+      assert.match(html, new RegExp(`Sending in ${seconds} s`));
+      assert.match(html, /class="team-link team-send-cancel"[^>]*>Cancel</);
+      assert.doesNotMatch(html, /Wasn&#x27;t me\? Pause and revoke/);
+    }
+    if (elapsed >= 10_000) assert.match(render.renderTray(held, now), /team-tray-held/);
+  }
+  const sentAt = at("13:11");
+  const sent = makeState({ after: { ...send.after, heldUntil: null,
+    ranAt: new Date(sentAt).toISOString() } });
+  for (const elapsed of [0, 9_999]) {
+    const html = render.renderTray(sent, sentAt + elapsed);
+    assert.match(html, /sent 13:11 · can&#x27;t be unsent/);
+    assert.match(html, /unverified tap/);
+    assert.doesNotMatch(html, /team-send-cancel/);
+    assert.match(html, /data-state="open"/, "other rows stay interactive");
+  }
+  assert.doesNotMatch(render.renderTray(sent, sentAt + 10_000), /Book the car service/);
+  assert.doesNotMatch(render.renderStrip(sent, send.threadId!, sentAt + 10_000), /sent 13:11/);
 });
 
 test("strip: one 36 px row with the ask's verbs as small buttons; confirming opens in place", () => {

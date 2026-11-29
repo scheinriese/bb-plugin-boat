@@ -31,9 +31,11 @@ import {
   faceInitials,
   heldSeconds,
   isOverdue,
+  isHeldSend,
+  isSendAsk,
+  showsReceipt,
+  receiptExpiresAt,
   nextLineText,
-  RECEIPT_MS,
-  receiptAt,
   sortAsks,
   stripModel,
   teamClock,
@@ -127,6 +129,10 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
   const revoke = experimental_useRpcMutation({
     contract: teamRpcContract,
     method: "revokeAsk",
+  });
+  const cancelSend = experimental_useRpcMutation({
+    contract: teamRpcContract,
+    method: "cancelHeldSend",
   });
   const cancel = experimental_useRpcMutation({
     contract: teamRpcContract,
@@ -236,6 +242,9 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     confirmNow,
     cancelNow: () =>
       run(() => cancel.mutate({ askId: ask.id, revision: ask.revision })),
+    cancelSendNow: () =>
+      run(() => cancelSend.mutate({ askId: ask.id, revision: ask.revision })),
+    cancellingSend: cancelSend.isPending,
     revokeNow: () => run(() => revoke.mutate({ askId: ask.id })),
     answering: answer.isPending || merge.isPending,
     confirming: open.isPending || confirm.isPending,
@@ -358,6 +367,33 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
     </div>
   );
 }
+function CancelSend({ actions }: { actions: AskActions }) {
+  return (
+    <button
+      type="button"
+      className="team-link team-send-cancel"
+      disabled={actions.cancellingSend}
+      onClick={() => void actions.cancelSendNow()}
+    >
+      Cancel
+    </button>
+  );
+}
+function HeldSendLine({ ask, seconds }: { ask: Ask; seconds: number }) {
+  const actions = useAskActions(ask, "tray", false);
+  return (
+    <div className="team-tray-held">
+      <Icon name="Clock" className="size-3.5" />
+      <span className="team-tray-held-title" title={ask.title}>{ask.title}</span>
+      <span className="team-held-count" role="timer" aria-live="off">
+        · Sending in {seconds} s
+      </span>
+      <span>·</span>
+      <CancelSend actions={actions} />
+      {actions.notice && <p role="status" className="team-notice">{actions.notice}</p>}
+    </div>
+  );
+}
 const ANSWERED_VERB: Record<string, string> = {
   Approve: "Approved",
   Accept: "Accepted",
@@ -384,7 +420,8 @@ function AskReceipt({
         ? `Chose ${label.split(" · ")[0]}`
         : label
       : "Answered");
-  const held = heldSeconds(ask, now);
+  const held = isHeldSend(ask);
+  const seconds = heldSeconds(ask, now);
   return (
     <div className="team-receipt team-receipt-row" data-held={held ? "" : undefined}>
       <Icon
@@ -398,16 +435,21 @@ function AskReceipt({
           {ask.after.ranAt ? (
             ask.taskId
               ? `merged ${time(ask.after.ranAt)} · can't be undone`
+              : isSendAsk(ask)
+              ? `sent ${time(ask.after.ranAt)} · can't be unsent`
               : `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
           ) : held ? (
-            <span className="team-receipt-held">Sending in {held} s</span>
-          ) : ask.after.heldUntil &&
-            Date.parse(ask.after.heldUntil) > Date.now() ? (
-            `held until ${time(ask.after.heldUntil)}`
+            <>
+              <span className="team-receipt-held" role="timer" aria-live="off">
+                Sending in {seconds} s
+              </span>
+              {" · "}
+              <CancelSend actions={actions} />
+            </>
           ) : (
             "waiting to run"
           )}
-          {ask.after.revocable && (
+          {ask.after.revocable && !held && (
             <>
               {" · "}
               <button
@@ -443,7 +485,7 @@ export function AskView({
 }) {
   const actions = useAskActions(ask, surface, full);
   const member = state.members.find((m) => m.id === ask.memberId);
-  const now = teamClock();
+  const now = useTeamTick(state);
   const answered = ask.state === "answered";
   const dueText = answered ? null : dueLabel(ask, now);
   if (answered && (surface === "tray" || surface === "today"))
@@ -569,12 +611,10 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
 function useTeamTick(state: TeamState) {
   const [, bump] = useState(0);
   const now = teamClock();
-  const held = state.asks.some((a) => heldSeconds(a, now) > 0);
+  const held = state.asks.some(isHeldSend);
   const upcoming = state.asks
     .flatMap((a) => [
-      a.state === "answered" && a.answer
-        ? Date.parse(receiptAt(a)!) + RECEIPT_MS
-        : NaN,
+      receiptExpiresAt(a),
       a.due && ["open", "confirming", "verifying"].includes(a.state)
         ? Date.parse(a.due)
         : NaN,
@@ -664,15 +704,13 @@ export function TeamAskTray({ state }: { state: TeamState }) {
           {folded ? "Unfold" : "Fold"}
         </button>
       </header>
+      {model.held
+        .filter(({ ask }) => folded || !showsReceipt(ask, now))
+        .map(({ ask, seconds }) => (
+          <HeldSendLine key={ask.id} ask={ask} seconds={seconds} />
+        ))}
       {!folded && (
         <div className="team-tray-rows">
-          {model.held.map(({ ask, seconds }) => (
-            <p className="team-tray-held" key={`held-${ask.id}`}>
-              <Icon name="Clock" className="size-3.5" />
-              <span className="team-tray-held-title">{ask.title}</span>
-              <span>· Sending in {seconds} s</span>
-            </p>
-          ))}
           {model.rows.map((ask) => (
             <Fragment key={ask.id}>
               <AskView ask={ask} state={state} surface="tray" />
@@ -735,13 +773,19 @@ export function TeamComposerAsks() {
 }
 export function TeamToday({ state }: { state: TeamState }) {
   const navigate = useBbNavigate();
-  const asks = openAsks(state.asks);
+  const now = useTeamTick(state);
+  const asks = sortAsks(
+    state.asks.filter((a) =>
+      ["open", "confirming", "verifying"].includes(a.state) ||
+      isHeldSend(a) || showsReceipt(a, now)),
+    now,
+  );
   const today = new Date(state.now).toDateString();
   const answered = state.asks
     .filter(
       (a) =>
         a.state === "answered" &&
-        a.answer &&
+        a.answer && !asks.includes(a) &&
         new Date(a.answer.at).toDateString() === today,
     )
     .sort((a, b) => b.answer!.at.localeCompare(a.answer!.at));

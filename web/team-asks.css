@@ -114,6 +114,8 @@
   border-top: 1px solid var(--tt-hairline);
 }
 .team-tray-held {
+  font-size: 12px;
+  line-height: 16px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -534,4 +536,33 @@
   .team-ask-tray .team-recommends {
     margin-left: 0;
   }
+}
+
+/* The hold is still text, including with reduced motion; Cancel never shrinks. */
+.team-held-count,
+.team-send-cancel {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.team-tray-held .team-send-cancel {
+  color: var(--tt-link);
+  font-size: 12px;
+  line-height: 16px;
+}
+.team-send-cancel:focus-visible {
+  outline: 2px solid var(--tt-link);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-tray-held,
+  .team-receipt-row {
+    animation: none;
+    transition: none;
+  }
+}
+
+.team-tray-held + .team-tray-rows {
+  border-top: 1px solid var(--tt-hairline);
 }
