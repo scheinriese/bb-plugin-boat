@@ -1,6 +1,7 @@
 // Provider-neutral preservation of an existing goal. No new scheduler or grant.
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
 import {z} from 'zod';
+import { FULL_TIMELINE_ROWS } from '../lib/timeline-args.ts';
 const goalSchema=z.object({
  objective:z.string().min(1).refine(s=>Buffer.byteLength(s,'utf8')<=32768,'The goal is too large to transfer intact.'),
  status:z.enum(['active','blocked','budgetLimited','complete','paused','usageLimited']),
@@ -14,7 +15,7 @@ export const CONTINUATION_GOAL='continuationGoal';
 /** Read BEFORE stopping the source: an intentional stop pauses its native goal. */
 export async function readContinuationGoal(bb:BbPluginApi,threadId:string,providerId?:string|null):Promise<ContinuationGoal|null>{
  let raw:unknown;
- try {raw=await bb.sdk.threads.timeline({threadId,summaryOnly:'false',segmentLimit:'1',includeNestedRows:'false',signal:AbortSignal.timeout(5000)});}
+ try {raw=await bb.sdk.threads.timeline({threadId,segmentLimit:'1',includeNestedRows:'false',signal:AbortSignal.timeout(5000),...FULL_TIMELINE_ROWS});}
  catch(error){if(providerId==='codex')throw new Error('Could not read the source goal. Handover was deferred so its objective cannot be lost.',{cause:error});}
  if(raw&&typeof raw==='object'&&'goal' in raw){
   const value=(raw as {goal:unknown}).goal;

@@ -23,3 +23,12 @@ test('current provider-owned goal state is read from public events without losin
  rows.splice(0,1,{...event,data:{kind:'provider-codex/goal',payload:null}});assert.equal(await readContinuationGoal(bb,'thr_old','codex'),null);
  rows.length=0;assert.equal(await readContinuationGoal(bb,'thr_old','codex'),null);
 });
+
+test('the goal read still asks 0.6.104 hosts for full rows, while the call typechecks on later SDKs', async()=>{
+ const seen:Record<string,unknown>[]=[];
+ const bb={sdk:{threads:{timeline:async(args:Record<string,unknown>)=>{seen.push(args);return {goal:null};},getPluginMetadata:async()=>({})}}} as never;
+ await readContinuationGoal(bb,'thr_old','codex');
+ assert.equal(seen[0].summaryOnly,'false');
+ assert.equal(seen[0].segmentLimit,'1');
+ assert.equal(seen[0].includeNestedRows,'false');
+});

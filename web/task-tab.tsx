@@ -7,6 +7,7 @@ import {
   type ExperimentalThreadTabProps, type PluginAppBuilder,
 } from "@get-bb/plugin-sdk/app";
 import { mergeRpcContract, type PullRequestFacts } from "../contract-merge";
+import { FULL_TIMELINE_ROWS } from "../lib/timeline-args";
 import type { HistoryEventDto } from "../contract-fidelity";
 import { rpcContract, type TaskDetailDto, type TaskDto } from "../contract";
 import { Button } from "../components/ui/button";
@@ -196,7 +197,7 @@ function ChatTranscript({ task }: { task: TaskDetailDto }) {
   const id = useId();
   useEffect(() => {
     const abort = new AbortController();
-    void sdk.threads.timeline({ threadId: task.threadId!, includeNestedRows: "true", summaryOnly: "false", segmentLimit: "100", signal: abort.signal })
+    void sdk.threads.timeline({ threadId: task.threadId!, includeNestedRows: "true", segmentLimit: "100", signal: abort.signal, ...FULL_TIMELINE_ROWS })
       .then((timeline) => { if (!abort.signal.aborted) { setRows(timeline.rows); setError(null); } })
       .catch((reason: unknown) => { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : "Couldn't load the conversation."); });
     // Optional authored labels must never delay the actual timeline.
