@@ -49,11 +49,38 @@ export function describeTeamSetupError(error: unknown): string {
   }
   return messages.join(" <- caused by: ");
 }
+/** Workbench's bb plugin id (its package is bb-plugin-workbench-sidebar). */
+export const WORKBENCH_PLUGIN_ID = "workbench-sidebar";
 export function isWorkbenchProvider(value: unknown): boolean {
   if (typeof value !== "string") return false;
-  // SDK provider selections use pluginId/providerId. Accept the earlier colon
-  // representation and bare plugin id as well, matching the plugin id exactly.
-  return value === "workbench" || value.split(/[/:]/)[0] === "workbench";
+  // bb stores the selection as pluginId/registrationId. Accept the earlier
+  // colon representation, the bare plugin id and the short id used before.
+  const plugin = value.split(/[/:]/)[0];
+  return plugin === WORKBENCH_PLUGIN_ID || plugin === "workbench";
+}
+/** bb's default selection: the first thread list plugin installed, else its own. */
+const isAutomaticThreadList = (value: unknown) =>
+  value === undefined || value === null || value === "" || value === "__automatic__";
+/**
+ * Whether Workbench draws the sidebar's thread list, so the chief's tile owns
+ * the needs-you count and the native nav entry shows none. An explicit choice
+ * decides; with bb's automatic default, an installed and enabled Workbench is
+ * the list. Unreadable answers keep the native count.
+ */
+export async function detectWorkbench(bb: Runtime["bb"]): Promise<boolean> {
+  const preferences = await Promise.resolve()
+    .then(() => bb.sdk.system.uiPreferences.list())
+    .catch(() => null);
+  const value = preferences?.preferences["sidebar.threadListProvider"]?.value;
+  if (isWorkbenchProvider(value)) return true;
+  if (!isAutomaticThreadList(value)) return false;
+  const installed = await Promise.resolve()
+    .then(() => bb.sdk.plugins.list())
+    .catch(() => null);
+  return !!installed?.plugins.some(
+    (plugin) =>
+      plugin.id === WORKBENCH_PLUGIN_ID && plugin.enabled && plugin.app.hasApp,
+  );
 }
 export const TEAM_TOOLS = [
   "team_directory",
@@ -99,12 +126,7 @@ export function createTeamRuntime(runtime: Runtime) {
     }
     if (preparing) return preparing;
     preparing = (async () => {
-      const preferences = await bb.sdk.system.uiPreferences
-        .list()
-        .catch(() => null);
-      workbench = isWorkbenchProvider(
-        preferences?.preferences["sidebar.threadListProvider"]?.value,
-      );
+      workbench = await detectWorkbench(bb);
       const members = engine.store.list("member");
       let chief =
         members.find((m) => m.kind === "lead") ?? engine.enable("Nora", false);

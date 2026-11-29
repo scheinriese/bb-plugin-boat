@@ -8,7 +8,11 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
-import { createTeamRuntime, isWorkbenchProvider } from "../src/team/runtime.ts";
+import {
+  createTeamRuntime,
+  detectWorkbench,
+  isWorkbenchProvider,
+} from "../src/team/runtime.ts";
 import { registerTools } from "../src/tools.ts";
 import { buildCli } from "../src/cli.ts";
 import { fidelityHandlers } from "../src/rpc-fidelity.ts";
@@ -454,6 +458,9 @@ test("typed answers require a current user initiator, no sender, the right threa
 });
 
 test("Workbench selection checks the plugin id, not unrelated preferences or a partial match", () => {
+  // bb stores pluginId/registrationId; Workbench's plugin id is workbench-sidebar.
+  assert.ok(isWorkbenchProvider("workbench-sidebar/thread-list"));
+  assert.ok(isWorkbenchProvider("workbench-sidebar"));
   assert.ok(isWorkbenchProvider("workbench"));
   assert.ok(isWorkbenchProvider("workbench:threads"));
   assert.ok(isWorkbenchProvider("workbench/threads"));
@@ -463,10 +470,50 @@ test("Workbench selection checks the plugin id, not unrelated preferences or a p
     "workbench-copy/threads",
     "workbench-copy:threads",
     "builtin",
+    "thread-list/thread-list",
+    "__automatic__",
+    "workbench-sidebar-copy/thread-list",
     null,
     { theme: "workbench" },
   ])
     assert.equal(isWorkbenchProvider(input), false);
+});
+
+test("the native nav count steps aside whenever Workbench draws the thread list, including bb's automatic default", async () => {
+  const host = (value: unknown, plugins: unknown) => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+    harness.sdk.stub("system.uiPreferences.list", async () =>
+      value === "fail"
+        ? Promise.reject(new Error("unavailable"))
+        : {
+            preferences:
+              value === undefined
+                ? {}
+                : { "sidebar.threadListProvider": { value, revision: 1 } },
+          },
+    );
+    harness.sdk.stub("plugins.list", async () =>
+      plugins === "fail"
+        ? Promise.reject(new Error("unavailable"))
+        : { plugins },
+    );
+    return bb as unknown as Parameters<typeof detectWorkbench>[0];
+  };
+  const workbench = (enabled: boolean) => [
+    { id: "boat", enabled: true, app: { hasApp: true } },
+    { id: "workbench-sidebar", enabled, app: { hasApp: true } },
+  ];
+  // An explicit choice decides, whatever is installed.
+  assert.equal(await detectWorkbench(host("workbench-sidebar/thread-list", [])), true);
+  assert.equal(await detectWorkbench(host("thread-list/thread-list", workbench(true))), false);
+  // bb's default: the first installed thread list, so an enabled Workbench is the list.
+  assert.equal(await detectWorkbench(host("__automatic__", workbench(true))), true);
+  assert.equal(await detectWorkbench(host(undefined, workbench(true))), true);
+  assert.equal(await detectWorkbench(host("__automatic__", workbench(false))), false);
+  assert.equal(await detectWorkbench(host("__automatic__", [])), false);
+  // Unreadable plugin state keeps the native count rather than hiding the only one.
+  assert.equal(await detectWorkbench(host("__automatic__", "fail")), false);
+  assert.equal(await detectWorkbench(host("fail", workbench(true))), true);
 });
 
 test("idle reports cannot escape the event listener, including after disabling Team", async (t) => {

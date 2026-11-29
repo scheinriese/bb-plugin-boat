@@ -69,9 +69,15 @@ retained independently of the member cap. `yourMove` always counts **all**
 open asks, including those whose member row was omitted.
 
 Reading `sidebarState` only reads the bounded Team projection. It never
-mirrors native tasks or performs setup. Workbench detection uses the selected
-`sidebar.threadListProvider` plugin id (`workbench/<provider-id>`, with bare `workbench` and the earlier colon
-representation also accepted), not unrelated preference text.
+mirrors native tasks or performs setup. Workbench detection reads the selected
+`sidebar.threadListProvider`, which bb stores as `<pluginId>/<registrationId>`.
+Workbench's plugin id is `workbench-sidebar` (`workbench-sidebar/thread-list`);
+the earlier bare `workbench` and colon forms are still accepted. With bb's
+default, `__automatic__`, bb draws the first installed thread list plugin, so an
+installed and enabled Workbench counts as selected (read from the plugin list).
+An explicit other choice, such as bb's own `thread-list/thread-list`, keeps the
+native count; so does a plugin list that can't be read. Unrelated preference
+text never matches.
 
 Project mapping uses the native bb thread as its authority. `projects[].bbProjectId`
 is read from `threads.get({ threadId: leadThreadId })`; it is never a
