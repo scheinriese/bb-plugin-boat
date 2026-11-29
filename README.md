@@ -16,8 +16,11 @@ tasks and get each change reviewed.
 This is a community plugin. It is not made by or affiliated with boat.dev or
 bb. The workflow is inspired by Conductor's cloud workflow.
 
-Version 0.2 adds a redesigned Today page, live decision and review cards,
-Task panels, project rules and explicit shipping confirmations. The screenshots
+Version 0.3 adds more sandbox providers (Instabox, Scaleway Macs, your own
+Mac), the `bb harbor` companion, clearer Sandboxes usage and an optional Team
+(off by default); see the [changelog](CHANGELOG.md). Version 0.2 added a
+redesigned Today page, live decision and review cards, Task panels, project
+rules and explicit shipping confirmations. The screenshots
 below use demo data and the optional [Workbench sidebar](https://github.com/scheinriese/bb-plugin-workbench-sidebar).
 
 [![Watch the Harbormaster v1 demo](docs/demos/boat-v1-poster.jpg)](https://scheinriese.github.io/bb-plugin-boat/)
@@ -37,7 +40,8 @@ data, captions and occasional focus outlines; no real cloud work is started.
 ## Getting started
 
 Requires bb 0.48.1 or newer and Plugin SDK >=0.6.104 <0.7. Tested with
-bb 0.48.1 / SDK 0.6.104 and bb 0.49.0 / SDK 0.6.132. You need a boat.dev
+bb 0.48.1 / SDK 0.6.104, bb 0.49.0 / SDK 0.6.132 and bb 0.50.1 / SDK 0.6.157.
+You need a boat.dev
 account with a plan and a connected Claude or ChatGPT subscription (or an
 agent API key).
 
@@ -295,6 +299,16 @@ bb plugin install https://github.com/scheinriese/bb-plugin-workbench-sidebar
 Its [short demo](https://github.com/scheinriese/bb-plugin-workbench-sidebar#readme)
 shows nested reviews and pinning. Disable it with
 `bb plugin disable workbench-sidebar` to restore bb’s regular list.
+
+## Optional: Team
+
+Team adds a chief of staff (Nora) who hands work to your projects'
+orchestrators and brings you one list of asks: answer them above her
+composer, in the chat an ask blocks, or on Today. It's off by default; turn it
+on in **Settings › Harbormaster › Team**. Turning it off keeps its records.
+Setup, limits and rollback: [docs/team/INSTALL.md](docs/team/INSTALL.md).
+Team is still growing toward its full design; what isn't built yet is listed
+in [the 0.3.0 release notes](docs/release-0.3.0.md#team-designed-not-built-yet).
 
 ## Go further: orchestrators
 

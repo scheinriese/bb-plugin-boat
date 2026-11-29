@@ -6,7 +6,7 @@ for the chief's home chat; cloud work uses existing Harbormaster settings.
 
 ## Build and install
 
-In a checkout of this branch, run:
+In a checkout of this repository, run:
 
 ```sh
 npm ci --ignore-scripts
@@ -18,23 +18,16 @@ bb plugin install "$PWD"
 bb plugin install "$PWD/harbor"
 ```
 
-The exact build command used in this sandbox (its CLI cannot otherwise resolve
-`npm/package.json`) is:
+`npm run build` builds **both** the Harbormaster and harbor companion
+bundles; install both when you use the companion CLI. If `bb plugin build`
+stops with `Cannot find module 'npm/package.json'`, run the build as
+`NODE_PATH="$(npm root -g)" npm run build`. That doesn't change dependencies
+or the SDK pin.
 
-```sh
-NODE_PATH=/usr/lib/node_modules npm run build
-```
-
-That command builds **both** the Harbormaster and harbor companion bundles.
-Use it in place of the plain build command above on this host. It does not
-change package dependencies or the SDK pin. Both install commands are necessary
-when installing the companion CLI alongside Harbormaster.
-
-**Live install was intentionally not run in the implementation sandbox:** the
-task's standing instructions prohibit plugin installation, reload and settings
-changes against the owner's live bb. The operator runs the final install above.
-Both plugin bundles are built and the runtime is exercised with the SDK fake
-host and fake cloud CLI.
+Automated checks use the SDK's fake host and a fake cloud CLI; they never
+install into or reload a live bb. Installing the release, and the live checks
+listed in [the release notes](../release-0.3.0.md#live-checks-still-pending),
+are the operator's steps.
 
 ## Enable and use
 
@@ -93,12 +86,11 @@ version. Build both bundles and reinstall both plugins from that checkout:
 ```sh
 npm ci --ignore-scripts
 npm rebuild better-sqlite3
-NODE_PATH=/usr/lib/node_modules npm run build
+npm run build
 bb plugin install "$PWD"
 bb plugin install "$PWD/harbor"
 ```
 
-On hosts without the CLI resolution issue, `npm run build` is sufficient.
 Do not delete the plugin database or attempt to undo its appended migrations.
 
 The migration only appends `team_records`, `team_events`, `team_settings` and
@@ -117,10 +109,15 @@ node scripts/team-preview-server.mjs
 
 The read-only preview listens on `127.0.0.1:4174` by default. Set `PORT`
 to change the port; explicitly use `HOST=0.0.0.0 PORT=4174 node
-scripts/team-preview-server.mjs` for a remote sandbox preview. Open `/?scene=today`, `board`, `tray`, `strip`, or `confirm`. It renders the
-actual plugin components with the fictional example-day replay and a fake SDK.
-It neither connects to the owner's bb nor executes effects; preview buttons
-are illustrative. It needs the built `dist/app.css`.
+scripts/team-preview-server.mjs` for a remote sandbox preview. Open
+`/?scene=today`, `board`, `tray`, `tray-0900`, `tray-receipt`, `tray-many`,
+`tray-folded`, `strip` or `confirm`; add `&theme=light` for light and `&card=1`
+for a thread context card beside the chat. It renders the actual plugin
+components with the fictional example-day replay and a fake SDK. It neither
+connects to a live bb nor executes effects; preview buttons are illustrative.
+It needs the built `dist/app.css`. With Playwright installed outside the
+repository, `node scripts/team-asks-capture.mjs <playwright-dir> <out-dir>`
+checks the tray and strip against the handoff's measurements.
 
 ## Boundaries and extension points
 
@@ -134,7 +131,9 @@ are illustrative. It needs the built `dist/app.css`.
   orchestrator instructions plus the consent line; it never prevents a turn.
   Larger memory injection is an extension point.
 - Specialist templates, quick ask shortcut, compact phone page, routines,
-  health checks, memory/journal UI and automatic rollover are deferred.
+  health checks, memory/journal UI and automatic rollover are deferred. These
+  and the other designed behaviours not built yet are listed in
+  [the release notes](../release-0.3.0.md#team-designed-not-built-yet).
   The Markdown editor is included; import/export and home-history Undo UI
   are deferred.
 - The outbox records sends before dispatch. An interrupted or ambiguous send

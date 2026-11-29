@@ -1,7 +1,73 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (release candidate, not tagged)
 
+`main` at `1c1dc88` plus the reviewed Sandboxes branch (#45) and Team phase 1a
+with its spec branch (#47). It hasn't been tagged or published. Sources,
+checks, install, rollback and what is still pending are in
+[docs/release-0.3.0.md](docs/release-0.3.0.md).
+
+**Upgrade notes**
+
+- Update both plugins together: `boat` and the optional `harbor` companion
+  share the version. A Git tag doesn't update a local path install; rebuild
+  and reinstall the path (see the release notes).
+- Team is off by default. Nothing changes until you turn on **Enable Team**.
+- The database only gains tables and columns (Mac leases, start queue, Team).
+  Never delete the plugin database to roll back; an older version ignores the
+  new tables.
+
+### New in this candidate
+
+- **Team (off by default).** A chief of staff (Nora) in a pinned home chat in
+  Personal, with each Harbormaster project's current orchestrator as its lead.
+  The chief assigns work with a checkable "done when", consults and notifies
+  leads, and asks you through one ledger of asks with a Confirm step for risky
+  actions, receipts and "Wasn't me? Pause and revoke". Today and Board replace
+  the Cloud agents overview while Team is on; Sandboxes, Usage and Projects
+  stay. Harbormaster decisions and finished pull requests become asks. Turning
+  Team off keeps its records and the chief's chat. See
+  [docs/team/INSTALL.md](docs/team/INSTALL.md).
+- **One ask tray, above the chief's composer only.** The tray follows the
+  design handoff: "Waiting on you", most urgent first, the first three asks and
+  Show all for Today, Fold, the asker's own face, full titles and what an
+  answer unblocks. A chat that an ask blocks gets a one-line strip above its
+  composer instead. Nothing Team shows in the thread context card, so the list
+  is never mounted twice.
+- **One needs-you count.** With Workbench drawing the thread list, chosen
+  explicitly or by bb's automatic default, the count is on the chief's tile
+  only and the Harbormaster nav entry shows none.
+- **Sandboxes: machine states and account usage.** Current machines, account
+  usage for the billing period and saved snapshots are separate. Guest power
+  shows as on, off or unknown with its failure reason beside it; a held lease
+  never counts as a running guest. Instabox usage is the account total;
+  the Mac breakdown is a local estimate and marked so.
+- `sidebarState` gains an optional, versioned `team` block for Workbench
+  ([docs/team/SIDEBAR-DTO.md](docs/team/SIDEBAR-DTO.md)). Without Team it is
+  unchanged.
+- Builds and typechecks with Plugin SDK 0.6.157 (bundled by bb 0.50.1) as
+  well as 0.6.104 and 0.6.132.
+
+### Already on main since 0.2.8
+
+- Run Mac tasks on Instabox and Scaleway Macs, with a lease ledger that
+  reuses held Macs, records fixed minimums and hands idle Macs back.
+- **Your Mac:** run Mac tasks on your own Mac over SSH, in an isolated VM or
+  account, for $0 rent.
+- Choose a rented Mac per task from live provider offers, approve the exact
+  provider, model and price, and recover an already allocated Mac without
+  renting another one.
+- Suggest a monthly Mac when real lease costs justify it; it never rents one.
+- Provision GitHub and agent access for SSH-reachable task machines, and select
+  Instabox proxy Secrets and check GitHub before renting.
+- Repair a broken Codex install before a task chat opens.
+- Rename the visible plugin to Harbormaster; `bb boat` keeps working.
+- Scope automatic paid Claude continuation to one approved task, and keep
+  confirmed queued starts reliable across monitor changes.
+- Show which agent can run now, and why, in Usage limits; show Claude extra
+  usage as the Account Pooler last saw it.
+- Keep goals and existing workspaces across provider handovers.
+- Open a queued start's card from its row and name the reset day.
 - Use `bb harbor` in the companion's help and usage errors, keep JSON and command data unchanged, and report cancellation as `cancelled`. Document the explicit `bb plugin run harbor` fallback when another plugin owns the short name.
 - Add the optional Harbormaster CLI companion (`harbor/`) for `bb harbor`. It forwards to the existing `bb boat` handler, preserving commands, settings, context, errors and safety checks. `bb boat` continues to work with the main plugin alone; `bb harbormaster` still needs native alias support in bb.
 - Settings has a Sandbox providers section (boat.dev, Instabox, your Mac, a monthly Mac, each with its status) and a Runs on section with one dropdown per project. boat.dev and, once turned on with its key stored, Instabox (Linux) can take work; the Mac rows are greyed out.
