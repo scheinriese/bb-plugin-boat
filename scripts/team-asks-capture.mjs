@@ -1,0 +1,138 @@
+// Optional browser check of the Team ask tray and strip against the handoff
+// redlines (docs/team/design/HANDOFF.md §3.4–3.6). Install Playwright outside
+// this repository, start the fixture preview, then:
+// node scripts/team-asks-capture.mjs <playwright-package-dir> <output-dir> [base-url]
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const require = createRequire(import.meta.url);
+const { chromium } = require(resolve(process.argv[2]));
+const output = resolve(process.argv[3] ?? "build-shots/team-asks");
+const base = process.argv[4] ?? "http://127.0.0.1:4174";
+mkdirSync(output, { recursive: true });
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_BIN ?? "/usr/bin/google-chrome",
+  headless: true,
+  args: ["--no-sandbox"],
+});
+const results = [];
+try {
+  const page = await browser.newPage({ deviceScaleFactor: 1 });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const shots = [
+    ["tray", 1600, "dark", true],
+    ["tray", 1600, "light", true],
+    ["tray-0900", 1600, "dark", false],
+    ["tray-receipt", 1600, "dark", false],
+    ["tray-many", 1600, "dark", false],
+    ["tray-folded", 1600, "dark", false],
+    ["strip", 1600, "dark", false],
+    ["strip", 1600, "light", false],
+    ["tray", 390, "dark", false],
+    ["strip", 390, "dark", false],
+    ["today", 1600, "dark", false],
+  ];
+  for (const [scene, width, theme, card] of shots) {
+    await page.setViewportSize({ width, height: width > 800 ? 1000 : 844 });
+    await page.goto(
+      `${base}/?scene=${scene}&theme=${theme}${card ? "&card=1" : ""}`,
+      { waitUntil: "networkidle" },
+    );
+    const facts = await page.evaluate(() => {
+      const box = (el) => el?.getBoundingClientRect();
+      const style = (el) => (el ? getComputedStyle(el) : null);
+      const tray = document.querySelector(".team-ask-tray");
+      const strip = document.querySelector(".team-ask-strip");
+      const head = document.querySelector(".team-tray-head");
+      const row = document.querySelector(".team-ask-tray .team-ask[data-state='open']");
+      const title = row?.querySelector("h3");
+      const button = row?.querySelector(".team-actions button");
+      const stripRow = document.querySelector(".team-strip-row");
+      const smallButton = stripRow?.querySelector(".team-actions button");
+      const composer = document.querySelector(".preview-input");
+      return {
+        trays: document.querySelectorAll(".team-ask-tray").length,
+        strips: document.querySelectorAll(".team-ask-strip").length,
+        cardTeam: document.querySelectorAll(".preview-context-card .team-ask-tray, .preview-context-card .team-ask").length,
+        overflow: document.documentElement.scrollWidth - innerWidth,
+        tray: tray && {
+          width: box(tray).width,
+          radius: style(tray).borderTopLeftRadius,
+          border: style(tray).borderTopColor,
+          background: style(tray).backgroundColor,
+          rows: tray.querySelectorAll(".team-ask").length,
+          showAll: !!tray.querySelector(".team-tray-all"),
+          bottomGap: composer ? box(composer).top - box(tray).bottom : null,
+        },
+        head: head && { height: box(head).height, padding: style(head).padding },
+        row: row && {
+          padding: style(row).padding,
+          title: `${style(title).fontSize}/${style(title).lineHeight} ${style(title).fontWeight}`,
+          button: `${style(button).fontSize}/${style(button).lineHeight} ${style(button).paddingTop} ${style(button).paddingLeft} r${style(button).borderTopLeftRadius} h${box(button).height}`,
+          face: box(row.querySelector(".team-avatar")).width,
+        },
+        strip: strip && {
+          rowHeight: stripRow ? box(stripRow.parentElement).height : null,
+          radius: stripRow ? style(stripRow.parentElement).borderTopLeftRadius : null,
+          button: smallButton ? box(smallButton).height : null,
+          visibleButtons: stripRow
+            ? [...stripRow.querySelectorAll(".team-actions button")].every(
+                (b) =>
+                  box(b).right <= Math.min(innerWidth, box(stripRow).right) + 0.5 &&
+                  box(b).left >= box(stripRow).left &&
+                  box(b).top >= box(stripRow).top - 0.5 &&
+                  box(b).bottom <= box(stripRow).bottom + 0.5,
+              )
+            : null,
+        },
+        composerVisible: composer ? box(composer).bottom <= innerHeight + 1 && box(composer).height > 40 : null,
+      };
+    });
+    const name = `${scene}-${theme}-${width}${card ? "-card" : ""}`;
+    await page.screenshot({ path: join(output, `${name}.png`), fullPage: false });
+    results.push({ name, ...facts });
+    assert.ok(facts.overflow <= 1, `${name}: no horizontal overflow`);
+    assert.equal(facts.cardTeam, 0, `${name}: nothing Team in the context card`);
+    if (scene.startsWith("tray")) {
+      assert.equal(facts.trays, 1, `${name}: exactly one tray`);
+      assert.equal(facts.strips, 0, `${name}: no strip in the chief's home`);
+      assert.ok(facts.tray.width <= 720.5, `${name}: tray within the 720 px column`);
+      assert.equal(facts.tray.radius, "10px");
+      assert.ok(facts.tray.rows <= 3, `${name}: at most three rows`);
+      // 10 + 16 + 10, plus the hairline under it while unfolded (Paper: 601–636, line at 637).
+      assert.equal(facts.head.height, scene === "tray-folded" ? 36 : 37, `${name}: 36 px header`);
+      assert.equal(facts.head.padding, "10px 14px");
+      if (facts.row) {
+        assert.equal(facts.row.padding, "12px 14px");
+        assert.equal(facts.row.title, "13px/18px 500");
+        assert.equal(facts.row.face, 20);
+        assert.match(facts.row.button, /^12px\/16px 5px 12px r6px h(26|28)$/, `${name}: 26 px primary, 28 px secondary`);
+      }
+      if (theme === "dark") {
+        assert.equal(facts.tray.background, "rgb(24, 24, 24)");
+        assert.equal(facts.tray.border, "rgb(49, 49, 49)");
+      }
+      if (scene === "tray-many") assert.ok(facts.tray.showAll, "Show all after three");
+      if (scene === "tray-folded") assert.equal(facts.tray.rows, 0);
+    }
+    if (scene === "strip") {
+      assert.equal(facts.trays, 0, `${name}: a blocked chat never shows the global tray`);
+      assert.equal(facts.strips, 1);
+      if (width > 800) {
+        assert.equal(facts.strip.rowHeight, 36, `${name}: 36 px strip`);
+        assert.equal(facts.strip.button, 22, `${name}: small 22 px buttons`);
+      }
+      assert.equal(facts.strip.radius, "8px");
+      assert.ok(facts.strip.visibleButtons, `${name}: buttons stay inside the strip, on screen`);
+    }
+    if (facts.composerVisible !== null)
+      assert.ok(facts.composerVisible, `${name}: composer stays visible and usable`);
+  }
+  assert.deepEqual(errors, [], "no page errors");
+} finally {
+  await browser.close();
+}
+writeFileSync(join(output, "results.json"), JSON.stringify(results, null, 2));
+console.log(`Checked ${results.length} captures in ${output}`);

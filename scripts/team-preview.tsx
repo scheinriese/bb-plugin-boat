@@ -1,10 +1,28 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { TeamPage, TeamChatAsks, TeamBoard, TeamAvatar } from "../web/team";
+import { TeamPage, TeamAskTray, TeamAskStrip, TeamAvatar } from "../web/team";
+import { setTeamClock } from "../web/team-asks-logic";
 import { memoryStore } from "../test/fakes";
 import { TeamEngine } from "../src/team/engine";
 import { replayDay } from "../test/fixtures/team-day";
 import { setTeamFixture } from "../test/fixtures/team-preview-sdk";
-export function renderScene(scene: string) {
+const TRAY_MOMENTS: Record<string, string> = {
+  "tray-0900": "09:00",
+  "tray-receipt": "11:15",
+  "tray-many": "15:45",
+  "tray-folded": "14:30",
+};
+export const TEAM_PREVIEW_SCENES = [
+  "today",
+  "board",
+  "tray",
+  "tray-0900",
+  "tray-receipt",
+  "tray-many",
+  "tray-folded",
+  "strip",
+  "confirm",
+];
+export function renderScene(scene: string, card = false) {
   let now = new Date("2026-11-26T08:00:00Z");
   const engine = new TeamEngine(
     memoryStore().team,
@@ -16,8 +34,17 @@ export function renderScene(scene: string) {
     (at) => {
       now = new Date(at);
     },
-    scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30",
+    TRAY_MOMENTS[scene] ??
+      (scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30"),
   );
+  // The surfaces read the replayed moment (receipts last 10 s after 11:15).
+  const moment = now.getTime() + (scene === "tray-receipt" ? 3000 : 0);
+  setTeamClock(() => moment);
+  const folded = scene === "tray-folded";
+  (globalThis as { sessionStorage?: unknown }).sessionStorage = {
+    getItem: () => (folded ? "1" : "0"),
+    setItem: () => {},
+  };
   if (scene === "confirm") {
     const a = replay.asks.K11;
     engine.answer({
@@ -53,28 +80,49 @@ export function renderScene(scene: string) {
   setTeamFixture(state);
   const chief = engine.chief()!;
   const count = engine.sidebar()!.yourMove.count;
+  const tray = scene.startsWith("tray");
+  const k1Thread = replay.asks.K1?.threadId ?? "";
   const content =
-    scene === "tray" || scene === "strip" ? (
-      <div className="preview-chat">
-        <h1>{scene === "tray" ? "Nora" : "Fix the checkout total rounding"}</h1>
-        <div className="preview-message">
-          <TeamAvatar name="Nora" />
-          <p>
-            {scene === "tray"
-              ? "The checkout fix is ready for your review. Waiting on you: Review and merge the checkout fix; Review the Docs 2.4 release notes; Enter the new jobs database key."
-              : "The checkout fix needs the staging API restarted before I can check it on staging."}
-          </p>
-        </div>
-        <div className="preview-composer">
-          <TeamChatAsks
-            threadId={
-              scene === "tray" ? chief.homeThreadId! : "home-web-app-lead"
-            }
-          />
-          <div className="preview-input">
-            Message {scene === "tray" ? "Nora" : "Web app lead"}…
+    tray || scene === "strip" ? (
+      <div className={card ? "preview-chat-pane preview-with-card" : "preview-chat-pane"}>
+        <div className="preview-chat">
+          <h1>
+            {tray ? "Nora · chief of staff" : "Fix the checkout total rounding · Web app lead"}
+          </h1>
+          <div className="preview-transcript">
+            <div className="preview-message">
+              <TeamAvatar
+                name="Nora"
+                member={tray ? chief : state.members.find((m) => m.name === "Web app lead")}
+              />
+              <p>
+                {tray
+                  ? "Fictional example day. Here is what is waiting on you, most urgent first."
+                  : "The fix is in and the checkout tests pass. To check it on staging I need the staging API restarted, so I've asked you and I'm holding here until it's answered."}
+              </p>
+            </div>
+          </div>
+          <div className="preview-composer">
+            <div className="preview-banner-slot" data-slot="composer banner (bare)">
+              {tray ? (
+                <TeamAskTray state={state} />
+              ) : (
+                <TeamAskStrip state={state} threadId={k1Thread} />
+              )}
+            </div>
+            <div className="preview-input">
+              {tray ? "Ask Nora anything, or @mention a member" : "Ask for a follow-up"}
+            </div>
           </div>
         </div>
+        {card && (
+          <aside className="preview-context-card" aria-label="Thread context card">
+            <p className="preview-card-title">Thread context</p>
+            <p>Project · Personal</p>
+            <p>Environment · Main Mac</p>
+            <p className="preview-card-note">No Team section: the asks live above the composer only.</p>
+          </aside>
+        )}
       </div>
     ) : scene === "board" ? (
       <TeamPage
@@ -92,7 +140,7 @@ export function renderScene(scene: string) {
     <div className="preview-shell">
       <aside className="preview-sidebar">
         <div className="preview-nora">
-          <TeamAvatar name="Nora" />
+          <TeamAvatar name="Nora" member={chief} />
           <span>
             <b>Nora</b> · chief of staff
             <small>{engine.store.setting("chiefPreview", "")}</small>
@@ -110,7 +158,7 @@ export function renderScene(scene: string) {
           .filter((m) => m.kind === "specialist")
           .map((m) => (
             <p key={m.id}>
-              <TeamAvatar name={m.name} />
+              <TeamAvatar name={m.name} member={m} />
               {m.name}
             </p>
           ))}
@@ -120,7 +168,7 @@ export function renderScene(scene: string) {
           .map((m) => (
             <div key={m.id}>
               <p>
-                <TeamAvatar name={m.name} />
+                <TeamAvatar name={m.name} member={m} />
                 {m.name}
               </p>
               {state.assignments
