@@ -152,13 +152,14 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
     confirmToken: token.confirmToken,
   })) as Ask;
   assert.equal(confirmed.state, "answered");
+  const incidentsBeforeCancel = team.engine.store.list("incident");
   const cancelled = await harness.behavior.callRpc("cancelHeldSend", {
     askId: confirmed.id, revision: confirmed.revision,
   }) as Ask;
   assert.equal(cancelled.state, "open");
   assert.equal(cancelled.answer, null);
   assert.equal(team.engine.store.get("member", lead.id).status, "active");
-  assert.equal(team.engine.store.list("incident").length, 0);
+  assert.deepEqual(team.engine.store.list("incident"), incidentsBeforeCancel);
   await harness.behavior.callRpc("teamSave", { enabled: false });
   assert.equal(team.configure("home-chief", {}, 1), null);
   assert.equal(

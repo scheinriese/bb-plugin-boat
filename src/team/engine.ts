@@ -943,7 +943,8 @@ export class TeamEngine {
         throw new Error("This send has already started or changed; check it again");
       for (const g of grants.filter((g) => g.status === "active"))
         this.store.put("grant", {
-          ...g, status: "revoked", usesLeft: 0,
+          // Cancelling consumed no uses. Keep that distinction in the ledger.
+          ...g, status: "revoked",
           revision: g.revision + 1, updatedAt: this.at(),
         }, g.revision);
       const next = this.putAsk(a, {
@@ -1106,7 +1107,7 @@ export class TeamEngine {
         a.scope &&
         !this.store
           .list("grant")
-          .some((g) => g.askId === a.id && g.status !== "revoked" && g.usesLeft < g.uses)
+          .some((g) => g.askId === a.id && g.usesLeft < g.uses)
       )
         throw new Error("Consume the scoped grant before reporting an effect");
       if (!["answered", "verifying"].includes(a.state))

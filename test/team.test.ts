@@ -567,6 +567,8 @@ test("Cancel restores a held send without a send, member pause or incident; a fr
   assert.equal(engine.store.get("assignment", restored.assignmentId!).status, "needs-user");
   assert.equal(restored.after.heldUntil, null);
   assert.equal(restored.after.revocable, false);
+  assert.equal(engine.store.get("grant", grant.id).usesLeft, grant.uses,
+    "cancellation records that no grant use was consumed");
   assert.equal(engine.store.get("member", lead.id).status, "active");
   assert.equal(engine.store.list("incident").length, 0);
   clock("2026-11-26T09:00:31Z");
@@ -620,4 +622,22 @@ test("restart during hold preserves the deadline, cancellation and single send c
       assert.equal(engine.effectRan(k.id, lead.id, "Delivery checked").after.ranAt, at.replace("Z", ".000Z"));
     }
   }
+});
+
+test("revoking remaining uses after a send claim still permits its honest completion receipt", () => {
+  const fixture = setup();
+  const { engine, lead, clock } = fixture;
+  let k = ask(engine, lead, {
+    options: [{ ...option, tier: "confirm" }],
+    scope: { actionClass: "external-send", targets: ["garage"],
+      members: [lead.id], uses: 2, expiresAt: "2026-11-27T09:00:00Z" },
+  });
+  k = engine.answer(answer(k)).ask;
+  const token = engine.openConfirm(k.id, k.revision);
+  engine.confirm(k.id, k.revision, token.confirmToken);
+  const grant = engine.store.list("grant")[0];
+  clock(grant.notBefore);
+  engine.useGrant(grant.id, lead.id, "external-send", "garage");
+  engine.revoke(k.id);
+  assert.equal(engine.effectRan(k.id, lead.id, "Already sent; delivery checked").after.ranAt, grant.notBefore);
 });
