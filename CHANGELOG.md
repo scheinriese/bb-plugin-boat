@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add Ask Nora on the Team page and as a rebindable Mod+Shift+J command:
+  a focused quick ask, waiting asks in urgency order, and keyboard dismissal
+  with focus restored. Messages go to the chief's current home chat.
+
 - Restore typecheck compatibility with plugin SDK 0.6.205 while retaining
   support for 0.6.104, 0.6.132 and 0.6.157. Keep context card headings and
   dispatch wait timing compatible with older bb releases, preserve the

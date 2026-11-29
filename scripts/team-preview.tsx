@@ -12,6 +12,7 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-folded": "14:30",
 };
 export const TEAM_PREVIEW_SCENES = [
+  "ask-nora",
   "today",
   "board",
   "tray",
@@ -34,7 +35,7 @@ export function renderScene(scene: string, card = false) {
     (at) => {
       now = new Date(at);
     },
-    TRAY_MOMENTS[scene] ??
+    (scene === "ask-nora" ? "09:00" : TRAY_MOMENTS[scene]) ??
       (scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30"),
   );
   // The surfaces read the replayed moment (receipts last 10 s after 11:15).
@@ -185,6 +186,7 @@ export function renderScene(scene: string, card = false) {
         </p>
       </aside>
       <main>{content}</main>
+      {scene === "ask-nora" && <script id="team-fixture" type="application/json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ state, moment }).replace(/</g, "\\u003c") }} />}
     </div>,
   );
 }

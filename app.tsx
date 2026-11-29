@@ -10,6 +10,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalThreadContextCardSectionRegistration } from "@get-bb/plugin-sdk/app";
 import { TeamComposerAsks, TeamSettings } from "./web/team";
+import { registerAskNora } from "./web/ask-nora";
 import { OwnMacChatNotices } from "./web/own-mac-live";
 
 import { PANEL_PATH } from "./web/format";
@@ -58,6 +59,7 @@ function cardSection(
 }
 
 export default definePluginApp((app) => {
+  registerAskNora(app);
   app.experimental_icons.register({ name: "boat-sail", component: SailIcon });
 
   // The Cloud agents page: overview at "", task detail at "task/<id>".

@@ -46,6 +46,7 @@ import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
 import "./team.css";
 import "./team-asks.css";
+import { AskNoraEntry } from "./ask-nora";
 export const useTeam = () =>
   experimental_useRpcQuery({
     contract: teamRpcContract,
@@ -1008,7 +1009,6 @@ export function TeamPage({
   children?: ReactNode;
 }) {
   const navigate = useBbNavigate();
-  const chief = state.members.find((m) => m.kind === "lead");
   const askId = section.startsWith("ask/") ? section.slice(4) : null;
   const ask = state.asks.find((a) => a.id === askId);
   return (
@@ -1018,15 +1018,7 @@ export function TeamPage({
           <h1>Team</h1>
           <p>Work moving forward, with you in the loop.</p>
         </div>
-        {chief?.homeThreadId && (
-          <Button
-            variant="outline"
-            onClick={() => navigate.toThread(chief.homeThreadId!)}
-          >
-            <TeamAvatar name={chief.name} member={chief} />
-            Talk to {chief.name}
-          </Button>
-        )}
+        <AskNoraEntry state={state} />
       </header>
       <nav className="team-tabs" aria-label="Team pages">
         {["today", "board", "sandboxes", "usage", "projects"].map((tab) => (

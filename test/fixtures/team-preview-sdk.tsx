@@ -1,4 +1,6 @@
 export * from "@get-bb/plugin-sdk/app";
+// The read-only preview emulates a host with the default binding.
+export const experimental_useCommandShortcut = undefined;
 import type { TeamState } from "../../contract-team";
 let state: TeamState;
 export function setTeamFixture(value: TeamState) {

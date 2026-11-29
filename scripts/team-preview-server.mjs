@@ -31,10 +31,22 @@ await build({
 const { renderScene, TEAM_PREVIEW_SCENES } = await import(
   pathToFileURL(join(dir, "render.mjs")).href
 );
+await build({
+  entryPoints: ["scripts/ask-nora-preview.tsx"], outfile: join(dir, "ask-nora.js"), bundle: true, format: "esm", jsx: "automatic",
+  loader: { ".css": "empty" }, logLevel: "silent",
+  plugins: [{ name: "interactive-fixture", setup(builder) {
+    builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, () => ({ path: resolve("test/fixtures/ask-nora-sdk.tsx") }));
+  } }],
+});
 const port = Number(process.env.PORT ?? 4174);
 const host = process.env.HOST ?? "127.0.0.1";
 createServer((req, res) => {
   const url = new URL(req.url, "http://preview.invalid");
+  if (url.pathname === "/ask-nora.js") {
+    res.setHeader("Content-Type", "text/javascript");
+    res.end(readFileSync(join(dir, "ask-nora.js")));
+    return;
+  }
   if (url.pathname === "/app.css") {
     res.setHeader("Content-Type", "text/css");
     res.end(readFileSync("dist/app.css"));
@@ -55,7 +67,7 @@ createServer((req, res) => {
 .preview-chat-pane{display:flex;min-height:100vh}.preview-chat-pane>.preview-chat{flex:1;max-width:none;padding:0 24px}.preview-chat>h1{font-size:13px;font-weight:400;color:#c1c1c1;padding:14px 0;margin:0 -24px;padding-left:16px;border-bottom:1px solid #242424}.preview-transcript{flex:1;max-width:720px;width:100%;margin:0 auto}.preview-composer{max-width:720px;width:100%;margin:auto auto 0;padding-bottom:24px}.preview-banner-slot{margin-bottom:8px}.preview-input{margin-top:0;height:96px;border-radius:12px;border:1px solid #313131;background:#1c1c1c;padding:16px;color:#8a8a8a}.preview-context-card{width:280px;flex-shrink:0;margin:56px 16px 0 0;align-self:flex-start;border:1px solid #2a2a2a;border-radius:10px;background:#1b1b1b;padding:12px 14px;color:#a8a8a8;font-size:12px;line-height:22px}.preview-card-title{color:#ededed;font-weight:500}.preview-card-note{margin-top:8px;color:#8a8a8a}
 html:not(.dark){--background:#ffffff;--foreground:#262626;--border:#dfdfdf;--card:#fafafa;--accent:#ededed;--muted-foreground:#707070;--primary:#262626;--primary-foreground:#ffffff;--secondary:#ededed}html:not(.dark) body{background:#fff;color:#262626}html:not(.dark) .preview-sidebar{background:#fafafa;border-color:#e9e9e9}html:not(.dark) .preview-sidebar>p,html:not(.dark) .preview-sidebar>div>p{color:#333}html:not(.dark) .preview-nora{background:#ededed;border-color:#dfdfdf}html:not(.dark) .preview-nora b{color:#262626}html:not(.dark) .preview-chat>h1{color:#333;border-color:#e9e9e9}html:not(.dark) .preview-input{background:#fff;border-color:#dfdfdf;color:#707070}html:not(.dark) .preview-context-card{background:#fafafa;border-color:#e9e9e9;color:#525252}html:not(.dark) .preview-card-title{color:#262626}html:not(.dark) .preview-active{background:#ededed}
 @media(max-width:800px){.preview-context-card{display:none}.preview-chat-pane>.preview-chat{padding:0 12px}.preview-chat>h1{margin:0 -12px}}
-</style></head><body data-bb-plugin="boat">${renderScene(scene, card)}</body></html>`);
+</style></head><body data-bb-plugin="boat">${renderScene(scene, card)}${scene === "ask-nora" ? '<script type="module" src="/ask-nora.js"></script>' : ''}</body></html>`);
   } catch (error) {
     res.writeHead(500);
     res.end(String(error));
