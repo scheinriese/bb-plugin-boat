@@ -4,7 +4,8 @@
 
 - Add Ask Nora on the Team page and as a rebindable Mod+Shift+J command:
   a focused quick ask, waiting asks in urgency order, and keyboard dismissal
-  with focus restored. Messages go to the chief's current home chat.
+  with focus restored. Messages go to the chief's current home chat. The
+  light-theme entry button uses the handoff's accessible border contrast.
 
 - Restore typecheck compatibility with plugin SDK 0.6.205 while retaining
   support for 0.6.104, 0.6.132 and 0.6.157. Keep context card headings and

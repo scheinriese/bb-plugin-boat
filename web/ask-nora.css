@@ -130,6 +130,8 @@
 .team-quick-ask-row:focus-visible {
   background: var(--qa-selected);
 }
+/* HANDOFF §4.2 forbids amber text on #EDEDED (4.29:1), including overdue.
+   Use text.secondary on selected rows; the "overdue" label retains the state. */
 html:not(.dark) .team-quick-ask-row[data-first] small,
 html:not(.dark) .team-quick-ask-row:hover small,
 html:not(.dark) .team-quick-ask-row:focus-visible small {
@@ -160,5 +162,8 @@ html:not(.dark) .team-quick-ask-row:focus-visible small {
   border: 1px solid var(--border);
   border-radius: 6px;
   font-size: 13px;
+}
+html:not(.dark) .team-ask-nora-entry {
+  border-color: #8f8f8f; /* HANDOFF §6: secondary buttons need at least 3:1. */
 }
 /* No animated entrance, exit or avatar movement, including reduced motion. */
