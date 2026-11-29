@@ -5,6 +5,8 @@ import { memoryStore } from "../test/fakes";
 import { TeamEngine } from "../src/team/engine";
 import { replayDay } from "../test/fixtures/team-day";
 import { setTeamFixture } from "../test/fixtures/team-preview-sdk";
+export { heldFixture } from "./team-held-fixture";
+import type { TeamState } from "../contract-team";
 const TRAY_MOMENTS: Record<string, string> = {
   "tray-0900": "09:00",
   "tray-receipt": "11:15",
@@ -21,10 +23,14 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-receipt",
   "tray-many",
   "tray-folded",
+  "tray-held",
+  "tray-cancelled",
+  "tray-sent",
+  "tray-send",
   "strip",
   "confirm",
 ];
-export function renderScene(scene: string, card = false) {
+export function renderScene(scene: string, card = false, fixture?: TeamState) {
   let now = new Date("2026-11-26T08:00:00Z");
   const engine = new TeamEngine(
     memoryStore().team,
@@ -40,7 +46,7 @@ export function renderScene(scene: string, card = false) {
       (scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30"),
   );
   // The surfaces read the replayed moment (receipts last 10 s after 11:15).
-  const moment = now.getTime() + (scene === "tray-receipt" ? 3000 : 0);
+  const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (scene === "tray-receipt" ? 3000 : 0);
   setTeamClock(() => moment);
   const folded = scene === "tray-folded";
   (globalThis as { sessionStorage?: unknown }).sessionStorage = {
@@ -78,7 +84,7 @@ export function renderScene(scene: string, card = false) {
         readyAt: "2026-11-25T14:00:00Z",
       },
     ]);
-  const state = engine.state();
+  const state = fixture ?? engine.state();
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
