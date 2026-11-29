@@ -539,7 +539,11 @@ test("wall timeout expires with an incident and wake; declared wait resumes; tre
   assert.ok(engine.store.list("receipt").some((r) => r.kind === "result"));
 });
 
-function heldSend(fixture = setup()) {
+function heldSend(
+  fixture = setup(),
+  provenance: "typed reply" | "unverified tap" = "unverified tap",
+  text = "",
+) {
   const { engine, lead, chief } = fixture;
   const work = engine.assign(assignmentInputSchema.parse({
     assignee: lead.id, mode: "work", title: "Book service", brief: "Ask before sending",
@@ -551,7 +555,7 @@ function heldSend(fixture = setup()) {
     scope: { actionClass: "external-send", targets: ["garage"],
       members: [lead.id], uses: 1, expiresAt: "2026-11-27T09:00:00Z" },
   });
-  k = engine.answer(answer(k)).ask;
+  k = engine.answer(answer(k, { text }), provenance).ask;
   const token = engine.openConfirm(k.id, k.revision);
   k = engine.confirm(k.id, k.revision, token.confirmToken);
   return { ...fixture, k, grant: engine.store.list("grant").at(-1)!, token };
@@ -640,4 +644,44 @@ test("revoking remaining uses after a send claim still permits its honest comple
   engine.useGrant(grant.id, lead.id, "external-send", "garage");
   engine.revoke(k.id);
   assert.equal(engine.effectRan(k.id, lead.id, "Already sent; delivery checked").after.ranAt, grant.notBefore);
+});
+
+test("cancelling a held send durably preserves its original answer and provenance", () => {
+  for (const provenance of ["typed reply", "unverified tap"] as const) {
+    const { engine, k, clock } = heldSend(setup(), provenance, "Book the service at the quoted price");
+    clock("2026-11-26T09:00:18Z");
+    const restored = engine.cancelHeldSend(k.id, k.revision);
+    const readCancellation = () => engine.store.db().prepare(
+      "SELECT actor,at,body FROM team_events WHERE assignment_id=? AND kind='send-cancelled'",
+    ).all(k.id) as { actor: string; at: string; body: string }[];
+    const events = readCancellation();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].actor, "user");
+    assert.equal(events[0].at, "2026-11-26T09:00:18.000Z");
+    const saved = JSON.parse(events[0].body);
+    assert.deepEqual(saved, { revision: k.revision, answer: k.answer, after: k.after, scope: k.scope });
+    assert.ok(saved.answer);
+    assert.equal(saved.answer.text, "Book the service at the quoted price");
+    assert.equal(saved.answer.provenance, provenance);
+    assert.equal(restored.answer, null);
+    const restarted = new TeamEngine(engine.store, () => {}, () => new Date("2026-11-26T09:00:19Z"));
+    restarted.answer(answer(restored));
+    assert.deepEqual(readCancellation(), events, "re-answering after restart preserves the earlier record");
+  }
+});
+
+test("a failed ask restoration rolls back the cancellation event and grant revocation together", () => {
+  const { engine, k, grant } = heldSend();
+  const putAsk = engine.putAsk.bind(engine);
+  engine.putAsk = (ask, patch) => {
+    if (ask.id === k.id && patch.state === "open") throw new Error("Fixture write failed");
+    return putAsk(ask, patch);
+  };
+  assert.throws(() => engine.cancelHeldSend(k.id, k.revision), /Fixture write failed/);
+  assert.deepEqual(engine.store.get("ask", k.id), k);
+  assert.deepEqual(engine.store.get("grant", grant.id), grant);
+  const events = engine.store.db().prepare(
+    "SELECT body FROM team_events WHERE assignment_id=? AND kind='send-cancelled'",
+  ).all(k.id);
+  assert.deepEqual(events, []);
 });

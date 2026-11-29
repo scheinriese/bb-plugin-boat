@@ -312,6 +312,33 @@ test("held sends count down with a real Cancel for the full hold, then keep the 
   assert.doesNotMatch(render.renderStrip(sent, send.threadId!, sentAt + 10_000), /sent 13:11/);
 });
 
+test("a held send outside the three tray rows keeps Cancel from the first second", () => {
+  const state = withAsks(4);
+  const original = state.asks[3];
+  const held = {
+    ...original,
+    state: "answered" as const,
+    answer: { option: "approve", text: "Send the update", at: "2026-11-26T09:00:00Z",
+      surface: "tray", provenance: "unverified tap" as const },
+    after: { ...original.after, heldUntil: "2026-11-26T09:00:30Z", revocable: true },
+  };
+  state.asks[3] = held;
+  for (const elapsed of [0, 9_999, 10_000, 29_999]) {
+    const now = at("09:00") + elapsed;
+    assert.ok(!trayModel(state, now)!.rows.some((row) => row.id === held.id));
+    const html = render.renderTray(state, now);
+    assert.equal(rows(html), 3, "the earlier-due asks keep their rows");
+    assert.equal(once(html, 'class="team-link team-send-cancel"'), 1,
+      "the held send has one reachable Cancel throughout the hold");
+    assert.match(html, /team-tray-held/);
+  }
+  // When the receipt is in the visible rows, its own Cancel is sufficient.
+  held.due = "2026-11-26T09:30:00Z";
+  const visible = render.renderTray(state, at("09:00"));
+  assert.equal(once(visible, 'class="team-link team-send-cancel"'), 1);
+  assert.doesNotMatch(visible, /class="team-tray-held"/);
+});
+
 test("strip: one 36 px row with the ask's verbs as small buttons; confirming opens in place", () => {
   const { state } = day("09:00");
   const k1 = state.asks.find((a) => a.title === "Restart the staging API")!;

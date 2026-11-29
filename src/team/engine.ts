@@ -947,6 +947,14 @@ export class TeamEngine {
           ...g, status: "revoked",
           revision: g.revision + 1, updatedAt: this.at(),
         }, g.revision);
+      // Keep the original receipt and its provenance before reopening the ask.
+      // The event, revocation and restoration commit or roll back together.
+      this.store.event(a.id, "send-cancelled", "user", this.at(), {
+        revision: a.revision,
+        answer: a.answer,
+        after: a.after,
+        scope: a.scope,
+      });
       const next = this.putAsk(a, {
         state: "open", answer: null,
         after: { ...a.after, heldUntil: null, ranAt: null, revocable: false },
@@ -956,7 +964,6 @@ export class TeamEngine {
         if (work.status !== "closed")
           this.updateAssignment(work, { status: "needs-user" }, "send-cancelled", "user");
       }
-      this.store.event(a.id, "send-cancelled", "user", this.at(), {});
       return next;
     });
   }

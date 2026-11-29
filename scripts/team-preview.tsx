@@ -27,6 +27,7 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-cancelled",
   "tray-sent",
   "tray-send",
+  "tray-send-crowded",
   "strip",
   "confirm",
 ];

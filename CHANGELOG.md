@@ -15,6 +15,8 @@
 - Team held sends have a real Cancel throughout the 30-second hold. Cancelling
   restores the unanswered ask without pausing the member or opening a problem.
   The sent receipt stays for 10 seconds while other asks remain interactive.
+  Cancel remains reachable when three earlier-due asks fill the tray, and
+  cancellation preserves the original answer and provenance in the ledger.
 
 - Team Merge actions now open Harbormaster's existing merge confirmation in
   the task chat. Team shows the approval and verified outcome as a receipt;

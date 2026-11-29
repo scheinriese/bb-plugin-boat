@@ -7,6 +7,20 @@ export function heldFixture(phase: string) {
   let now = new Date("2026-11-26T08:00:00Z");
   const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
   const replay = replayDay(engine, (at) => { now = new Date(at); }, "13:10");
+  if (phase === "tray-send-crowded") {
+    engine.putAsk(engine.store.get("ask", replay.asks.K3.id), {
+      due: "2026-11-27T09:00:00Z",
+    });
+    engine.createAsk({
+      memberId: replay.asks.K3.memberId,
+      title: "Review the service budget",
+      verb: "Approve",
+      unblocks: "Preparing the service budget",
+      due: "2026-11-26T15:00:00Z",
+      options: [{ id: "approve", label: "Approve", effect: "Use the service budget", tier: "contained" }],
+      secondary: "Deny",
+    });
+  }
   const sendId = replay.asks.K3.id;
   const start = now.getTime();
   const wall = Date.now();

@@ -26,6 +26,22 @@ try {
   for (const width of [1600, 390]) for (const theme of ["dark", "light"]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     await page.emulateMedia({ reducedMotion: width === 390 ? "reduce" : "no-preference" });
+    await page.goto(`${base}/?scene=tray-send-crowded&theme=${theme}`);
+    const crowdedCancel = page.locator(".team-send-cancel");
+    await crowdedCancel.waitFor();
+    assert.equal(await page.locator('.team-ask[data-state="open"]').count(), 3);
+    assert.equal(await page.locator(".team-receipt-row").count(), 0,
+      "the held receipt is outside the three visible rows");
+    assert.equal(await crowdedCancel.count(), 1, "Cancel is reachable during the initial 10 s");
+    assert.match(await page.locator("[role=timer]").innerText(), /Sending in (30|29|28|27|26) s/);
+    await crowdedCancel.focus();
+    await page.screenshot({ path: join(output, `crowded-hold-${theme}-${width}.png`) });
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !document.querySelector(".team-send-cancel"));
+    const cancelledCrowded = send(await advance(35_000));
+    assert.equal(cancelledCrowded.state, "open");
+    assert.equal(cancelledCrowded.after.ranAt, null);
+    await page.screenshot({ path: join(output, `crowded-cancel-${theme}-${width}.png`) });
     await page.goto(`${base}/?scene=tray-held&theme=${theme}`);
     const cancel = page.locator(".team-send-cancel");
     await cancel.waitFor();
@@ -70,7 +86,7 @@ try {
       reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
     }));
     assert.ok(geometry.overflow <= 1, "no horizontal overflow");
-    results.push({ theme, width, keyboardCancel: true, noSendAfterCancel: true, receipt10s: true, ...geometry });
+    results.push({ theme, width, keyboardCancel: true, crowdedInitialCancel: true, noSendAfterCancel: true, receipt10s: true, ...geometry });
   }
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

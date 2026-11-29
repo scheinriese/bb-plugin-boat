@@ -102,7 +102,7 @@ createServer(async (req, res) => {
     res.end();
     return;
   }
-  const fixture = ["tray-held", "tray-cancelled", "tray-sent", "tray-send"].includes(scene) ? heldFixture(scene) : null;
+  const fixture = ["tray-held", "tray-cancelled", "tray-sent", "tray-send", "tray-send-crowded"].includes(scene) ? heldFixture(scene) : null;
   const fixtureId = String(++sequence);
   if (fixture) { fixtures.set(fixtureId, fixture); if (fixtures.size > 100) fixtures.delete(fixtures.keys().next().value); }
   try {

@@ -705,7 +705,7 @@ export function TeamAskTray({ state }: { state: TeamState }) {
         </button>
       </header>
       {model.held
-        .filter(({ ask }) => folded || !showsReceipt(ask, now))
+        .filter(({ ask }) => folded || !model.rows.some((row) => row.id === ask.id))
         .map(({ ask, seconds }) => (
           <HeldSendLine key={ask.id} ask={ask} seconds={seconds} />
         ))}
