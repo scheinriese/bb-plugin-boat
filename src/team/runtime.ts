@@ -357,6 +357,29 @@ export function createTeamRuntime(runtime: Runtime) {
         engine.changed();
         return { ok: true as const };
       }),
+    askNora: (input) =>
+      saveSerially(async () => {
+        if (!engine.enabled())
+          throw new Error("Team is off. Enable Team in settings to ask Nora.");
+        // Resolve the current home on the server so rollover never sends to an old chat.
+        await prepare();
+        if (!engine.enabled())
+          throw new Error("Team is off. Enable Team in settings to ask Nora.");
+        const chief = engine.chief();
+        if (!chief?.homeThreadId || chief.availability !== "available")
+          throw new Error(
+            "Nora's home chat is unavailable. Check Team settings.",
+          );
+        const sent = await bb.sdk.threads.send({
+          threadId: chief.homeThreadId,
+          mode: "queue-if-active",
+          input: [{ type: "text", text: input.text, mentions: [] }],
+        });
+        return {
+          threadId: chief.homeThreadId,
+          queued: sent.delivery === "queued",
+        };
+      }),
     answerAsk: async (input) => {
       const result = engine.answer(input);
       if (

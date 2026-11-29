@@ -285,6 +285,10 @@ export const teamRpcContract = defineRpcContract({
     }),
     output: z.object({ ok: z.literal(true) }),
   },
+  askNora: {
+    input: z.object({ text: text(4000) }),
+    output: z.object({ threadId: z.string(), queued: z.boolean() }),
+  },
   answerAsk: {
     input: answerInput,
     output: z.object({ ask: askSchema, message: z.string() }),

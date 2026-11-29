@@ -183,3 +183,69 @@ test("setup diagnostics retain wrapped cause messages and codes", () => {
   assert.match(log, /code=project_not_found/);
   assert.match(log, /status=404/);
 });
+
+test("quick ask resolves the current chief home, queues user input and refuses Team off", async (t) => {
+  const { team, harness } = setup(t);
+  const sent: unknown[] = [];
+  harness.sdk.stub("threads.send", async (args) => {
+    sent.push(args);
+    return { delivery: "queued" };
+  });
+  await assert.rejects(
+    harness.behavior.callRpc("askNora", { text: "Hello" }),
+    /Team is off/,
+  );
+  assert.equal(sent.length, 0);
+  await harness.behavior.callRpc("teamSave", {
+    enabled: true,
+    homeThreadId: "home-first",
+  });
+  team.engine.home(team.engine.chief()!, "home-current", "proj_personal");
+  assert.deepEqual(
+    await harness.behavior.callRpc("askNora", {
+      text: "  Check the release  ",
+    }),
+    { threadId: "home-current", queued: true },
+  );
+  assert.deepEqual(sent, [
+    {
+      threadId: "home-current",
+      mode: "queue-if-active",
+      input: [{ type: "text", text: "Check the release", mentions: [] }],
+    },
+  ]);
+  await assert.rejects(harness.behavior.callRpc("askNora", { text: "   " }));
+  await harness.behavior.callRpc("teamSave", { enabled: false });
+  await assert.rejects(
+    harness.behavior.callRpc("askNora", { text: "Hello again" }),
+    /Team is off/,
+  );
+  assert.equal(sent.length, 1);
+});
+test("quick ask refuses archived homes and surfaces send failures without retrying", async (t) => {
+  const { harness } = setup(t);
+  await harness.behavior.callRpc("teamSave", {
+    enabled: true,
+    homeThreadId: "home-chief",
+  });
+  let calls = 0;
+  harness.sdk.stub("threads.send", async () => {
+    calls++;
+    throw new Error("Connection lost");
+  });
+  await assert.rejects(
+    harness.behavior.callRpc("askNora", { text: "Check status" }),
+    /Connection lost/,
+  );
+  assert.equal(calls, 1);
+  harness.sdk.stub("threads.get", async ({ threadId }) => ({
+    id: threadId,
+    projectId: "proj_personal",
+    archivedAt: Date.now(),
+  }));
+  await assert.rejects(
+    harness.behavior.callRpc("askNora", { text: "Try again" }),
+    /home chat is unavailable/,
+  );
+  assert.equal(calls, 1);
+});
