@@ -48,10 +48,16 @@ export function registerMergeRpc(runtime: Runtime): void {
   bb.rpc.register(mergeRpcContract, {
     requestMerge: (input) => refuse(async () => {
       const team = runtime.team;
+      if (input.teamAsk && !team?.engine.enabled())
+        throw new TaskError("Team is disabled. Review the merge again.", "merge_approval_stale");
       if (team?.engine.enabled()) {
         await team.prepare();
         const engine = team.engine;
-        let ask = engine.store.list("ask").find((a) => a.taskId === input.id && ["open", "confirming"].includes(a.state));
+        let ask = input.teamAsk
+          ? engine.store.get("ask", input.teamAsk.id)
+          : engine.store.list("ask").find((a) => a.taskId === input.id && ["open", "confirming"].includes(a.state));
+        if (input.teamAsk && (!ask || ask.taskId !== input.id || ask.revision !== input.teamAsk.revision || !["open", "confirming"].includes(ask.state)))
+          throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
         if (ask) {
           if (ask.state === "open") ask = engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: input.from === "chat" ? "strip" : "today" }).ask;
           const approval = ask;
@@ -65,6 +71,7 @@ export function registerMergeRpc(runtime: Runtime): void {
           };
           try {
             return { ...interactions.request(input, {
+              approvalKey: JSON.stringify([approval.id, approval.revision]),
               guard,
               approved() {
                 engine.acceptMergeConfirmation(approval.id, approval.revision);

@@ -1,5 +1,5 @@
 // Interactive fixture shell around the production Team and Merge components.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamAskTray, TeamAskStrip, TeamAvatar } from "../web/team";
 import { MergeInteraction } from "../web/merge-interaction";
@@ -19,16 +19,24 @@ const facts: PullRequestFacts = {
 setTeamClock(() => Date.parse("2026-11-26T15:53:02Z"));
 function Demo() {
   const [ask, setAsk] = useState(fixtureAsk);
+  const selectedAsk = useRef(fixtureAsk);
   const [thread, setThread] = useState(false);
   const [pending, setPending] = useState(false);
   setMergePreviewHost(async (method, input) => {
     if (method === "answerAsk") {
       const next = { ...ask, revision: ask.revision + 1, state: input.option === "merge" ? "confirming" as const : "answered" as const,
         answer: { option: String(input.option), text: "", at: "2026-11-26T15:52:00Z", surface: "tray", provenance: "unverified tap" as const } };
+      selectedAsk.current = next;
       setAsk(next);
       return { ask: next, message: "Review the merge in the task chat." };
     }
-    if (method === "requestMerge") { setPending(true); return { threadId: "checkout-chat", requestId: "fixture-merge", pending: true, duplicate: false }; }
+    if (method === "requestMerge") {
+      const target = input.teamAsk as { id: string; revision: number } | undefined;
+      if (target?.id !== selectedAsk.current.id || target.revision !== selectedAsk.current.revision)
+        throw new Error("The merge handoff must name the selected ask and its current revision");
+      setPending(true);
+      return { threadId: "checkout-chat", requestId: "fixture-merge", pending: true, duplicate: false };
+    }
     throw new Error("This demo only implements the merge handoff");
   }, () => setThread(true));
   async function cancel() { setPending(false); setAsk({ ...fixtureAsk, revision: ask.revision + 1 }); }

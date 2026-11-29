@@ -164,7 +164,7 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
   );
 });
 
-for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view"])
+for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view", "native-duplicate", "two-asks"])
 test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import(
     "node:fs"
@@ -237,6 +237,72 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   assert.ok(ask);
   if (["tray", "strip", "today", "board", "confirm-view"].includes(scenario)) {
     await harness.behavior.callRpc("answerAsk", { askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: scenario });
+  }
+  if (["native-duplicate", "two-asks"].includes(scenario)) {
+    async function waitFor(check: () => boolean) {
+      const deadline = Date.now() + 5000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error("timed out waiting for merge lifecycle");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+    if (scenario === "native-duplicate") await harness.behavior.callRpc("teamSave", { enabled: false });
+    const original = await harness.behavior.callRpc("requestMerge", { id: task.id }) as { requestId: string };
+    await waitFor(() => harness.inspection.pendingInteractions.length === 1);
+    const pending = harness.inspection.pendingInteractions[0];
+    if (scenario === "native-duplicate") await harness.behavior.callRpc("teamSave", { enabled: true });
+    else {
+      // A second ask for the same PR races the first ask's pending confirmation.
+      ask = team.engine.createAsk({
+        memberId: ask.memberId, taskId: task.id, threadId: "worker",
+        title: "Review the checkout fix again", verb: "Review", unblocks: "Shipping the checkout fix",
+        options: [{ id: "merge", label: "Merge", effect: "Merge the checkout fix into main", tier: "confirm" }],
+        secondary: "Send back", confirmLabel: "Merge the pull request",
+      });
+    }
+    ask = team.engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: "tray" }).ask;
+    const conflict = harness.behavior.callRpc("requestMerge", {
+      id: task.id, teamAsk: { id: ask.id, revision: ask.revision },
+    });
+    // Reproduce the reported late approval even when the duplicate wasn't rejected.
+    let rejected = false;
+    try { await conflict; } catch (error) {
+      assert.match(String(error), /fresh confirmation/);
+      rejected = true;
+    }
+    const revised = team.engine.store.get("ask", ask.id);
+    team.engine.putAsk(revised, { confirmLabel: "Review the updated checkout scope" });
+    harness.behavior.submitInteraction(pending.id, { requestId: original.requestId, choice: "merge", note: "" });
+    await waitFor(() => !env.service.holdsSandbox(task.sandboxId!) && (
+      !!env.store.latestEvent(task.id, "merge-request-failed") || !!env.store.latestEvent(task.id, "merged")
+    ));
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).merged, false, "the old confirmation cannot merge after an incompatible Team request");
+    assert.equal(rejected, true, "the incompatible duplicate requires a fresh confirmation");
+    assert.equal(env.store.latestEvent(task.id, "merged"), null);
+    assert.equal(team.engine.store.get("ask", ask.id).after.ranAt, null);
+    assert.equal(team.engine.store.get("ask", ask.id).state, "open");
+    if (scenario === "two-asks") {
+      const first = team.engine.store.list("ask").find((a) => a.taskId === task.id && a.id !== ask.id)!;
+      assert.equal(first.state, "open");
+      assert.equal(first.after.ranAt, null);
+    }
+    // Only a fresh request bound to the revised ask may authorize and receipt it.
+    ask = team.engine.store.get("ask", ask.id);
+    const fresh = await harness.behavior.callRpc("requestMerge", {
+      id: task.id, teamAsk: { id: ask.id, revision: ask.revision },
+    }) as { requestId: string; duplicate: boolean; teamAskId: string };
+    assert.equal(fresh.duplicate, false);
+    assert.equal(fresh.teamAskId, ask.id);
+    assert.notEqual(fresh.requestId, original.requestId);
+    await waitFor(() => harness.inspection.pendingInteractions.length === 1);
+    harness.behavior.submitInteraction(harness.inspection.pendingInteractions[0].id, { requestId: fresh.requestId, choice: "merge", note: "" });
+    await waitFor(() => !!team.engine.store.get("ask", ask.id).after.ranAt);
+    assert.equal(env.store.get(task.id)?.status, "done");
+    if (scenario === "two-asks") {
+      const other = team.engine.store.list("ask").find((a) => a.taskId === task.id && a.id !== ask.id)!;
+      assert.equal(other.after.ranAt, null, "only the freshly confirmed ask gets the merge receipt");
+    }
+    return;
   }
   const mergeFeedback = (await harness.behavior.callRpc("requestMerge", {
     id: task.id,

@@ -19,7 +19,8 @@ export const mergeChoiceSchema = z.object({ requestId: z.string(), choice: z.enu
 export const mergeFormSchema = z.object({ requestId: z.string(), taskId: z.string(), title: z.string(), facts: pullRequestFactsSchema });
 export type MergeForm = z.infer<typeof mergeFormSchema>;
 export const mergeRpcContract = defineRpcContract({
-  requestMerge: { input: z.object({ id: z.string().min(1), from: z.enum(["chat", "page"]).optional() }),
+  requestMerge: { input: z.object({ id: z.string().min(1), from: z.enum(["chat", "page"]).optional(),
+    teamAsk: z.object({ id: z.string().min(1), revision: z.number().int().nonnegative() }).optional() }),
     output: z.object({ pending: z.literal(true), requestId: z.string(), threadId: z.string(), duplicate: z.boolean(), teamAskId:z.string().optional(), feedback:z.string().optional() }) },
   pullRequestFacts: { input: z.object({ id: z.string().min(1) }), output: pullRequestFactsSchema.nullable() },
 });

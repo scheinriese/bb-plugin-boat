@@ -17,6 +17,9 @@
   the task chat. Team shows the approval and verified outcome as a receipt;
   PR checks and commit details stay in the shared confirmation. Cancelled,
   changed or unverified requests cannot claim a completed merge.
+- Merge confirmations only deduplicate for the same Team ask and revision.
+  An incompatible request invalidates the pending confirmation and requires
+  a fresh one, including when Team is enabled after a native request.
 
 ## 0.3.0 (release candidate, not tagged)
 

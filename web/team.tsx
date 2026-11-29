@@ -179,9 +179,10 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
       );
     }
   };
-  const openMerge = () => run(async () => {
-    if (!ask.taskId) return;
-    const result = await merge.mutate({ id: ask.taskId, from: surface === "strip" ? "chat" : "page" });
+  const openMerge = (selected: Ask = ask) => run(async () => {
+    if (!selected.taskId) return;
+    const result = await merge.mutate({ id: selected.taskId, from: surface === "strip" ? "chat" : "page",
+      teamAsk: { id: selected.id, revision: selected.revision } });
     navigate.toThread(result.threadId);
   });
   async function choose(option: string) {
@@ -199,7 +200,7 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
         result.ask.state === "confirming" &&
         result.ask.taskId
       ) {
-        await openMerge();
+        await openMerge(result.ask);
         return;
       }
       if (

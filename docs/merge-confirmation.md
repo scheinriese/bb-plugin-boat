@@ -14,6 +14,11 @@ Team's Merge… action uses this same request and renderer in the task chat.
 Choosing the Team option only records the handoff, including its surface and
 provenance. Team tokens cannot authorize a merge. The shared approval also
 checks the ask's revision; cancellation or changed work requires a new request.
+Team handoffs name the exact ask and revision. Pending requests only deduplicate
+for the same approval context. A native request opened before Team was enabled,
+a different ask or a different revision cannot adopt the old confirmation:
+the incompatible request invalidates it. Cancel the pending form and request a
+fresh confirmation; submitting the invalidated form never authorizes a merge.
 The ask records approval only after the shared confirmation passes its checks,
 and records a merged receipt only after GitHub confirms the outcome. A queued
 or unverified merge keeps the task open and raises an outcome-check incident.
