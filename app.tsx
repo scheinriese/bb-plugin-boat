@@ -8,6 +8,7 @@ import {
   definePluginApp,
   experimental_THREAD_INFO_SECTION_GROUPS as SECTION_GROUPS,
 } from "@get-bb/plugin-sdk/app";
+import type { ExperimentalThreadContextCardSectionRegistration } from "@get-bb/plugin-sdk/app";
 import { TeamComposerAsks, TeamSettings } from "./web/team";
 import { OwnMacChatNotices } from "./web/own-mac-live";
 
@@ -45,6 +46,16 @@ import {
   WorkspaceStrip,
   useWorkspaceStripVisible,
 } from "./web/workspace-strip";
+
+/**
+ * Older hosts require `title`. Keep it at runtime while accepting newer SDKs
+ * (0.6.205+) that omit it from the registration type.
+ */
+function cardSection(
+  registration: Omit<ExperimentalThreadContextCardSectionRegistration, "title"> & { title: string },
+): ExperimentalThreadContextCardSectionRegistration {
+  return registration;
+}
 
 export default definePluginApp((app) => {
   app.experimental_icons.register({ name: "boat-sail", component: SailIcon });
@@ -94,14 +105,24 @@ export default definePluginApp((app) => {
     summary: WorkspaceStrip,
     useVisible: useWorkspaceStripVisible,
   });
-  app.slots.experimental_threadContextCardSection({id:"your-mac-notices",title:"Your Mac",group:SECTION_GROUPS.related,order:0,component:OwnMacChatNotices});
-  app.slots.experimental_threadContextCardSection({
-    id: "cloud-agents",
-    title: "Cloud agents",
-    group: SECTION_GROUPS.related,
-    order: 40,
-    component: ThreadCardSection,
-  });
+  app.slots.experimental_threadContextCardSection(
+    cardSection({
+      id: "your-mac-notices",
+      title: "Your Mac",
+      group: SECTION_GROUPS.related,
+      order: 0,
+      component: OwnMacChatNotices,
+    }),
+  );
+  app.slots.experimental_threadContextCardSection(
+    cardSection({
+      id: "cloud-agents",
+      title: "Cloud agents",
+      group: SECTION_GROUPS.related,
+      order: 40,
+      component: ThreadCardSection,
+    }),
+  );
   app.slots.experimental_threadInfoSection({
     id: "cloud-agents",
     group: SECTION_GROUPS.related,

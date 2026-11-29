@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Restore typecheck compatibility with plugin SDK 0.6.205 while retaining
+  support for 0.6.104, 0.6.132 and 0.6.157. Keep context card headings and
+  dispatch wait timing compatible with older bb releases, preserve the
+  keeper's complete thread listing, and narrow the shared thread-role hook
+  input to the IDs it uses. The minimum SDK and plugin versions are unchanged.
+
 ## 0.3.0 (release candidate, not tagged)
 
 `main` at `1c1dc88` plus the reviewed Sandboxes branch (#45) and Team phase 1a

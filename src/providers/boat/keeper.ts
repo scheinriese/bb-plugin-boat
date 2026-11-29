@@ -214,7 +214,10 @@ export function createSandboxKeeper(bb: BbPluginApi, deps: KeeperDeps): () => Pr
   /** The chats on the machine, as bb lists them (null: bb couldn't say). */
   async function threadsOn(hostId: string): Promise<ThreadRow[] | null> {
     try {
-      const raw = (await bb.sdk.threads.list({ hostId, includeHidden: true })) as unknown;
+      // Every chat, so no `limit`: bb lists them all without one. SDK 0.6.205
+      // types `limit` as required (bb itself doesn't), hence the cast.
+      const args = { hostId, includeHidden: true } as Parameters<BbPluginApi["sdk"]["threads"]["list"]>[0];
+      const raw = (await bb.sdk.threads.list(args)) as unknown;
       return (Array.isArray(raw) ? raw : ((raw as { threads?: unknown[] } | null)?.threads ?? [])) as ThreadRow[];
     } catch (error) {
       deps.log(`keep ${hostId} on: ${error instanceof Error ? error.message : String(error)}`);

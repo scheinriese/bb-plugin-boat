@@ -91,10 +91,11 @@ All of these run offline with fakes, against fictional data:
 
 **Not verified here:**
 
-- The latest SDK, 0.6.205, doesn't typecheck. The four API changes are
-  already on `main` and don't affect bb 0.50.1: a context card section's
-  `title`, the dispatch hook's `sendAt`, and `ThreadListArgs` `hostId` and
-  `includeHidden`. The weekly forward-compatibility job will report them.
+- At candidate preparation, SDK 0.6.205 didn't typecheck. This is resolved
+  by the Unreleased compatibility fixes: context card `title`, dispatch
+  `sendAt`, a newly required thread-list `limit`, and thread-action
+  `experimental_threads`. The existing `hostId` and `includeHidden` filters
+  remain supported. See [SDK compatibility](sdk-compatibility.md) for validation.
 - The SDK's fake host accepts the previous version's migration list against a
   database this version migrated. A real bb host's storage wasn't exercised.
 

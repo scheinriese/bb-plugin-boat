@@ -1,9 +1,6 @@
 // Native composer admission: retain intent, then wait before a cold first Boat start.
 // Core owns the selected environment, provider, model, draft and provisioning.
-import type {
-  MessageDispatchHookContext,
-  MessageDispatchHookDecision,
-} from "@get-bb/plugin-sdk";
+import type { MessageDispatchHookContext } from "@get-bb/plugin-sdk";
 import { reviewerSchema } from "../contract-review.ts";
 import { normalizeRepo } from "./providers/boat/api.ts";
 import { newTaskId } from "./store.ts";
@@ -15,6 +12,17 @@ const NATIVE_USAGE_RETRY_MS = 30_000;
 const NATIVE_USAGE_READ_MS = 4_000;
 const NATIVE_OVERRIDE =
   "Send now overrides this wait and may use paid extra usage.";
+
+/**
+ * What the dispatch hook gets back from here. A wait carries `sendAt`: bb up
+ * to 0.50 reads only that name, and later bb still accepts it as the old name
+ * of `recheckAt` (it refuses a decision that sets both). SDK 0.6.205 types
+ * only `recheckAt`, so this is a local type, not `MessageDispatchHookDecision`.
+ */
+export type NativeStartDecision =
+  | { action: "proceed" }
+  | { action: "wait"; reason: string; sendAt: number }
+  | { action: "reject"; message: string };
 
 /** Only the first pending dispatch, before an environment exists. No warm work. */
 function coldNativeBoatStart(context: MessageDispatchHookContext): boolean {
@@ -64,7 +72,7 @@ async function nativeUsageWait(
   context: MessageDispatchHookContext,
   runtime: Runtime,
   quotas?: QuotaReader,
-): Promise<MessageDispatchHookDecision | null> {
+): Promise<NativeStartDecision | null> {
   if (!coldNativeBoatStart(context)) return null;
   const signal = AbortSignal.timeout(NATIVE_USAGE_READ_MS);
   const provider =
@@ -132,7 +140,7 @@ export async function nativeStart(
   context: MessageDispatchHookContext,
   runtime: Runtime,
   quotas?: QuotaReader,
-): Promise<MessageDispatchHookDecision | null> {
+): Promise<NativeStartDecision | null> {
   const intent = context.experimental_submission;
   const orchestrator =
     intent?.pluginId === "boat" &&

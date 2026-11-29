@@ -264,6 +264,9 @@ test("first pending selected boat.dev start waits on fresh actual-provider usage
   assert.ok(
     result.sendAt! > Date.now() && result.sendAt! <= Date.now() + 30_000,
   );
+  // bb up to 0.50 reads only `sendAt`; later bb refuses a wait that also sets
+  // its new name, `recheckAt`.
+  assert.equal("recheckAt" in result, false);
   assert.equal(e.reads.length, 1);
   assert.equal(e.reads[0]!.fresh, true);
   assert.ok(e.reads[0]!.signal instanceof AbortSignal);

@@ -320,8 +320,12 @@ function attempt(what: string, register: () => void): boolean {
 
 type Roles = Readonly<Record<string, ThreadRoleDto>> | undefined;
 
-/** What each chat on screen is (task chat, orchestrator, plain chat): one keyed batch for every thread action. */
-function useThreadRoles({ threadIds }: PluginThreadActionDataInput): Roles {
+/**
+ * What each chat on screen is (task chat, orchestrator, plain chat): one keyed batch for every thread action.
+ * Takes only `threadIds`, so the composer offer and commands can call it too (SDK 0.6.205 adds a required
+ * `experimental_threads` to the thread action input).
+ */
+function useThreadRoles({ threadIds }: Pick<PluginThreadActionDataInput, "threadIds">): Roles {
   const { data } = experimental_useRpcKeyedQuery({
     contract: rpcContract,
     method: "threadRoles",
