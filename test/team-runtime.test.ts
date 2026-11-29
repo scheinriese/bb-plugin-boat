@@ -164,7 +164,8 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
   );
 });
 
-test("native merge uses the Team step in place, checks fresh HEAD, and records verified completion", async (t) => {
+for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view"])
+test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import(
     "node:fs"
   );
@@ -180,7 +181,7 @@ test("native merge uses the Team step in place, checks fresh HEAD, and records v
   writeFileSync(state, JSON.stringify({ head: "1".repeat(40), merged: false }));
   writeFileSync(
     fake,
-    `#!${process.execPath}\nconst fs=require('fs');const file=${JSON.stringify(state)},s=JSON.parse(fs.readFileSync(file));if(process.argv[2]==='api'){const pr={number:128,url:'https://github.com/acme/web/pull/128',title:'Checkout fix',headRefOid:s.head,baseRefOid:'2'.repeat(40),headRefName:'boat/checkout',baseRefName:'main',additions:10,deletions:2,state:s.merged?'MERGED':'OPEN',isDraft:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',reviewDecision:'APPROVED',commits:{totalCount:1,nodes:[]}};process.stdout.write(JSON.stringify({data:{repository:{mergeCommitAllowed:true,pullRequest:pr}}}));}else if(process.argv[2]==='pr'&&process.argv[3]==='merge'){s.merged=true;fs.writeFileSync(file,JSON.stringify(s));}`,
+    `#!${process.execPath}\nconst fs=require('fs');const file=${JSON.stringify(state)},s=JSON.parse(fs.readFileSync(file));if(process.argv[2]==='api'){if(s.attempted&&${JSON.stringify(scenario)}==='unverified')process.exit(1);const pr={number:128,url:'https://github.com/acme/web/pull/128',title:'Checkout fix',headRefOid:s.head,baseRefOid:'2'.repeat(40),headRefName:'boat/checkout',baseRefName:'main',additions:10,deletions:2,state:s.merged?'MERGED':'OPEN',isDraft:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',reviewDecision:'APPROVED',commits:{totalCount:1,nodes:[]}};process.stdout.write(JSON.stringify({data:{repository:{mergeCommitAllowed:true,pullRequest:pr}}}));}else if(process.argv[2]==='pr'&&process.argv[3]==='merge'){s.attempted=true;s.merged=!['queued','unverified'].includes(${JSON.stringify(scenario)});fs.writeFileSync(file,JSON.stringify(s));}`,
     { mode: 0o700 },
   );
   process.env.BOAT_PLUGIN_GH = fake;
@@ -234,41 +235,90 @@ test("native merge uses the Team step in place, checks fresh HEAD, and records v
   await team.prepare();
   let ask = team.engine.store.list("ask").find((a) => a.taskId === task.id)!;
   assert.ok(ask);
+  if (["tray", "strip", "today", "board", "confirm-view"].includes(scenario)) {
+    await harness.behavior.callRpc("answerAsk", { askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: scenario });
+  }
   const mergeFeedback = (await harness.behavior.callRpc("requestMerge", {
     id: task.id,
     from: "chat",
   })) as { teamAskId?: string; feedback?: string; threadId: string };
   assert.equal(mergeFeedback.teamAskId, ask.id);
-  assert.match(mergeFeedback.feedback!, /merge checks/);
   assert.equal(mergeFeedback.threadId, "worker");
-  assert.equal(harness.inspection.pendingInteractions.length, 0);
+  async function until(check: () => boolean) {
+    const deadline = Date.now() + 5000;
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for shared confirmation");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+  await until(() => harness.inspection.pendingInteractions.length === 1);
   ask = team.engine.store.get("ask", ask.id);
   assert.equal(ask.state, "confirming");
-  let token = (await harness.behavior.callRpc("openAskConfirm", {
-    askId: ask.id,
-    revision: ask.revision,
-  })) as { confirmToken: string };
-  writeFileSync(state, JSON.stringify({ head: "3".repeat(40), merged: false }));
-  await assert.rejects(
-    () =>
-      harness.behavior.callRpc("confirmAsk", {
-        askId: ask.id,
-        revision: ask.revision,
-        confirmToken: token.confirmToken,
-      }),
-    /changed/,
-  );
+  assert.equal(ask.answer?.provenance, "unverified tap");
   assert.equal(JSON.parse(readFileSync(state, "utf8")).merged, false);
-  token = (await harness.behavior.callRpc("openAskConfirm", {
-    askId: ask.id,
-    revision: ask.revision,
-  })) as { confirmToken: string };
-  await harness.behavior.callRpc("confirmAsk", {
-    askId: ask.id,
-    revision: ask.revision,
-    confirmToken: token.confirmToken,
-  });
+  await assert.rejects(() => harness.behavior.callRpc("openAskConfirm", {
+    askId: ask.id, revision: ask.revision,
+  }), /merge confirmation/);
+  await assert.rejects(() => harness.behavior.callRpc("confirmAsk", {
+    askId: ask.id, revision: ask.revision, confirmToken: "old-team-token",
+  }), /merge confirmation/);
+  const pending = harness.inspection.pendingInteractions[0];
+  assert.equal(pending.rendererId, "merge-pull-request");
+  assert.equal(pending.threadId, "worker");
+  const payload = pending.payload as { requestId: string };
+  if (["tray", "strip", "today", "board", "confirm-view"].includes(scenario)) {
+    assert.equal(ask.answer?.surface, scenario);
+    harness.behavior.submitInteraction(pending.id, { requestId: payload.requestId, choice: "merge", note: "" });
+    await until(() => !!team.engine.store.get("ask", ask.id).after.ranAt);
+    assert.equal(team.engine.store.get("ask", ask.id).answer?.surface, scenario);
+    assert.equal(env.store.get(task.id)?.status, "done");
+    return;
+  }
+  if (["cancel", "not-yet", "wrong-request", "revised", "disabled"].includes(scenario)) {
+    if (scenario === "revised") team.engine.putAsk(ask, { confirmLabel: "Review the updated scope" });
+    if (scenario === "disabled") await harness.behavior.callRpc("teamSave", { enabled: false });
+    if (scenario === "cancel") harness.behavior.cancelInteraction(pending.id);
+    else harness.behavior.submitInteraction(pending.id, {
+      requestId: scenario === "wrong-request" ? "old-request" : payload.requestId,
+      choice: scenario === "not-yet" ? "not-yet" : "merge", note: "Please merge",
+    });
+    await until(() => scenario === "revised"
+      ? !!env.store.latestEvent(task.id, "merge-request-failed")
+      : team.engine.store.get("ask", ask.id).state === "open");
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).merged, false);
+    assert.equal(team.engine.store.get("ask", ask.id).after.ranAt, null);
+    assert.equal(team.engine.store.list("grant").length, 0);
+    return;
+  }
+  if (scenario === "duplicate") {
+    const duplicate = await harness.behavior.callRpc("requestMerge", { id: task.id }) as { requestId: string; duplicate: boolean };
+    assert.equal(duplicate.requestId, payload.requestId);
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(harness.inspection.pendingInteractions.length, 1);
+  }
+  if (["queued", "unverified"].includes(scenario)) {
+    harness.behavior.submitInteraction(pending.id, { requestId: payload.requestId, choice: "merge", note: "" });
+    await until(() => team.engine.store.list("incident").some((i) => i.title === "An approved merge needs its outcome checked"));
+    const receipt = team.engine.store.get("ask", ask.id);
+    assert.equal(receipt.state, "answered");
+    assert.equal(receipt.after.ranAt, null);
+    assert.throws(() => team.engine.effectRan(receipt.id, receipt.memberId, "The PR merged"), /verifies the merge outcome/);
+    assert.equal(env.store.latestEvent(task.id, "merged"), null);
+    assert.equal(env.store.get(task.id)?.status, "idle");
+    return;
+  }
+  writeFileSync(state, JSON.stringify({ head: "3".repeat(40), merged: false }));
+  harness.behavior.submitInteraction(pending.id, { requestId: payload.requestId, choice: "merge", note: "" });
+  await until(() => team.engine.store.get("ask", ask.id).state === "open");
+  assert.equal(JSON.parse(readFileSync(state, "utf8")).merged, false);
+  await harness.behavior.callRpc("requestMerge", { id: task.id, from: "chat" });
+  await until(() => harness.inspection.pendingInteractions.length === 1);
+  const retry = harness.inspection.pendingInteractions[0];
+  harness.behavior.submitInteraction(retry.id, { requestId: (retry.payload as { requestId: string }).requestId, choice: "merge", note: "" });
+  await until(() => !!team.engine.store.get("ask", ask.id).after.ranAt);
   assert.equal(env.store.get(task.id)?.status, "done");
   assert.ok(team.engine.store.get("ask", ask.id).after.ranAt);
   assert.ok(env.store.latestEvent(task.id, "merged"));
+  assert.equal(team.engine.store.get("ask", ask.id).answer?.surface, "strip");
+  assert.equal(team.engine.store.get("ask", ask.id).answer?.provenance, "unverified tap");
 });

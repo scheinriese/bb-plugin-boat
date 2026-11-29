@@ -47,10 +47,47 @@ export function registerMergeRpc(runtime: Runtime): void {
   bb.onDispose(() => interactions.dispose());
   bb.rpc.register(mergeRpcContract, {
     requestMerge: (input) => refuse(async () => {
-      if(runtime.team?.engine.enabled()) {
-        await runtime.team.prepare();const engine=runtime.team.engine;
-        const ask=engine.store.list("ask").find(a=>a.taskId===input.id&&["open","confirming"].includes(a.state));
-        if(ask){if(ask.state==="open")engine.answer({askId:ask.id,revision:ask.revision,option:"merge",text:"",surface:input.from==="chat"?"strip":"today"});return {pending:true as const,requestId:ask.id,threadId:ask.threadId??engine.chief()!.homeThreadId!,duplicate:ask.state==="confirming",teamAskId:ask.id,feedback:"Review the merge checks in the task chat."};}
+      const team = runtime.team;
+      if (team?.engine.enabled()) {
+        await team.prepare();
+        const engine = team.engine;
+        let ask = engine.store.list("ask").find((a) => a.taskId === input.id && ["open", "confirming"].includes(a.state));
+        if (ask) {
+          if (ask.state === "open") ask = engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: input.from === "chat" ? "strip" : "today" }).ask;
+          const approval = ask;
+          const previousMerge = service.store.latestEvent(input.id, "merged");
+          let approved = false;
+          const guard = () => {
+            engine.requireEnabled();
+            const current = engine.store.get("ask", approval.id);
+            if (current.revision !== approval.revision || current.state !== "confirming")
+              throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
+          };
+          try {
+            return { ...interactions.request(input, {
+              guard,
+              approved() {
+                engine.acceptMergeConfirmation(approval.id, approval.revision);
+                approved = true;
+              },
+              finished() {
+                const current = engine.store.get("ask", approval.id);
+                if (!approved && current.state === "confirming" && current.revision === approval.revision)
+                  engine.putAsk(current, { state: "open", answer: null });
+                if (approved) {
+                  const merged = service.store.latestEvent(input.id, "merged");
+                  if (merged && JSON.stringify(merged) !== JSON.stringify(previousMerge)) {
+                    engine.store.event(current.id, "effect-reported", "Harbormaster", engine.at(), { evidence: "GitHub reports the pull request merged" });
+                    engine.putAsk(current, { after: { ...current.after, ranAt: merged.at } });
+                  } else engine.incident("An approved merge needs its outcome checked", current.assignmentId);
+                }
+              },
+            }), teamAskId: ask.id };
+          } catch (error) {
+            engine.cancelConfirm(ask.id, ask.revision);
+            throw error;
+          }
+        }
       }
       return interactions.request(input);
     }),

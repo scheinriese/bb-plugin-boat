@@ -6,7 +6,7 @@ import {
   receiptState,
   closedAskCopy,
 } from "../lib/team-copy";
-import type { PullRequestFacts } from "../contract-merge";
+import { mergeRpcContract } from "../contract-merge";
 import { teamAvatars } from "./team-avatars";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
@@ -33,6 +33,7 @@ import {
   isOverdue,
   nextLineText,
   RECEIPT_MS,
+  receiptAt,
   sortAsks,
   stripModel,
   teamClock,
@@ -144,20 +145,19 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     expiresAt: string;
     revision: number;
   } | null>(null);
-  const [facts, setFacts] = useState<PullRequestFacts | null>(null);
+  const merge = experimental_useRpcMutation({ contract: mergeRpcContract, method: "requestMerge" });
   const [reply, setReply] = useState("");
   const [notice, setNotice] = useState("");
   const navigate = useBbNavigate();
   useEffect(() => {
     setToken(null);
     let current = true;
-    if (ask.state === "confirming")
+    if (ask.state === "confirming" && !ask.taskId)
       void open
         .mutate({ askId: ask.id, revision: ask.revision })
         .then((result) => {
           if (current) {
             setToken({ ...result, revision: ask.revision });
-            setFacts(result.facts ?? null);
           }
         })
         .catch((error) => {
@@ -179,6 +179,11 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
       );
     }
   };
+  const openMerge = () => run(async () => {
+    if (!ask.taskId) return;
+    const result = await merge.mutate({ id: ask.taskId, from: surface === "strip" ? "chat" : "page" });
+    navigate.toThread(result.threadId);
+  });
   async function choose(option: string) {
     await run(async () => {
       const result = await answer.mutate({
@@ -188,15 +193,13 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
         text: reply,
         surface,
       });
-      setNotice(result.message);
+      setNotice(result.ask.taskId && result.ask.state === "confirming" ? "" : result.message);
       const picked = ask.options.find((o) => o.id === option);
       if (
         result.ask.state === "confirming" &&
-        result.ask.taskId &&
-        result.ask.threadId &&
-        surface !== "strip"
+        result.ask.taskId
       ) {
-        navigate.toThread(result.ask.threadId);
+        await openMerge();
         return;
       }
       if (
@@ -224,7 +227,7 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     });
   return {
     token,
-    facts,
+    openMerge,
     reply,
     setReply,
     notice,
@@ -233,7 +236,7 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     cancelNow: () =>
       run(() => cancel.mutate({ askId: ask.id, revision: ask.revision })),
     revokeNow: () => run(() => revoke.mutate({ askId: ask.id })),
-    answering: answer.isPending,
+    answering: answer.isPending || merge.isPending,
     confirming: open.isPending || confirm.isPending,
   };
 }
@@ -311,7 +314,14 @@ function AskButtons({
   );
 }
 function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
-  const facts = actions.facts;
+  if (ask.taskId) return (
+    <div className="team-confirm">
+      <p>Review the merge in the task chat.</p>
+      <div className="team-actions">
+        <Button size="sm" data-kind="primary" disabled={actions.answering} onClick={() => void actions.openMerge()}>Open merge confirmation</Button>
+      </div>
+    </div>
+  );
   return (
     <div className="team-confirm">
       <p className="whitespace-pre-wrap">
@@ -323,20 +333,6 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
           {ask.scope.uses === 1 ? "" : "s"} · until {due(ask.scope.expiresAt)}
         </p>
       )}
-      {facts && (
-        <div className="team-merge-checks">
-          <p>
-            PR #{facts.number} · {facts.title}
-          </p>
-          <p>
-            Exact commit: <code>{facts.head.slice(0, 12)}</code>
-          </p>
-          {facts.checks.map((c) => (
-            <p key={c.name}>✓ {c.name}</p>
-          ))}
-          <p>✓ Merges cleanly into {facts.baseBranch}</p>
-        </div>
-      )}
       <div className="team-actions">
         <Button
           size="sm"
@@ -344,9 +340,7 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
           disabled={!actions.token || actions.confirming}
           onClick={() => void actions.confirmNow()}
         >
-          {facts
-            ? `Merge PR #${facts.number} into ${facts.baseBranch}`
-            : ask.confirmLabel}
+          {ask.confirmLabel}
         </Button>
         <Button
           size="sm"
@@ -401,7 +395,9 @@ function AskReceipt({
         <p>
           {verb} {ask.answer ? time(ask.answer.at) : ""} ·{" "}
           {ask.after.ranAt ? (
-            `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
+            ask.taskId
+              ? `merged ${time(ask.after.ranAt)} · can't be undone`
+              : `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
           ) : held ? (
             <span className="team-receipt-held">Sending in {held} s</span>
           ) : ask.after.heldUntil &&
@@ -576,7 +572,7 @@ function useTeamTick(state: TeamState) {
   const upcoming = state.asks
     .flatMap((a) => [
       a.state === "answered" && a.answer
-        ? Date.parse(a.answer.at) + RECEIPT_MS
+        ? Date.parse(receiptAt(a)!) + RECEIPT_MS
         : NaN,
       a.due && ["open", "confirming", "verifying"].includes(a.state)
         ? Date.parse(a.due)

@@ -870,6 +870,7 @@ export class TeamEngine {
       const ask = this.store.get("ask", askId);
       if (ask.state !== "confirming" || ask.revision !== revision)
         throw new Error("This ask changed; review it again");
+      if (ask.taskId) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
       const token = id("ct_"),
         expiresAt = new Date(Date.parse(ask.updatedAt) + 120000).toISOString();
       this.store
@@ -883,6 +884,7 @@ export class TeamEngine {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
+      if (a.taskId) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
       const row = this.store
         .db()
         .prepare("SELECT * FROM team_confirm_tokens WHERE ask_id=? AND hash=?")
@@ -908,6 +910,16 @@ export class TeamEngine {
       return this.apply(a, { ...a.answer!, at: this.at() });
     });
   }
+  /** Called only by the shared merge controller after its matching explicit choice. */
+  acceptMergeConfirmation(askId: string, revision: number) {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const ask = this.store.get("ask", askId);
+      if (!ask.taskId || ask.state !== "confirming" || ask.revision !== revision || ask.answer?.option !== "merge")
+        throw new Error("This ask changed; review the merge again");
+      return this.apply(ask, { ...ask.answer, at: this.at() });
+    });
+  }
   cancelConfirm(askId: string, revision: number) {
     this.requireEnabled();
     const a = this.store.get("ask", askId);
@@ -926,7 +938,7 @@ export class TeamEngine {
         .get(a.id) as { expires_at: string } | undefined;
       if (
         (row?.expires_at ??
-          new Date(Date.parse(a.updatedAt) + 120000).toISOString()) <= this.at()
+          new Date(Date.parse(a.updatedAt) + (a.taskId ? 10 * 60000 : 120000)).toISOString()) <= this.at()
       )
         this.putAsk(a, { state: "open", answer: null });
     }
@@ -1050,6 +1062,7 @@ export class TeamEngine {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
+      if (a.taskId) throw new Error("Harbormaster verifies the merge outcome");
       if (a.memberId !== memberId || !evidence.trim())
         throw new Error("Effect evidence and the asking member are required");
       if (

@@ -13,6 +13,11 @@
   keeper's complete thread listing, and narrow the shared thread-role hook
   input to the IDs it uses. The minimum SDK and plugin versions are unchanged.
 
+- Team Merge actions now open Harbormaster's existing merge confirmation in
+  the task chat. Team shows the approval and verified outcome as a receipt;
+  PR checks and commit details stay in the shared confirmation. Cancelled,
+  changed or unverified requests cannot claim a completed merge.
+
 ## 0.3.0 (release candidate, not tagged)
 
 `main` at `1c1dc88` plus the reviewed Sandboxes branch (#45) and Team phase 1a

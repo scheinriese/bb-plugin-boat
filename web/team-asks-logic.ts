@@ -17,10 +17,13 @@ export function setTeamClock(next: (() => number) | null) {
 
 const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
 export const isLiveAsk = (ask: Ask) => LIVE.has(ask.state);
+/** A slow merge gets its receipt window when the verified outcome arrives. */
+export const receiptAt = (ask: Ask) =>
+  ask.taskId && ask.after.ranAt ? ask.after.ranAt : ask.answer?.at;
 export const showsReceipt = (ask: Ask, now: number) =>
   ask.state === "answered" &&
   !!ask.answer &&
-  now - Date.parse(ask.answer.at) < RECEIPT_MS;
+  now - Date.parse(receiptAt(ask)!) < RECEIPT_MS;
 export const heldSeconds = (ask: Ask, now: number) =>
   ask.state === "answered" && ask.after.heldUntil
     ? Math.max(0, Math.ceil((Date.parse(ask.after.heldUntil) - now) / 1000))

@@ -3,13 +3,6 @@ import { PERSONAL_PROJECT_ID } from "../orchestrator.ts";
 import { createTeamMirror } from "./mirror.ts";
 import type { MessageDispatchHookContext } from "@get-bb/plugin-sdk";
 import { parseTeamResult } from "./result.ts";
-import { getPullRequest, mergePullRequest } from "../github.ts";
-import {
-  assertMergeable,
-  assertMergeableTask,
-  mergeGeneration,
-} from "../merge-interaction.ts";
-import type { PullRequestFacts } from "../../contract-merge.ts";
 import { z } from "zod";
 import type { Runtime } from "../runtime.ts";
 import {
@@ -394,82 +387,11 @@ export function createTeamRuntime(runtime: Runtime) {
       await settle();
       return result;
     },
-    openAskConfirm: async (input) => {
-      const ask = engine.store.get("ask", input.askId);
-      let facts: PullRequestFacts | null = null;
-      if (ask.taskId) {
-        const task = service.mustGet(ask.taskId);
-        assertMergeableTask(task);
-        facts = await getPullRequest(task.repo!, task.prUrl!);
-        assertMergeable(facts);
-        engine.store.saveSetting(`merge:${ask.id}:${input.revision}`, {
-          facts,
-          generation: mergeGeneration(task),
-        });
-      }
-      return { ...engine.openConfirm(input.askId, input.revision), facts };
-    },
+    openAskConfirm: (input) => engine.openConfirm(input.askId, input.revision),
     confirmAsk: async (input) => {
-      const ask = engine.store.get("ask", input.askId);
-      if (!ask.taskId) {
-        const result = engine.confirm(
-          input.askId,
-          input.revision,
-          input.confirmToken,
-        );
-        await settle();
-        return result;
-      }
-      const snapshot = engine.store.setting<{
-        facts: PullRequestFacts;
-        generation: string;
-      } | null>(`merge:${ask.id}:${input.revision}`, null);
-      if (!snapshot) throw new Error("Review the merge checks again");
-      await service.withMergeClaim(ask.taskId, async (task) => {
-        assertMergeableTask(task);
-        if (mergeGeneration(task) !== snapshot.generation)
-          throw new Error("The work changed; review it again");
-        const facts = await getPullRequest(task.repo!, task.prUrl!);
-        assertMergeable(facts);
-        if (
-          facts.head !== snapshot.facts.head ||
-          facts.baseBranch !== snapshot.facts.baseBranch
-        )
-          throw new Error("The pull request changed; review it again");
-        engine.confirm(input.askId, input.revision, input.confirmToken);
-        try {
-          await mergePullRequest(facts);
-          const after = await getPullRequest(facts.repo, facts.url);
-          if (after.state !== "MERGED")
-            throw new Error(
-              "The merge has not completed; check the pull request",
-            );
-          service.store.addEvent(
-            task.id,
-            "merged",
-            `Merged PR #${facts.number} into ${facts.baseBranch}; approved HEAD ${facts.head}`,
-          );
-          service.store.transition(
-            task.id,
-            ["idle"],
-            { status: "done", finishedAt: engine.at(), readyAt: null },
-            { promptId: task.promptId },
-          );
-          engine.effectRan(
-            ask.id,
-            ask.memberId,
-            "GitHub reports the pull request merged",
-          );
-        } catch (error) {
-          engine.incident(
-            "An approved merge needs its outcome checked",
-            ask.assignmentId,
-          );
-          throw error;
-        }
-      });
+      const result = engine.confirm(input.askId, input.revision, input.confirmToken);
       await settle();
-      return engine.store.get("ask", ask.id);
+      return result;
     },
     cancelAskConfirm: (input) =>
       engine.cancelConfirm(input.askId, input.revision),

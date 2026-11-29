@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { pullRequestFactsSchema } from "./contract-merge.ts";
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 const defineRpcContract = ((contract: unknown) =>
   contract) as typeof DefineRpcContract;
@@ -299,7 +298,6 @@ export const teamRpcContract = defineRpcContract({
       ask: askSchema,
       confirmToken: z.string(),
       expiresAt: z.string(),
-      facts: pullRequestFactsSchema.nullable().optional(),
     }),
   },
   confirmAsk: {

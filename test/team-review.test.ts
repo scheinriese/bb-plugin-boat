@@ -828,10 +828,13 @@ test("live history migration keeps eight real decisions counted, groups 49 old r
     text: "",
     surface: "today",
   }).ask;
-  const token = e.team.engine.openConfirm(
-    confirming.id,
-    confirming.revision,
-  ).confirmToken;
+  // A token persisted by an older Team build cannot authorize a merge.
+  const token = "historical-team-token";
+  const { createHash } = await import("node:crypto");
+  e.db.prepare("INSERT INTO team_confirm_tokens VALUES(?,?,?,?)").run(
+    confirming.id, confirming.revision,
+    createHash("sha256").update(token).digest("hex"), "2026-11-26T08:02:00.000Z",
+  );
   await e.team.prepare();
   const state = e.team.engine.state();
   const dto = e.team.engine.sidebar()!;
@@ -841,7 +844,7 @@ test("live history migration keeps eight real decisions counted, groups 49 old r
   assert.equal(dto.yourMove.count, 8);
   assert.throws(
     () => e.team.engine.confirm(confirming.id, confirming.revision, token),
-    /changed/,
+    /merge confirmation/,
   );
   assert.equal(state.asks.filter((a) => a.state === "superseded").length, 49);
   assert.equal(state.assignments.length, 2); // one real assignment plus one open native task

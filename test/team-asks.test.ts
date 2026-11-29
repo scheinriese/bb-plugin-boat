@@ -348,3 +348,23 @@ test("tray and strip redlines match the handoff tokens in dark and light", () =>
   assert.match(css, /@media \(max-width: 560px\)[\s\S]*\.team-strip-row \{\s*flex-wrap: wrap;/, "narrow panes wrap the strip instead of pushing buttons off-screen");
   assert.doesNotMatch(block(".team-ask-tray"), /max-height|overflow-y/, "bounded by three rows, not a scroll box over the composer");
 });
+
+
+test("a confirming Team merge hands off from tray and strip without rendering PR facts or a Team confirm button", () => {
+  const { state } = day("14:30");
+  const merge = state.asks.find((a) => a.title === "Review and merge the checkout fix")!;
+  const confirming = { ...state, asks: state.asks.map((a) => a.id === merge.id ? {
+    ...a, taskId: "t_checkout", state: "confirming" as const,
+    answer: { option: "primary", text: "", at: "2026-11-26T14:30:00Z", surface: "tray", provenance: "unverified tap" as const },
+  } : a) };
+  for (const html of [render.renderTray(confirming, at("14:30")), render.renderStrip(confirming, merge.threadId!, at("14:30"))]) {
+    assert.match(html, /Open merge confirmation/);
+    assert.doesNotMatch(html, /team-merge-checks|Exact commit|Merge PR #|A tap is recorded/);
+  }
+  const receipt = { ...confirming, asks: confirming.asks.map((a) => a.id === merge.id ? {
+    ...a, state: "answered" as const, after: { ...a.after, ranAt: "2026-11-26T14:31:00Z" }, updatedAt: "2026-11-26T14:31:00Z",
+  } : a) };
+  assert.match(render.renderTray(receipt, at("14:31") + 2000), /merged 14:31 · can&#x27;t be undone/);
+  assert.match(render.renderStrip(receipt, merge.threadId!, at("14:31") + 2000), /merged 14:31/);
+  assert.doesNotMatch(render.renderStrip(receipt, merge.threadId!, at("14:31") + 11000), /merged 14:31/);
+});
