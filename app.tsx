@@ -8,7 +8,7 @@ import {
   definePluginApp,
   experimental_THREAD_INFO_SECTION_GROUPS as SECTION_GROUPS,
 } from "@get-bb/plugin-sdk/app";
-import { TeamChatAsks, useTeamAsksVisible, TeamSettings } from "./web/team";
+import { TeamComposerAsks, TeamSettings } from "./web/team";
 import { OwnMacChatNotices } from "./web/own-mac-live";
 
 import { PANEL_PATH } from "./web/format";
@@ -61,8 +61,15 @@ export default definePluginApp((app) => {
     experimental_usePageTitle: useCloudAgentsPageTitle,
   });
 
-  app.slots.experimental_threadContextSegment({id:"team-asks",title:"Your move",group:"2_team",summary:TeamChatAsks,useVisible:useTeamAsksVisible});
-  app.slots.experimental_threadContextCardSection({id:"team-asks",title:"Your move",group:SECTION_GROUPS.related,order:1,component:TeamChatAsks});
+  // Team asks beside a chat's composer: one bare banner with one role per
+  // chat (the tray in the chief's home, the strip where an ask blocks the
+  // chat). Context segments also show in card mode, so the asks are never a
+  // segment or a context card section: that mounted the list twice.
+  app.composer.customize({
+    id: "team-asks",
+    scopes: ["thread"],
+    banners: [{ id: "team-asks", chrome: "bare", component: TeamComposerAsks }],
+  });
   app.slots.settingsSection({id:"team",component:TeamSettings});
 
   // Threads that dispatched tasks: the row above the composer (banner mode),

@@ -1,0 +1,192 @@
+// Pure rules for the ask surfaces beside a chat's composer (HANDOFF §3.4–3.6,
+// §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
+import type { Ask, Member, TeamState } from "../contract-team";
+
+/** The tray shows the first three rows; Show all goes to Today. */
+export const TRAY_VISIBLE = 3;
+/** A receipt stays on the surface for 10 s, then the row collapses. */
+export const RECEIPT_MS = 10_000;
+
+let clock = () => Date.now();
+/** Read the clock the surfaces use; fixtures replay a fixed moment. */
+export const teamClock = () => clock();
+/** Test and fixture hook: pin the clock the ask surfaces read. */
+export function setTeamClock(next: (() => number) | null) {
+  clock = next ?? (() => Date.now());
+}
+
+const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
+export const isLiveAsk = (ask: Ask) => LIVE.has(ask.state);
+export const showsReceipt = (ask: Ask, now: number) =>
+  ask.state === "answered" &&
+  !!ask.answer &&
+  now - Date.parse(ask.answer.at) < RECEIPT_MS;
+export const heldSeconds = (ask: Ask, now: number) =>
+  ask.state === "answered" && ask.after.heldUntil
+    ? Math.max(0, Math.ceil((Date.parse(ask.after.heldUntil) - now) / 1000))
+    : 0;
+export const isOverdue = (ask: Ask, now: number) =>
+  isLiveAsk(ask) && !!ask.due && Date.parse(ask.due) <= now;
+
+/**
+ * Tray order, the same in Today's Your move and the Next line: overdue first,
+ * then the soonest due, then Confirm before Contained at the same due time,
+ * then the oldest. An ask put off with "Not now" waits below the others.
+ */
+export function compareAsks(now: number) {
+  const later = (a: Ask) =>
+    Number(!!a.deferredUntil && Date.parse(a.deferredUntil) > now);
+  return (a: Ask, b: Ask) =>
+    later(a) - later(b) ||
+    (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
+    Number(b.tier === "confirm") - Number(a.tier === "confirm") ||
+    a.createdAt.localeCompare(b.createdAt);
+}
+export const sortAsks = (asks: Ask[], now: number) =>
+  [...asks].sort(compareAsks(now));
+
+export const chiefOf = (state: TeamState) =>
+  state.members.find((m) => m.kind === "lead");
+
+/**
+ * One role per chat: the chief's home gets the tray, a chat an ask blocks gets
+ * the strip, and every other chat gets nothing. Today keeps the full list on
+ * its own page.
+ */
+export function askSurfaceRole(
+  state: TeamState | undefined,
+  threadId: string,
+): "tray" | "strip" | null {
+  if (!state?.enabled || !threadId) return null;
+  if (chiefOf(state)?.homeThreadId === threadId) return "tray";
+  return state.asks.some((a) => a.threadId === threadId) ? "strip" : null;
+}
+
+export interface NextLine {
+  ask: Ask;
+  /** Asks still open after the next one (§6.4: the real count). */
+  then: number;
+}
+/** "Next: <title>", "· then 1 more" or "· then N more"; nothing when none is left. */
+export function nextLineText(next: NextLine) {
+  return next.then === 0
+    ? ""
+    : next.then === 1
+      ? "then 1 more"
+      : `then ${next.then} more`;
+}
+
+export interface TrayModel {
+  /** At most three rows, open asks and fresh receipts in tray order. */
+  rows: Ask[];
+  /** Rows left out of the tray; Show all opens Today. */
+  more: number;
+  /** The Next line that follows a receipt. */
+  next: NextLine | null;
+  /** Confirmed sends still held, for the line at the top of the tray. */
+  held: { ask: Ask; seconds: number }[];
+}
+export function trayModel(state: TeamState, now: number): TrayModel | null {
+  const live = sortAsks(state.asks.filter(isLiveAsk), now);
+  const receipts = state.asks.filter((a) => showsReceipt(a, now));
+  const held = state.asks
+    .map((ask) => ({ ask, seconds: heldSeconds(ask, now) }))
+    .filter((h) => h.seconds > 0);
+  // An answered row keeps its place for its receipt; the others stay put.
+  const all = sortAsks([...live, ...receipts], now);
+  if (!all.length && !held.length) return null;
+  const rows = all.slice(0, TRAY_VISIBLE);
+  return {
+    rows,
+    more: all.length - rows.length,
+    next:
+      receipts.length && live.length
+        ? { ask: live[0], then: live.length - 1 }
+        : null,
+    held,
+  };
+}
+
+/** The strip: the asks that block this chat, with their receipts for 10 s. */
+export function stripModel(state: TeamState, threadId: string, now: number) {
+  const rows = sortAsks(
+    state.asks.filter(
+      (a) =>
+        a.threadId === threadId &&
+        (isLiveAsk(a) || showsReceipt(a, now) || heldSeconds(a, now) > 0),
+    ),
+    now,
+  );
+  if (!rows.length) return null;
+  const live = sortAsks(state.asks.filter(isLiveAsk), now);
+  const answered = rows.some((a) => !isLiveAsk(a));
+  return {
+    rows,
+    next:
+      answered && live.length
+        ? ({ ask: live[0], then: live.length - 1 } satisfies NextLine)
+        : null,
+  };
+}
+
+/** Placeholders the engine writes when it can't say what an answer unblocks. */
+const GENERIC_UNBLOCKS = new Set([
+  "continuing the project work",
+  "continuing this tree of work",
+]);
+/**
+ * "<asker> · unblocks <what>": a leading verb flows into the sentence
+ * ("checking the checkout fix"), names keep their capital ("Scout's job
+ * search"). Null when the engine couldn't say what the answer unblocks.
+ */
+export function unblocksText(ask: Ask): string | null {
+  const text = ask.unblocks.trim();
+  if (!text || GENERIC_UNBLOCKS.has(text.toLowerCase())) return null;
+  return /^[A-Z][a-z]*ing\b/.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
+}
+export function askMeta(ask: Ask, member: Member | undefined) {
+  const what = unblocksText(ask);
+  const who = member?.name ?? "Team";
+  return what ? `${who} · unblocks ${what}` : who;
+}
+
+/** The designed H3 faces, keyed as in docs/team/design/avatars. */
+export type DesignedFace =
+  | "nora"
+  | "iris"
+  | "developer"
+  | "writer"
+  | "olive"
+  | "scout"
+  | "web"
+  | "docs";
+const SPECIALIST_FACES = new Set(["iris", "developer", "writer", "olive", "scout"]);
+/**
+ * The asker's own face. The chief always wears the chief's face, whatever her
+ * name. Other members get a designed face only when their name is that face's
+ * name; everyone else gets their initials, never someone else's face.
+ */
+export function designedFace(member: Member | undefined): DesignedFace | null {
+  if (!member) return null;
+  if (member.kind === "lead") return "nora";
+  const name = member.name.trim().toLowerCase();
+  if (member.kind === "project-lead")
+    return name === "web app lead" ? "web" : name === "docs lead" ? "docs" : null;
+  return SPECIALIST_FACES.has(name) ? (name as DesignedFace) : null;
+}
+const FACE_COLORS: Record<string, string> = {
+  violet: "#8570B0",
+  blue: "#4F72C8",
+  green: "#3F8F63",
+  amber: "#B07A1E",
+  rose: "#B04F72",
+  teal: "#2E7E78",
+  slate: "#64748B",
+};
+export function faceColor(member: Member | undefined) {
+  return FACE_COLORS[member?.avatar.color ?? ""] ?? "#6E6E6E";
+}
+export function faceInitials(member: Member | undefined, name: string) {
+  const fromRecord = member?.avatar.initials.trim();
+  return (fromRecord || name.trim().slice(0, 1) || "?").slice(0, 2).toUpperCase();
+}

@@ -8,45 +8,66 @@ import {
 } from "../lib/team-copy";
 import type { PullRequestFacts } from "../contract-merge";
 import { teamAvatars } from "./team-avatars";
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
   experimental_useRpcQuery,
   experimental_useRpcMutation,
   useBbNavigate,
+  useComposer,
   type ExperimentalBadge,
 } from "@get-bb/plugin-sdk/app";
 import {
   teamRpcContract,
   type Ask,
+  type Member,
   type TeamState,
   type Assignment,
 } from "../contract-team";
+import {
+  askMeta,
+  askSurfaceRole,
+  designedFace,
+  faceColor,
+  faceInitials,
+  heldSeconds,
+  isOverdue,
+  nextLineText,
+  RECEIPT_MS,
+  sortAsks,
+  stripModel,
+  teamClock,
+  trayModel,
+  type DesignedFace,
+  type NextLine,
+} from "./team-asks-logic";
 import { PANEL_PATH } from "./format";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
 import "./team.css";
+import "./team-asks.css";
 export const useTeam = () =>
   experimental_useRpcQuery({
     contract: teamRpcContract,
     method: "teamState",
     input: null,
   });
+/** Open, confirming and verifying asks in tray order (HANDOFF §3.6). */
 export const openAsks = (asks: Ask[]) =>
-  asks
-    .filter((a) => ["open", "confirming", "verifying"].includes(a.state))
-    .sort(
-      (a, b) =>
-        Number(!!a.deferredUntil && Date.parse(a.deferredUntil) > Date.now()) -
-          Number(
-            !!b.deferredUntil && Date.parse(b.deferredUntil) > Date.now(),
-          ) ||
-        (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
-        Number(b.tier === "confirm") - Number(a.tier === "confirm") ||
-        a.createdAt.localeCompare(b.createdAt),
-    );
+  sortAsks(
+    asks.filter((a) => ["open", "confirming", "verifying"].includes(a.state)),
+    teamClock(),
+  );
 const time = teamTime;
 const due = teamDue;
+/** "due 09:30" today, the day as well otherwise; "overdue" once it's past. */
+function dueLabel(ask: Ask, now: number) {
+  if (!ask.due) return null;
+  if (isOverdue(ask, now)) return "overdue";
+  const sameDay =
+    new Date(ask.due).toDateString() === new Date(now).toDateString();
+  return `due ${sameDay ? time(ask.due) : due(ask.due)}`;
+}
 export function useTeamBadge(): ExperimentalBadge | null {
   const { data } = useTeam();
   const count =
@@ -55,28 +76,48 @@ export function useTeamBadge(): ExperimentalBadge | null {
     ? { count, tone: "warning", label: `Team: ${count} need you` }
     : null;
 }
-export function TeamAvatar({ name }: { name: string }) {
-  const key = (Object.keys(teamAvatars).find((k) =>
-    name.toLowerCase().includes(k),
-  ) ?? "nora") as keyof typeof teamAvatars;
+const NAMED_FACES: Record<string, DesignedFace> = {
+  nora: "nora",
+  iris: "iris",
+  developer: "developer",
+  writer: "writer",
+  olive: "olive",
+  scout: "scout",
+  "web app lead": "web",
+  "docs lead": "docs",
+};
+/** The member's own face, or their initials; never someone else's face. */
+export function TeamAvatar({
+  name,
+  member,
+}: {
+  name: string;
+  member?: Member;
+}) {
+  const face = member
+    ? designedFace(member)
+    : (NAMED_FACES[name.trim().toLowerCase()] ?? null);
+  if (!face)
+    return (
+      <span
+        className="team-avatar team-avatar-initials"
+        data-shape={member?.kind === "project-lead" ? "box" : "round"}
+        style={{ backgroundColor: faceColor(member) }}
+        aria-hidden="true"
+      >
+        {faceInitials(member, name)}
+      </span>
+    );
   return (
     <span className="team-avatar" aria-hidden="true">
-      <img className="hidden dark:block" src={teamAvatars[key].dark} alt="" />
-      <img className="dark:hidden" src={teamAvatars[key].light} alt="" />
+      <img className="hidden dark:block" src={teamAvatars[face].dark} alt="" />
+      <img className="dark:hidden" src={teamAvatars[face].light} alt="" />
     </span>
   );
 }
-export function AskView({
-  ask,
-  state,
-  surface = "today",
-  full = false,
-}: {
-  ask: Ask;
-  state: TeamState;
-  surface?: "today" | "tray" | "strip" | "board" | "confirm-view";
-  full?: boolean;
-}) {
+type AskSurface = "today" | "tray" | "strip" | "board" | "confirm-view";
+/** One ask's answer, confirm, cancel and revoke flow, shared by every surface. */
+function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
   const answer = experimental_useRpcMutation({
     contract: teamRpcContract,
     method: "answerAsk",
@@ -106,7 +147,6 @@ export function AskView({
   const [reply, setReply] = useState("");
   const [notice, setNotice] = useState("");
   const navigate = useBbNavigate();
-  const member = state.members.find((m) => m.id === ask.memberId);
   useEffect(() => {
     setToken(null);
     let current = true;
@@ -166,22 +206,277 @@ export function AskView({
         navigate.toPluginPanel(PANEL_PATH, { subPath: `ask/${ask.id}` });
     });
   }
-  const answered = ask.state === "answered";
+  const confirmNow = () =>
+    run(async () => {
+      if (!token) return;
+      if (Date.parse(token.expiresAt) <= Date.now()) {
+        setToken(null);
+        setNotice("This confirmation timed out. Review it again");
+        return;
+      }
+      await confirm.mutate({
+        askId: ask.id,
+        revision: ask.revision,
+        confirmToken: token.confirmToken,
+      });
+      setToken(null);
+    });
+  return {
+    token,
+    facts,
+    reply,
+    setReply,
+    notice,
+    choose,
+    confirmNow,
+    cancelNow: () =>
+      run(() => cancel.mutate({ askId: ask.id, revision: ask.revision })),
+    revokeNow: () => run(() => revoke.mutate({ askId: ask.id })),
+    answering: answer.isPending,
+    confirming: open.isPending || confirm.isPending,
+  };
+}
+type AskActions = ReturnType<typeof useAskActions>;
+/**
+ * The answer buttons (HANDOFF §3.4): Decide options are all secondary, with a
+ * neutral ★ on a recommended one; otherwise the first option is the primary.
+ * A Confirm action keeps its verb, "…" and the lock.
+ */
+function AskButtons({
+  ask,
+  member,
+  actions,
+  small = false,
+}: {
+  ask: Ask;
+  member?: Member;
+  actions: AskActions;
+  small?: boolean;
+}) {
+  const decide = ask.verb === "Decide";
+  const recommended = ask.options.find((o) => o.recommended);
   return (
-    <article className="team-ask" aria-label={ask.title}>
+    <>
+      {ask.options.some((o) => o.id === "free-text") && (
+        <label className="team-free-text">
+          Your answer
+          <input
+            aria-label="Your answer"
+            value={actions.reply}
+            maxLength={4000}
+            onChange={(e) => actions.setReply(e.target.value)}
+          />
+        </label>
+      )}
+      <div className="team-actions" data-size={small ? "small" : undefined}>
+        {ask.options.map((option, index) => (
+          <Button
+            key={option.id}
+            size="sm"
+            data-kind={!decide && index === 0 ? "primary" : "secondary"}
+            variant={!decide && index === 0 ? "default" : "outline"}
+            disabled={actions.answering}
+            onClick={() => void actions.choose(option.id)}
+          >
+            {option.label}
+            {option.tier === "confirm" && !option.label.endsWith("…")
+              ? "…"
+              : ""}
+            {option.tier === "confirm" && (
+              <Icon name="Lock" className="size-3" />
+            )}
+            {option.recommended ? " ★" : ""}
+          </Button>
+        ))}
+        {!ask.options.some((o) => o.label === ask.secondary) && (
+          <Button
+            size="sm"
+            data-kind="text"
+            variant="ghost"
+            disabled={actions.answering}
+            onClick={() => void actions.choose("defer")}
+          >
+            Not now
+          </Button>
+        )}
+      </div>
+      {decide && recommended && !small && (
+        <p className="team-recommends">
+          ★ {member?.name ?? "The team"} recommends{" "}
+          {recommended.label.split(" · ")[0]}
+        </p>
+      )}
+    </>
+  );
+}
+function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
+  const facts = actions.facts;
+  return (
+    <div className="team-confirm">
+      <p className="whitespace-pre-wrap">
+        {ask.options.find((o) => o.id === ask.answer?.option)?.effect}
+      </p>
+      {ask.scope && (
+        <p className="text-xs text-muted-foreground">
+          For {ask.scope.targets.join(", ")} · {ask.scope.uses} use
+          {ask.scope.uses === 1 ? "" : "s"} · until {due(ask.scope.expiresAt)}
+        </p>
+      )}
+      {facts && (
+        <div className="team-merge-checks">
+          <p>
+            PR #{facts.number} · {facts.title}
+          </p>
+          <p>
+            Exact commit: <code>{facts.head.slice(0, 12)}</code>
+          </p>
+          {facts.checks.map((c) => (
+            <p key={c.name}>✓ {c.name}</p>
+          ))}
+          <p>✓ Merges cleanly into {facts.baseBranch}</p>
+        </div>
+      )}
+      <div className="team-actions">
+        <Button
+          size="sm"
+          data-kind="primary"
+          disabled={!actions.token || actions.confirming}
+          onClick={() => void actions.confirmNow()}
+        >
+          {facts
+            ? `Merge PR #${facts.number} into ${facts.baseBranch}`
+            : ask.confirmLabel}
+        </Button>
+        <Button
+          size="sm"
+          data-kind="secondary"
+          variant="outline"
+          onClick={() => void actions.cancelNow()}
+        >
+          Cancel
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        A tap is recorded as unverified.
+      </p>
+    </div>
+  );
+}
+const ANSWERED_VERB: Record<string, string> = {
+  Approve: "Approved",
+  Accept: "Accepted",
+  Continue: "Continued",
+  Merge: "Approved",
+};
+/** A receipt (HANDOFF §3.8): when you answered, then what happened. */
+function AskReceipt({
+  ask,
+  member,
+  actions,
+  now,
+}: {
+  ask: Ask;
+  member?: Member;
+  actions: AskActions;
+  now: number;
+}) {
+  const label = ask.options.find((o) => o.id === ask.answer?.option)?.label;
+  const verb =
+    ANSWERED_VERB[label ?? ""] ??
+    (label
+      ? ask.verb === "Decide"
+        ? `Chose ${label.split(" · ")[0]}`
+        : label
+      : "Answered");
+  const held = heldSeconds(ask, now);
+  return (
+    <div className="team-receipt" data-held={held ? "" : undefined}>
+      <Icon
+        name={held ? "Clock" : "Check"}
+        className="team-receipt-icon size-3.5"
+      />
+      <div className="team-receipt-text">
+        <p className="team-receipt-title">{ask.title}</p>
+        <p>
+          {verb} {ask.answer ? time(ask.answer.at) : ""} ·{" "}
+          {ask.after.ranAt ? (
+            `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
+          ) : held ? (
+            <span className="team-receipt-held">Sending in {held} s</span>
+          ) : ask.after.heldUntil &&
+            Date.parse(ask.after.heldUntil) > Date.now() ? (
+            `held until ${time(ask.after.heldUntil)}`
+          ) : (
+            "waiting to run"
+          )}
+          {ask.after.revocable && (
+            <>
+              {" · "}
+              <button
+                type="button"
+                className="team-link"
+                onClick={() => void actions.revokeNow()}
+              >
+                Wasn't me? Pause and revoke
+              </button>
+            </>
+          )}
+        </p>
+      </div>
+      <span
+        className="team-provenance"
+        title={`Answered in ${answerSurface(ask.answer?.surface ?? "")}`}
+      >
+        {ask.answer?.provenance}
+      </span>
+    </div>
+  );
+}
+export function AskView({
+  ask,
+  state,
+  surface = "today",
+  full = false,
+}: {
+  ask: Ask;
+  state: TeamState;
+  surface?: AskSurface;
+  full?: boolean;
+}) {
+  const actions = useAskActions(ask, surface, full);
+  const member = state.members.find((m) => m.id === ask.memberId);
+  const now = teamClock();
+  const answered = ask.state === "answered";
+  const dueText = answered ? null : dueLabel(ask, now);
+  if (answered && (surface === "tray" || surface === "today"))
+    return (
+      <article className="team-ask" data-state="answered" aria-label={ask.title}>
+        <AskReceipt ask={ask} member={member} actions={actions} now={now} />
+        {actions.notice && (
+          <p role="status" className="team-notice">
+            {actions.notice}
+          </p>
+        )}
+      </article>
+    );
+  return (
+    <article className="team-ask" data-state={ask.state} aria-label={ask.title}>
       <div className="team-ask-heading">
-        <TeamAvatar name={member?.name ?? "Team"} />
+        <TeamAvatar name={member?.name ?? "Team"} member={member} />
         <div className="min-w-0 flex-1">
           <h3>
             {ask.title}
-            {ask.due && !answered && (
-              <span className="team-due"> · due {time(ask.due)}</span>
+            {dueText && (
+              <span
+                className="team-due"
+                data-overdue={dueText === "overdue" ? "" : undefined}
+              >
+                {" "}
+                · {dueText}
+              </span>
             )}
           </h3>
-          <p className={answered ? "hidden" : ""}>
-            {member?.name ?? "Team"}
-            {` · unblocks ${ask.unblocks}`}
-          </p>
+          <p className={answered ? "hidden" : ""}>{askMeta(ask, member)}</p>
         </div>
       </div>
 
@@ -189,164 +484,255 @@ export function AskView({
         <div className="team-scope whitespace-pre-wrap">{ask.context}</div>
       )}
       {ask.state === "confirming" ? (
-        <div className="team-confirm">
-          <p className="whitespace-pre-wrap">
-            {ask.options.find((o) => o.id === ask.answer?.option)?.effect}
-          </p>
-          {ask.scope && (
-            <p className="text-xs text-muted-foreground">
-              For {ask.scope.targets.join(", ")} · {ask.scope.uses} use
-              {ask.scope.uses === 1 ? "" : "s"} · until{" "}
-              {due(ask.scope.expiresAt)}
-            </p>
-          )}
-          {facts && (
-            <div className="team-merge-checks">
-              <p>
-                PR #{facts.number} · {facts.title}
-              </p>
-              <p>
-                Exact commit: <code>{facts.head.slice(0, 12)}</code>
-              </p>
-              {facts.checks.map((c) => (
-                <p key={c.name}>✓ {c.name}</p>
-              ))}
-              <p>✓ Merges cleanly into {facts.baseBranch}</p>
-            </div>
-          )}
-          <div className="team-actions">
-            <Button
-              size="sm"
-              disabled={!token || open.isPending || confirm.isPending}
-              onClick={() =>
-                void run(async () => {
-                  if (!token) return;
-                  if (Date.parse(token.expiresAt) <= Date.now()) {
-                    setToken(null);
-                    setNotice("This confirmation timed out. Review it again");
-                    return;
-                  }
-                  await confirm.mutate({
-                    askId: ask.id,
-                    revision: ask.revision,
-                    confirmToken: token.confirmToken,
-                  });
-                  setToken(null);
-                })
-              }
-            >
-              {facts
-                ? `Merge PR #${facts.number} into ${facts.baseBranch}`
-                : ask.confirmLabel}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                void run(() =>
-                  cancel.mutate({ askId: ask.id, revision: ask.revision }),
-                )
-              }
-            >
-              Cancel
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            A tap is recorded as unverified.
-          </p>
-        </div>
+        <AskConfirm ask={ask} actions={actions} />
       ) : ask.state === "verifying" ? (
         <p className="team-receipt">Checking the effect…</p>
       ) : answered ? (
-        <div className="team-receipt">
-          <p>
-            {(
-              {
-                Approve: "Approved",
-                Accept: "Accepted",
-                Continue: "Continued",
-                Merge: "Approved",
-              } as Record<string, string>
-            )[
-              ask.options.find((o) => o.id === ask.answer?.option)?.label ?? ""
-            ] ??
-              ask.options.find((o) => o.id === ask.answer?.option)?.label ??
-              "Answered"}{" "}
-            {ask.answer ? time(ask.answer.at) : ""} ·{" "}
-            {ask.after.ranAt
-              ? `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
-              : ask.after.heldUntil &&
-                  Date.parse(ask.after.heldUntil) > Date.now()
-                ? `held until ${time(ask.after.heldUntil)}`
-                : "waiting to run"}
-          </p>
-          <p>
-            {ask.answer?.provenance} · in{" "}
-            {answerSurface(ask.answer?.surface ?? "")}
-          </p>
-          {ask.after.revocable && (
-            <button
-              className="team-link"
-              onClick={() => void run(() => revoke.mutate({ askId: ask.id }))}
-            >
-              Wasn't me? Pause and revoke
-            </button>
-          )}
-        </div>
+        <AskReceipt ask={ask} member={member} actions={actions} now={now} />
       ) : ask.state === "open" ? (
-        <>
-          {ask.options.some((o) => o.id === "free-text") && (
-            <label className="block mt-3 text-sm">
-              Your answer
-              <input
-                aria-label="Your answer"
-                value={reply}
-                maxLength={4000}
-                onChange={(e) => setReply(e.target.value)}
-                className="ml-2 border border-border rounded px-2 py-1 bg-transparent"
-              />
-            </label>
-          )}
-          <div className="team-actions">
-            {ask.options.map((option) => (
-              <Button
-                key={option.id}
-                size="sm"
-                variant={option.recommended ? "default" : "outline"}
-                disabled={answer.isPending}
-                onClick={() => void choose(option.id)}
-              >
-                {option.label}
-                {option.tier === "confirm" && !option.label.endsWith("…")
-                  ? "…"
-                  : ""}
-                {option.tier === "confirm" && (
-                  <Icon name="Lock" className="size-3" />
-                )}
-                {option.recommended ? " ★" : ""}
-              </Button>
-            ))}
-            {!ask.options.some((o) => o.label === ask.secondary) && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={answer.isPending}
-                onClick={() => void choose("defer")}
-              >
-                Not now
-              </Button>
-            )}
-          </div>
-        </>
+        <AskButtons ask={ask} member={member} actions={actions} />
       ) : (
         <p className="team-receipt">{closedAskCopy[ask.state]}</p>
       )}
-      {notice && (
+      {actions.notice && (
         <p role="status" className="team-notice">
-          {notice}
+          {actions.notice}
         </p>
       )}
     </article>
+  );
+}
+/**
+ * The composer strip (HANDOFF §3.5): one 36 px row above a blocked chat's
+ * composer. Confirming, receipts and the held send open in place.
+ */
+function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
+  const actions = useAskActions(ask, "strip", false);
+  const member = state.members.find((m) => m.id === ask.memberId);
+  const now = teamClock();
+  const dueText = dueLabel(ask, now);
+  const meta = [member?.name ?? "Team", dueText].filter(Boolean).join(" · ");
+  if (ask.state !== "open")
+    return (
+      <div className="team-strip-box" data-state={ask.state}>
+        {ask.state === "confirming" ? (
+          <>
+            <p className="team-strip-context">
+              {member?.name ?? "Team"} · {ask.title}
+            </p>
+            <AskConfirm ask={ask} actions={actions} />
+          </>
+        ) : ask.state === "answered" ? (
+          <AskReceipt ask={ask} member={member} actions={actions} now={now} />
+        ) : ask.state === "verifying" ? (
+          <p className="team-strip-context">
+            {ask.title} · checking the effect…
+          </p>
+        ) : (
+          <p className="team-strip-context">{closedAskCopy[ask.state]}</p>
+        )}
+        {actions.notice && (
+          <p role="status" className="team-notice">
+            {actions.notice}
+          </p>
+        )}
+      </div>
+    );
+  return (
+    <div className="team-strip-box" data-state="open">
+      <div
+        className="team-strip-row"
+        role="group"
+        aria-label={`Needs you: ${ask.title}`}
+      >
+        <span className="team-dot" aria-hidden="true" />
+        <span className="team-strip-label">needs you</span>
+        <span className="team-strip-text" title={`${ask.title} · ${meta}`}>
+          <span className="team-strip-title">{ask.title}</span>
+          <span
+            className="team-strip-meta"
+            data-overdue={dueText === "overdue" ? "" : undefined}
+          >
+            {" "}
+            · {meta}
+          </span>
+        </span>
+        <AskButtons ask={ask} member={member} actions={actions} small />
+      </div>
+      {actions.notice && (
+        <p role="status" className="team-notice">
+          {actions.notice}
+        </p>
+      )}
+    </div>
+  );
+}
+/** Re-render when a receipt ends, a held send counts down or an ask turns overdue. */
+function useTeamTick(state: TeamState) {
+  const [, bump] = useState(0);
+  const now = teamClock();
+  const held = state.asks.some((a) => heldSeconds(a, now) > 0);
+  const upcoming = state.asks
+    .flatMap((a) => [
+      a.state === "answered" && a.answer
+        ? Date.parse(a.answer.at) + RECEIPT_MS
+        : NaN,
+      a.due && ["open", "confirming", "verifying"].includes(a.state)
+        ? Date.parse(a.due)
+        : NaN,
+    ])
+    .filter((t) => t > now);
+  const soonest = upcoming.length ? Math.min(...upcoming) : null;
+  useEffect(() => {
+    if (soonest === null && !held) return;
+    const wait = held ? 1000 : Math.max(250, (soonest ?? now) - now + 50);
+    const timer = setTimeout(
+      () => bump((n) => n + 1),
+      Math.min(wait, 2 ** 31 - 1),
+    );
+    return () => clearTimeout(timer);
+  });
+  return now;
+}
+function NextAsk({ next }: { next: NextLine }) {
+  const navigate = useBbNavigate();
+  const more = nextLineText(next);
+  return (
+    <button
+      type="button"
+      className="team-next"
+      onClick={() =>
+        next.ask.threadId
+          ? navigate.toThread(next.ask.threadId)
+          : navigate.toPluginPanel(PANEL_PATH, { subPath: "" })
+      }
+    >
+      <span className="team-next-label">Next:</span>
+      <span className="team-next-title">{next.ask.title}</span>
+      {more && <span className="team-next-more">· {more}</span>}
+      <Icon name="ArrowRight" className="team-next-arrow size-3.5" />
+    </button>
+  );
+}
+const FOLD_KEY = "boat.team.trayFolded";
+function useFolded(): [boolean, (value: boolean) => void] {
+  const [folded, setFolded] = useState(() => {
+    try {
+      return globalThis.sessionStorage?.getItem(FOLD_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  return [
+    folded,
+    (value) => {
+      setFolded(value);
+      try {
+        globalThis.sessionStorage?.setItem(FOLD_KEY, value ? "1" : "0");
+      } catch {
+        // Folding still works for this view without storage.
+      }
+    },
+  ];
+}
+/**
+ * The ask tray (HANDOFF §3.6): above the chief's composer only. The first
+ * three asks, most urgent first, then Show all for Today. No count: the
+ * chief's tile owns it.
+ */
+export function TeamAskTray({ state }: { state: TeamState }) {
+  const now = useTeamTick(state);
+  const navigate = useBbNavigate();
+  const [folded, setFolded] = useFolded();
+  const model = trayModel(state, now);
+  if (!model) return null;
+  const firstReceipt = model.rows.find((a) => a.state === "answered");
+  return (
+    <section
+      className="boat-ui team-ask-tray"
+      data-folded={folded ? "true" : undefined}
+      aria-label="Waiting on you"
+    >
+      <header className="team-tray-head">
+        <span className="team-dot" aria-hidden="true" />
+        <h2>Waiting on you</h2>
+        <span className="team-tray-hint">most urgent first</span>
+        <button
+          type="button"
+          className="team-tray-fold"
+          aria-expanded={!folded}
+          onClick={() => setFolded(!folded)}
+        >
+          {folded ? "Unfold" : "Fold"}
+        </button>
+      </header>
+      {!folded && (
+        <div className="team-tray-rows">
+          {model.held.map(({ ask, seconds }) => (
+            <p className="team-tray-held" key={`held-${ask.id}`}>
+              <Icon name="Clock" className="size-3.5" />
+              <span className="team-tray-held-title">{ask.title}</span>
+              <span>· Sending in {seconds} s</span>
+            </p>
+          ))}
+          {model.rows.map((ask) => (
+            <Fragment key={ask.id}>
+              <AskView ask={ask} state={state} surface="tray" />
+              {model.next && ask === firstReceipt && (
+                <NextAsk next={model.next} />
+              )}
+            </Fragment>
+          ))}
+          {model.more > 0 && (
+            <button
+              type="button"
+              className="team-tray-all"
+              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
+            >
+              Show all
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+/** The strip above a chat that an ask blocks. */
+export function TeamAskStrip({
+  state,
+  threadId,
+}: {
+  state: TeamState;
+  threadId: string;
+}) {
+  const now = useTeamTick(state);
+  const model = stripModel(state, threadId, now);
+  if (!model) return null;
+  return (
+    <div className="boat-ui team-ask-strip" aria-label="Waiting on you">
+      {model.rows.map((ask) => (
+        <AskStripRow key={ask.id} ask={ask} state={state} />
+      ))}
+      {model.next && <NextAsk next={model.next} />}
+    </div>
+  );
+}
+/**
+ * The one Team surface beside a chat's composer, registered as a bare
+ * composer banner: the tray in the chief's home, the strip in a chat an ask
+ * blocks, nothing elsewhere. Nothing goes in the thread context card.
+ */
+export function TeamComposerAsks() {
+  const composer = useComposer();
+  const threadId =
+    composer.scope.kind === "thread" ? composer.scope.threadId : "";
+  const { data } = useTeam();
+  const role = askSurfaceRole(data, threadId);
+  if (!data || !role) return null;
+  return role === "tray" ? (
+    <TeamAskTray state={data} />
+  ) : (
+    <TeamAskStrip state={data} threadId={threadId} />
   );
 }
 export function TeamToday({ state }: { state: TeamState }) {
@@ -637,7 +1023,7 @@ export function TeamPage({
             variant="outline"
             onClick={() => navigate.toThread(chief.homeThreadId!)}
           >
-            <TeamAvatar name={chief.name} />
+            <TeamAvatar name={chief.name} member={chief} />
             Talk to {chief.name}
           </Button>
         )}
@@ -686,69 +1072,6 @@ export function TeamPage({
         children
       )}
     </div>
-  );
-}
-export function TeamChatAsks({ threadId }: { threadId: string }) {
-  const { data } = useTeam();
-  if (!data?.enabled) return null;
-  const chief = data.members.find((m) => m.kind === "lead");
-  const tray = chief?.homeThreadId === threadId;
-  const visible = data.asks.filter(
-    (a) =>
-      ["open", "confirming", "verifying"].includes(a.state) ||
-      (a.answer && Date.now() - Date.parse(a.answer.at) < 10000) ||
-      (a.after.heldUntil && Date.parse(a.after.heldUntil) > Date.now()),
-  );
-  const asks = visible.filter((a) => tray || a.threadId === threadId);
-  const answered = asks
-    .filter((a) => a.state === "answered")
-    .sort((a, b) => (b.answer?.at ?? "").localeCompare(a.answer?.at ?? ""))[0];
-  const next = answered
-    ? openAsks(asks).find((a) => a.id !== answered.id)
-    : undefined;
-  if (!asks.length) return null;
-  return (
-    <div
-      className={
-        "boat-ui team-chat-asks " + (tray ? "team-tray" : "team-strip")
-      }
-    >
-      <h2>{tray ? `${chief.name}'s ask tray` : "Waiting on your answer"}</h2>
-      {asks.map((ask) => (
-        <AskView
-          key={ask.id}
-          ask={ask}
-          state={data}
-          surface={tray ? "tray" : "strip"}
-        />
-      ))}
-      {next && (
-        <p className="team-next">
-          Next: {next.title}
-          {openAsks(asks).length > 1 ? " · then 1 more" : ""}
-        </p>
-      )}
-    </div>
-  );
-}
-export function useTeamAsksVisible({ threadId }: { threadId: string }) {
-  const { data } = useTeam();
-  return (
-    !!data?.enabled &&
-    data.asks
-      .filter(
-        (a) =>
-          ["open", "confirming", "verifying"].includes(a.state) ||
-          (a.answer && Date.now() - Date.parse(a.answer.at) < 10000) ||
-          (a.after.heldUntil && Date.parse(a.after.heldUntil) > Date.now()),
-      )
-      .some(
-        (a) =>
-          a.threadId === threadId ||
-          data.members.some(
-            (m) => m.kind === "lead" && m.homeThreadId === threadId,
-          ),
-      )
   );
 }
 export function TeamSettings() {

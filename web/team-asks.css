@@ -1,0 +1,529 @@
+/* Team ask tray and composer strip, from docs/team/design/HANDOFF.md §3.4–3.9
+   and §4 tokens. Unlayered on purpose: these exact values win over the
+   shared button utilities and the Today page's ask layout. */
+.team-ask-tray,
+.team-ask-strip {
+  /* Light (§4.2) */
+  --tt-surface: #f9f9f9;
+  --tt-border: #dfdfdf;
+  --tt-hairline: #e9e9e9;
+  --tt-ink: #262626;
+  --tt-row: #333333;
+  --tt-secondary: #525252;
+  --tt-meta: #707070;
+  --tt-amber: #b45309;
+  --tt-green: #15803d;
+  --tt-link: #4075aa;
+  --tt-button-border: #8f8f8f;
+  --tt-primary: #262626;
+  --tt-primary-label: #ffffff;
+  --tt-hover: rgba(0, 0, 0, 0.04);
+  width: 100%;
+  max-width: 720px;
+  margin-inline: auto;
+  color: var(--tt-ink);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+}
+.dark .team-ask-tray,
+.dark .team-ask-strip {
+  /* Dark (§4.1) */
+  --tt-surface: #181818;
+  --tt-border: #313131;
+  --tt-hairline: #242424;
+  --tt-ink: #ededed;
+  --tt-row: #c1c1c1;
+  --tt-secondary: #a8a8a8;
+  --tt-meta: #8a8a8a;
+  --tt-amber: #f0b135;
+  --tt-green: #5bd08a;
+  --tt-link: #7aa2e0;
+  --tt-button-border: #333333;
+  --tt-primary: #e6e6e6;
+  --tt-primary-label: #151515;
+  --tt-hover: rgba(255, 255, 255, 0.04);
+}
+.team-ask-tray h2,
+.team-ask-tray h3,
+.team-ask-tray p,
+.team-ask-strip h3,
+.team-ask-strip p {
+  margin: 0;
+}
+.team-ask-tray .team-dot,
+.team-ask-strip .team-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--tt-amber);
+  flex-shrink: 0;
+}
+
+/* §3.6 tray: one surface, radius 10, 1 px border. */
+.team-ask-tray {
+  background: var(--tt-surface);
+  border: 1px solid var(--tt-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.team-tray-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.team-ask-tray:not([data-folded]) .team-tray-head {
+  border-bottom: 1px solid var(--tt-hairline);
+}
+.team-ask-tray .team-tray-head h2 {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--tt-amber);
+  white-space: nowrap;
+}
+.team-tray-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--tt-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-ask-tray .team-tray-fold {
+  color: var(--tt-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.team-ask-tray .team-tray-fold:hover,
+.team-ask-tray .team-tray-all:hover {
+  color: var(--tt-ink);
+}
+/* Hairlines between rows; outranks the row reset below. */
+.team-ask-tray .team-tray-rows > :not(:first-child) {
+  border-top: 1px solid var(--tt-hairline);
+}
+.team-tray-held {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  color: var(--tt-meta);
+}
+.team-tray-held svg,
+.team-tray-held [data-icon-root] {
+  color: var(--tt-secondary);
+  flex-shrink: 0;
+}
+.team-tray-held-title {
+  color: var(--tt-row);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-ask-tray .team-tray-all {
+  display: block;
+  width: 100%;
+  padding: 8px 14px 9px 44px;
+  text-align: left;
+  color: var(--tt-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  background: none;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  cursor: pointer;
+}
+
+/* §3.4 ask row: padding 12 × 14, face 20, gap 10. */
+.team-ask-tray .team-ask {
+  position: static;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  background: none;
+}
+.team-ask-tray .team-ask-heading {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 0;
+  margin: 0;
+}
+.team-ask-tray .team-avatar,
+.team-ask-strip .team-avatar {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin: 0;
+  background: none;
+}
+.team-ask-tray .team-ask h3 {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--tt-ink);
+  overflow-wrap: anywhere;
+}
+.team-ask-tray .team-due {
+  font-weight: 400;
+  color: var(--tt-meta);
+}
+.team-ask-tray .team-due[data-overdue] {
+  color: var(--tt-amber);
+}
+.team-ask-tray .team-ask-heading p {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tt-meta);
+  overflow-wrap: anywhere;
+}
+.team-ask-tray .team-actions,
+.team-ask-tray .team-confirm,
+.team-ask-tray .team-free-text,
+.team-ask-tray .team-recommends,
+.team-ask-tray .team-notice,
+.team-ask-tray .team-ask > .team-receipt {
+  position: static;
+  margin: 8px 0 0 30px;
+  padding: 0;
+}
+.team-ask-tray .team-ask[data-state="answered"] > .team-receipt {
+  margin: 0;
+}
+.team-ask-tray .team-recommends {
+  color: var(--tt-meta);
+}
+.team-ask-tray .team-notice {
+  color: var(--tt-meta);
+  font-size: 12px;
+}
+
+/* Shared buttons (§3 Buttons): 12/16, padding 5 × 12, radius 6, 8 apart. */
+.team-ask-tray .team-actions,
+.team-ask-strip .team-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.team-ask-tray .team-actions button,
+.team-ask-strip .team-actions button {
+  height: auto;
+  min-height: 0;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  gap: 6px;
+  color: var(--tt-ink);
+  background: transparent;
+  box-shadow: none;
+}
+/* Paper: the primary fill is 26 px (no border), a secondary 28 px with its border. */
+.team-ask-tray .team-actions button[data-kind="primary"],
+.team-ask-strip .team-actions button[data-kind="primary"] {
+  background: var(--tt-primary);
+  border: 0;
+  color: var(--tt-primary-label);
+  font-weight: 500;
+}
+.team-ask-tray .team-actions button[data-kind="secondary"],
+.team-ask-strip .team-actions button[data-kind="secondary"] {
+  border-color: var(--tt-button-border);
+}
+.team-ask-tray .team-actions button[data-kind="text"],
+.team-ask-strip .team-actions button[data-kind="text"] {
+  padding-inline: 8px;
+  color: var(--tt-secondary);
+}
+.team-ask-tray .team-actions button:hover:not(:disabled),
+.team-ask-strip .team-actions button:hover:not(:disabled) {
+  background: var(--tt-hover);
+}
+.team-ask-tray .team-actions button[data-kind="primary"]:hover:not(:disabled),
+.team-ask-strip .team-actions button[data-kind="primary"]:hover:not(:disabled) {
+  background: var(--tt-primary);
+  opacity: 0.9;
+}
+.team-ask-tray .team-actions [data-icon-root],
+.team-ask-strip .team-actions [data-icon-root] {
+  width: 12px;
+  height: 12px;
+}
+.team-free-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--tt-meta);
+}
+.team-free-text input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--tt-button-border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--tt-ink);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* §3.7 A inline confirm, in place of the row. */
+.team-ask-tray .team-confirm > p:first-child,
+.team-ask-strip .team-confirm > p:first-child {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--tt-ink);
+}
+.team-ask-tray .team-confirm > * + *,
+.team-ask-strip .team-confirm > * + * {
+  margin-top: 10px;
+}
+.team-ask-tray .team-confirm .text-xs,
+.team-ask-strip .team-confirm .text-xs,
+.team-ask-tray .team-merge-checks,
+.team-ask-strip .team-merge-checks {
+  color: var(--tt-meta);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* §3.8 receipt: check, title and receipt line, provenance on the right. */
+.team-ask-tray .team-ask[data-state="answered"] {
+  padding: 9px 14px;
+}
+.team-ask-tray .team-receipt,
+.team-ask-strip .team-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  color: var(--tt-meta);
+  font-size: 12px;
+  line-height: 16px;
+}
+/* The 14 px check sits centred in the 20 px face column. */
+.team-receipt-icon {
+  margin: 2px 3px 0;
+  color: var(--tt-green, #5bd08a);
+  flex-shrink: 0;
+}
+.team-receipt[data-held] .team-receipt-icon {
+  color: var(--tt-secondary, #a8a8a8);
+}
+.team-receipt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.team-ask-tray .team-receipt-title,
+.team-ask-strip .team-receipt-title {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--tt-row);
+  overflow-wrap: anywhere;
+}
+.team-receipt-held {
+  color: var(--tt-ink, inherit);
+}
+.team-ask-tray .team-receipt .team-link,
+.team-ask-strip .team-receipt .team-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tt-link);
+  text-decoration: none;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.team-ask-tray .team-receipt .team-link:hover,
+.team-ask-strip .team-receipt .team-link:hover {
+  text-decoration: underline;
+}
+.team-provenance {
+  flex-shrink: 0;
+  color: var(--tt-meta, inherit);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* §3.9 Next line: 32 high, hairlines, gap 6. */
+.team-ask-tray .team-next,
+.team-ask-strip .team-next {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px 0 44px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tt-meta);
+  background: none;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.team-next-title {
+  font-weight: 500;
+  color: var(--tt-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-next-more {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.team-next-arrow {
+  margin-left: auto;
+  color: var(--tt-secondary);
+  flex-shrink: 0;
+}
+
+/* §3.5 strip: 36 high, padding L 12 R 6, gap 10, radius 8. */
+.team-ask-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team-strip-box {
+  background: var(--tt-surface);
+  border: 1px solid var(--tt-border);
+  border-radius: 8px;
+}
+.team-strip-box:not([data-state="open"]) {
+  padding: 9px 12px;
+}
+.team-strip-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 6px 0 12px;
+}
+.team-strip-label {
+  color: var(--tt-amber);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.team-strip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-strip-title {
+  color: var(--tt-ink);
+}
+.team-strip-meta {
+  color: var(--tt-meta);
+}
+.team-strip-meta[data-overdue] {
+  color: var(--tt-amber);
+}
+.team-ask-strip .team-actions {
+  position: static;
+  margin: 0;
+  padding: 0;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+/* Small (strip only): 22 px, primary 3 × 10, secondary 2 × 10 inside its border. */
+.team-ask-strip .team-actions[data-size="small"] button {
+  padding: 2px 10px;
+  border-radius: 5px;
+}
+.team-ask-strip .team-actions[data-size="small"] button[data-kind="primary"] {
+  padding: 3px 10px;
+}
+.team-ask-strip .team-free-text {
+  flex: 0 1 220px;
+}
+.team-ask-strip .team-free-text input {
+  padding: 2px 8px;
+}
+.team-strip-context {
+  color: var(--tt-meta);
+  overflow-wrap: anywhere;
+}
+.team-ask-strip .team-confirm {
+  margin: 8px 0 0;
+}
+.team-ask-strip .team-notice {
+  margin: 0;
+  padding: 0 12px 8px 28px;
+  color: var(--tt-meta);
+  font-size: 12px;
+}
+.team-ask-strip .team-next {
+  padding-left: 12px;
+  border: 1px solid var(--tt-border);
+  border-radius: 8px;
+  background: var(--tt-surface);
+}
+
+/* Faces without a designed asset: the member's own initials. */
+.team-avatar-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+}
+.team-avatar-initials[data-shape="box"] {
+  border-radius: 5px;
+}
+.team-avatar-initials::after {
+  display: none;
+}
+
+/* Narrow panes: the strip's buttons drop under the ask, never off-screen. */
+@media (max-width: 560px) {
+  .team-strip-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 6px 6px 6px 12px;
+  }
+  .team-strip-text {
+    flex: 1 1 calc(100% - 100px);
+  }
+  .team-ask-strip .team-actions {
+    margin-left: 16px;
+    flex-wrap: wrap;
+  }
+  .team-ask-tray .team-actions,
+  .team-ask-tray .team-confirm,
+  .team-ask-tray .team-recommends {
+    margin-left: 0;
+  }
+}

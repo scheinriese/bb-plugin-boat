@@ -1,0 +1,350 @@
+// The Team ask surfaces beside a chat's composer: the production registration
+// in app.tsx, then the tray and strip rendered from the actual components with
+// fictional data (HANDOFF §3.4–3.9, §6).
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { memoryStore } from "./fakes.ts";
+import { TeamEngine } from "../src/team/engine.ts";
+import { replayDay } from "./fixtures/team-day.ts";
+import type { TeamState } from "../contract-team.ts";
+import {
+  askMeta,
+  compareAsks,
+  designedFace,
+  nextLineText,
+  trayModel,
+  unblocksText,
+} from "../web/team-asks-logic.ts";
+
+const temporary = mkdtempSync(join(process.cwd(), ".team-asks-"));
+after(() => rmSync(temporary, { recursive: true, force: true }));
+const shim = resolve("test/fixtures/team-asks-sdk.tsx");
+await build({
+  entryPoints: ["test/fixtures/team-asks-render.tsx"],
+  outfile: join(temporary, "render.mjs"),
+  bundle: true,
+  jsx: "automatic",
+  platform: "node",
+  format: "esm",
+  packages: "external",
+  loader: { ".css": "empty", ".svg": "dataurl" },
+  logLevel: "silent",
+  plugins: [
+    {
+      name: "render-only-host",
+      setup(builder) {
+        builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, (args) =>
+          args.importer === shim
+            ? { path: args.path, external: true }
+            : { path: shim },
+        );
+      },
+    },
+  ],
+});
+const render = (await import(
+  pathToFileURL(join(temporary, "render.mjs")).href
+)) as {
+  registrations(): { path: string; args: unknown[] }[];
+  renderRegistered(
+    component: unknown,
+    state: TeamState | undefined,
+    threadId: string,
+    now: number,
+  ): string;
+  renderTray(state: TeamState, now: number): string;
+  renderStrip(state: TeamState, threadId: string, now: number): string;
+  navigations: string[];
+};
+
+const at = (hhmm: string) => Date.parse(`2026-11-26T${hhmm}:00Z`);
+function day(until: string) {
+  let now = new Date("2026-11-26T08:00:00Z");
+  const engine = new TeamEngine(
+    memoryStore().team,
+    () => {},
+    () => now,
+  );
+  const replay = replayDay(
+    engine,
+    (value) => {
+      now = new Date(value);
+    },
+    until,
+  );
+  return { engine, replay, state: engine.state(), setNow: (v: string) => (now = new Date(v)) };
+}
+/** A Team with `count` open asks from members who aren't in the design cast. */
+function withAsks(count: number, title = (i: number) => `Check item ${i + 1}`) {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(
+    memoryStore().team,
+    () => {},
+    () => now,
+  );
+  const chief = engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({
+    threadId: "home-api-lead",
+    projectId: "api",
+    bbProjectId: "proj_api",
+    projectName: "API",
+  });
+  for (let i = 0; i < count; i++)
+    engine.createAsk({
+      memberId: i % 2 ? chief.id : lead.id,
+      threadId: i === 0 ? "task-chat" : null,
+      verb: "Approve",
+      title: title(i),
+      unblocks: i === 1 ? "Continuing the project work" : "Checking the release",
+      due: new Date(Date.parse("2026-11-26T10:00:00Z") + i * 3_600_000)
+        .toISOString()
+        .replace(".000Z", "Z"),
+      options: [
+        { id: "approve", label: "Approve", effect: "Approve it", tier: "contained" },
+      ],
+      secondary: "Deny",
+    });
+  return engine.state();
+}
+const rows = (html: string) =>
+  (html.match(/<article class="team-ask"/g) ?? []).length;
+const once = (html: string, needle: string) =>
+  html.split(needle).length - 1;
+
+test("app.tsx registers the asks once, as a bare composer banner, never as a context segment or card section", () => {
+  const calls = render.registrations();
+  const team = calls.filter((c) =>
+    JSON.stringify(c.args, (_k, v) => (typeof v === "function" ? v.name : v)).includes("team-asks"),
+  );
+  assert.deepEqual(
+    team.map((c) => c.path),
+    ["composer.customize"],
+    "one registration for the Team asks",
+  );
+  const [registration] = team[0].args as [
+    { id: string; scopes: string[]; banners: { id: string; chrome: string; component: { name: string } }[] },
+  ];
+  assert.deepEqual(registration.scopes, ["thread"]);
+  assert.equal(registration.banners.length, 1);
+  assert.equal(registration.banners[0].chrome, "bare");
+  assert.equal(registration.banners[0].component.name, "TeamComposerAsks");
+  for (const slot of [
+    "slots.experimental_threadContextSegment",
+    "slots.experimental_threadContextCardSection",
+    "slots.experimental_threadContextCardRow",
+  ])
+    for (const call of calls.filter((c) => c.path === slot)) {
+      const reg = call.args[0] as Record<string, unknown>;
+      const names = Object.values(reg)
+        .filter((v): v is { name: string } => typeof v === "function")
+        .map((v) => v.name);
+      assert.ok(
+        !names.some((n) => /^Team/.test(n)),
+        `${slot} ${String(reg.id)} mounts no Team ask list`,
+      );
+    }
+});
+
+test("the registered banner gives each chat one role: the tray for the chief, the strip where an ask blocks, nothing elsewhere", () => {
+  const calls = render.registrations();
+  const banner = (
+    calls.find((c) => c.path === "composer.customize" && (c.args[0] as { id: string }).id === "team-asks")!
+      .args[0] as { banners: { component: unknown }[] }
+  ).banners[0].component;
+  const { state } = day("09:00");
+  const now = at("09:00");
+  const chief = render.renderRegistered(banner, state, "home-nora", now);
+  assert.equal(once(chief, 'class="boat-ui team-ask-tray"'), 1, "one tray");
+  assert.equal(once(chief, "team-ask-strip"), 0, "no strip in the chief's home");
+  assert.match(chief, /Waiting on you/);
+  assert.match(chief, /most urgent first/);
+  assert.doesNotMatch(chief, /ask tray|Your move/, "no 'Nora's ask tray' heading");
+  assert.doesNotMatch(chief, /team-count|>\d+<\/strong>/, "no count in the tray");
+
+  const k1Thread = state.asks.find((a) => a.title === "Restart the staging API")!.threadId!;
+  const blocked = render.renderRegistered(banner, state, k1Thread, now);
+  assert.equal(once(blocked, "team-ask-strip"), 1);
+  assert.equal(once(blocked, "team-ask-tray"), 0, "a blocked chat never mounts the global list");
+  assert.match(blocked, /needs you/);
+  assert.match(blocked, /Restart the staging API/);
+  assert.doesNotMatch(blocked, /Pick a pricing page layout/, "only this chat's ask");
+
+  assert.equal(render.renderRegistered(banner, state, "unrelated-chat", now), "");
+  assert.equal(render.renderRegistered(banner, { ...state, enabled: false }, "home-nora", now), "");
+  assert.equal(render.renderRegistered(banner, undefined, "home-nora", now), "");
+  assert.equal(render.renderRegistered(banner, state, "", now), "", "new-thread composers get nothing");
+});
+
+test("the tray shows 0, 1, 3 or many asks as designed: hidden, one row, three rows, three and Show all", () => {
+  const now = at("09:00");
+  assert.equal(render.renderTray(withAsks(0), now), "", "empty: hidden");
+  const one = render.renderTray(withAsks(1), now);
+  assert.equal(rows(one), 1);
+  assert.doesNotMatch(one, /Show all/);
+  const three = render.renderTray(withAsks(3), now);
+  assert.equal(rows(three), 3);
+  assert.doesNotMatch(three, /Show all/);
+  const many = render.renderTray(withAsks(24), now);
+  assert.equal(rows(many), 3, "20 or more: the first 3");
+  assert.equal(once(many, ">Show all</button>"), 1);
+  assert.doesNotMatch(many, /Check item 4\b/, "the fourth ask waits in Today");
+});
+
+test("tray order: overdue first, then soonest due, then Confirm before Contained, then oldest", () => {
+  const { state } = day("14:30");
+  const now = at("14:30");
+  const model = trayModel(state, now)!;
+  assert.deepEqual(
+    model.rows.map((a) => a.title),
+    [
+      "Review and merge the checkout fix",
+      "Review the Docs 2.4 release notes",
+      "Enter the new jobs database key",
+    ],
+    "the 14:30 tray from the example day",
+  );
+  const overdue = trayModel(state, at("16:30"))!;
+  assert.equal(overdue.rows[0].title, "Review and merge the checkout fix");
+  const html = render.renderTray(state, at("16:30"));
+  assert.match(html, /data-overdue="">\s*·\s*overdue/);
+  const sorted = [...state.asks].sort(compareAsks(now));
+  assert.ok(sorted.length > 0);
+});
+
+test("folded shows the header only, and the composer below stays reachable", () => {
+  const store = new Map<string, string>([["boat.team.trayFolded", "1"]]);
+  const previous = (globalThis as { sessionStorage?: unknown }).sessionStorage;
+  (globalThis as { sessionStorage?: unknown }).sessionStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+  };
+  try {
+    const html = render.renderTray(withAsks(5), at("09:00"));
+    assert.equal(rows(html), 0);
+    assert.match(html, /aria-expanded="false"[^>]*>Unfold</);
+    assert.match(html, /Waiting on you/);
+  } finally {
+    (globalThis as { sessionStorage?: unknown }).sessionStorage = previous;
+  }
+  const open = render.renderTray(withAsks(5), at("09:00"));
+  assert.match(open, /aria-expanded="true"[^>]*>Fold</);
+});
+
+test("each row wears its asker's own face, a specific meta line and the full title", () => {
+  const long = "Approve the migration of every customer invoice to the new ledger format";
+  const state = withAsks(2, (i) => (i === 0 ? long : "Second check"));
+  const html = render.renderTray(state, at("09:00"));
+  assert.ok(html.includes(long), "a long title is never cut in the markup");
+  const leadRow = html.split('<article class="team-ask"')[1];
+  assert.match(leadRow, /team-avatar-initials" data-shape="box"/, "a project lead without a designed face gets its initials, not Nora's");
+  assert.doesNotMatch(leadRow, /<img/);
+  assert.match(leadRow, /API lead · unblocks checking the release/);
+  assert.doesNotMatch(html, /unblocks Continuing the project work|unblocks continuing the project work/);
+  const strip = render.renderStrip(state, "task-chat", at("09:00"));
+  assert.match(strip, new RegExp(`title="${long} · API lead · due 10:00"`), "the strip keeps the full title on hover");
+
+  const { state: dayState } = day("09:00");
+  const members = Object.fromEntries(dayState.members.map((m) => [m.name, m]));
+  assert.equal(designedFace(members.Nora), "nora");
+  assert.equal(designedFace(members.Iris), "iris");
+  assert.equal(designedFace(members["Web app lead"]), "web");
+  assert.equal(designedFace({ ...members.Iris, name: "Irises" }), null, "no partial-name faces");
+  assert.equal(designedFace({ ...members["Web app lead"], name: "Webshop lead" }), null);
+  assert.equal(designedFace({ ...members.Nora, name: "Mia" }), "nora", "the chief keeps the chief's face when renamed");
+  const k1 = dayState.asks.find((a) => a.title === "Restart the staging API")!;
+  assert.equal(askMeta(k1, members["Web app lead"]), "Web app lead · unblocks checking the checkout fix on staging");
+  assert.equal(unblocksText({ ...k1, unblocks: "Continuing this tree of work" }), null);
+  assert.equal(unblocksText({ ...k1, unblocks: "PR review on staging" }), "PR review on staging");
+  assert.equal(unblocksText({ ...k1, unblocks: "Scout's job search" }), "Scout's job search", "names keep their capital");
+  assert.equal(unblocksText({ ...k1, unblocks: "Shipping the checkout fix" }), "shipping the checkout fix");
+});
+
+test("a receipt stays 10 s in place while the other rows remain answerable, followed by the Next line's real count", () => {
+  const { state } = day("11:15");
+  const now = at("11:15") + 3000;
+  const html = render.renderTray(state, now);
+  assert.match(html, /data-state="answered"/);
+  assert.match(html, /Pick a pricing page layout/);
+  assert.match(html, /unverified tap/);
+  const open = html.split('<article class="team-ask"').filter((r) => r.includes('data-state="open"'));
+  assert.ok(open.length >= 1, "other asks keep their rows");
+  for (const row of open) assert.match(row, /<button/, "and their buttons");
+  assert.match(html, /Next:<\/span><span class="team-next-title">Review and merge the checkout fix<\/span><span class="team-next-more">· then 1 more/);
+  const later = render.renderTray(state, at("11:15") + 10_500);
+  assert.doesNotMatch(later, /data-state="answered"/, "the receipt collapses after 10 s");
+  assert.doesNotMatch(later, /Next:/);
+  assert.equal(nextLineText({ ask: state.asks[0], then: 0 }), "");
+  assert.equal(nextLineText({ ask: state.asks[0], then: 1 }), "then 1 more");
+  assert.equal(nextLineText({ ask: state.asks[0], then: 2 }), "then 2 more", "§6.4: the real count");
+});
+
+test("a confirmed send shows its held countdown at the top of the tray", () => {
+  const { state: replayed } = day("13:10");
+  // The engine holds a confirmed external send for 30 s; replay that hold.
+  const state = {
+    ...replayed,
+    asks: replayed.asks.map((a) =>
+      a.title.startsWith("Book the car service")
+        ? { ...a, after: { ...a.after, ranAt: null, heldUntil: "2026-11-26T13:10:30.000Z" } }
+        : a,
+    ),
+  };
+  const html = render.renderTray(state, at("13:10") + 12_000);
+  assert.match(html, /team-tray-held/);
+  assert.match(html, /Book the car service for Thu 3 Dec, 08:30<\/span><span>· Sending in 18 s/);
+});
+
+test("strip: one 36 px row with the ask's verbs as small buttons; confirming opens in place", () => {
+  const { state } = day("09:00");
+  const k1 = state.asks.find((a) => a.title === "Restart the staging API")!;
+  const html = render.renderStrip(state, k1.threadId!, at("09:00"));
+  assert.equal(once(html, 'class="team-strip-row"'), 1);
+  assert.match(html, /class="team-actions" data-size="small"/);
+  assert.match(html, /data-kind="primary"[^>]*>Approve</);
+  assert.match(html, /Web app lead · due 09:30/);
+  const confirming = {
+    ...state,
+    asks: state.asks.map((a) => (a.id === k1.id ? { ...a, state: "confirming" as const, answer: { option: "primary", text: "", at: "2026-11-26T09:00:00.000Z", surface: "strip", provenance: "unverified tap" as const } } : a)),
+  };
+  const confirm = render.renderStrip(confirming, k1.threadId!, at("09:00"));
+  assert.match(confirm, /team-confirm/);
+  assert.match(confirm, /Cancel/);
+  assert.match(confirm, /A tap is recorded as unverified\./, "provenance note kept");
+});
+
+test("tray and strip redlines match the handoff tokens in dark and light", () => {
+  const css = readFileSync("web/team-asks.css", "utf8");
+  const block = (selector: string) => {
+    const start = css.indexOf(`${selector} {`);
+    assert.ok(start >= 0, selector);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  const dark = block(".dark .team-ask-tray,\n.dark .team-ask-strip");
+  for (const [token, hex] of [
+    ["surface", "#181818"], ["border", "#313131"], ["hairline", "#242424"], ["ink", "#ededed"],
+    ["meta", "#8a8a8a"], ["amber", "#f0b135"], ["green", "#5bd08a"], ["link", "#7aa2e0"],
+    ["button-border", "#333333"], ["primary", "#e6e6e6"],
+  ])
+    assert.match(dark, new RegExp(`--tt-${token}: ${hex};`), `dark ${token}`);
+  const light = block(".team-ask-tray,\n.team-ask-strip");
+  for (const [token, hex] of [
+    ["surface", "#f9f9f9"], ["border", "#dfdfdf"], ["hairline", "#e9e9e9"], ["meta", "#707070"],
+    ["amber", "#b45309"], ["button-border", "#8f8f8f"],
+  ])
+    assert.match(light, new RegExp(`--tt-${token}: ${hex};`), `light ${token}`);
+  assert.match(light, /max-width: 720px;/);
+  assert.match(block(".team-ask-tray"), /border-radius: 10px;/);
+  assert.match(block(".team-tray-head"), /gap: 8px;\s*padding: 10px 14px;/);
+  assert.match(block(".team-ask-tray .team-ask"), /padding: 12px 14px;/);
+  assert.match(block(".team-ask-tray .team-ask-heading"), /gap: 10px;/);
+  assert.match(block(".team-ask-tray .team-ask h3"), /font-size: 13px;\s*line-height: 18px;\s*font-weight: 500;/);
+  assert.match(css, /padding: 5px 12px;\s*border-radius: 6px;/);
+  assert.match(block(".team-strip-box"), /border-radius: 8px;/);
+  assert.match(block(".team-strip-row"), /gap: 10px;\s*min-height: 34px;\s*padding: 0 6px 0 12px;/);
+  assert.match(css, /@media \(max-width: 560px\)[\s\S]*\.team-strip-row \{\s*flex-wrap: wrap;/, "narrow panes wrap the strip instead of pushing buttons off-screen");
+  assert.doesNotMatch(block(".team-ask-tray"), /max-height|overflow-y/, "bounded by three rows, not a scroll box over the composer");
+});

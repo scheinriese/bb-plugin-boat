@@ -56,7 +56,10 @@ host and fake cloud CLI.
    the same settings section. `## Always include` holds the injected core:
    900 characters for standing instructions, 350 for shared rules.
 6. Answer asks in Today, the Board details, Nora's tray or a blocked thread's
-   composer row. A locked choice replaces the row with its restated scope,
+   strip. The tray sits above Nora's composer only (the first three asks, most
+   urgent first, then **Show all** for Today); a chat an ask blocks shows a
+   one-line strip above its composer. Neither appears in the thread context
+   card. A locked choice replaces the row with its restated scope,
    action button and Cancel. Long scopes open `ask/<id>`. Merge choices open
    the task chat and replace its strip, with fresh checks and the exact HEAD.
 7. A typed answer names one ask and option and quotes the latest user reply
