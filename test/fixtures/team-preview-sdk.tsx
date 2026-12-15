@@ -29,6 +29,8 @@ const PATHS: Record<string, string> = {
   Clock: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 7v5l3 2",
   ArrowRight: "M4 12h16M14 6l6 6-6 6",
   TriangleAlert: "M12 3L2 21h20zM12 10v5M12 18v.5",
+  ChevronRight: "M9 6l6 6-6 6",
+  ArrowUpRight: "M7 17L17 7M8 7h9v9",
 };
 export const experimental_Icon = ({
   className,

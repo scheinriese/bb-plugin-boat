@@ -4,6 +4,7 @@ import { setTeamClock } from "../web/team-asks-logic";
 import { memoryStore } from "../test/fakes";
 import { TeamEngine } from "../src/team/engine";
 import { replayDay } from "../test/fixtures/team-day";
+import { yourMoveScene } from "../test/fixtures/team-your-move";
 import { setTeamFixture } from "../test/fixtures/team-preview-sdk";
 export { heldFixture } from "./team-held-fixture";
 import type { TeamState } from "../contract-team";
@@ -33,20 +34,27 @@ export const TEAM_PREVIEW_SCENES = [
   "confirm",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
+  // Today: Your move with every lead's waiting work, Harbormaster's included.
+  const moves = scene === "today" && !fixture ? yourMoveScene() : null;
   let now = new Date("2026-11-26T08:00:00Z");
-  const engine = new TeamEngine(
-    memoryStore().team,
-    () => {},
-    () => now,
-  );
-  const replay = replayDay(
-    engine,
-    (at) => {
-      now = new Date(at);
-    },
-    (scene === "ask-nora" ? "09:00" : TRAY_MOMENTS[scene]) ??
-      (scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30"),
-  );
+  const engine =
+    moves?.engine ??
+    new TeamEngine(
+      memoryStore().team,
+      () => {},
+      () => now,
+    );
+  const replay =
+    moves?.replay ??
+    replayDay(
+      engine,
+      (at) => {
+        now = new Date(at);
+      },
+      (scene === "ask-nora" ? "09:00" : TRAY_MOMENTS[scene]) ??
+        (scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30"),
+    );
+  if (moves) now = new Date(moves.now());
   // The surfaces read the replayed moment (receipts last 10 s after 11:15).
   const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (scene === "tray-receipt" ? 3000 : 0);
   setTeamClock(() => moment);
@@ -114,11 +122,12 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       legacyDecisionId: "d_preview_stale",
     });
   }
-  const state = fixture ?? engine.state();
+  const state = fixture ?? engine.state(false, moves?.items);
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
-  const count = engine.sidebar()!.yourMove.count;
+  // The Nora tile counts the same rows Today draws.
+  const count = engine.sidebar(moves?.items)!.yourMove.count;
   const tray = scene.startsWith("tray");
   const k1Thread = replay.asks.K1?.threadId ?? "";
   const content =
