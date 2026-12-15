@@ -94,10 +94,18 @@ export function readYourMoveSources(
   };
 }
 
-/** Your move from every ledger, for Today, the badge and the chief's tile. */
+/**
+ * Your move from every ledger, for Today, the badge and the chief's tile. A
+ * Harbormaster read that fails leaves Team's own asks: the Team page and the
+ * sidebar poll never break on it.
+ */
 export function readYourMove(
   runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"] },
   engine: TeamEngine,
 ) {
-  return collectYourMove(readYourMoveSources(runtime, engine));
+  try {
+    return collectYourMove(readYourMoveSources(runtime, engine));
+  } catch {
+    return engine.yourMove();
+  }
 }

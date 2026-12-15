@@ -170,6 +170,18 @@ test("teamState's Your move reads every project's ready work, decisions and sign
   const after = (await harness.behavior.callRpc("teamState", null)) as TeamState;
   assert.equal(after.yourMove.length, state.yourMove.length - 1);
   assert.equal(team.sidebar()!.yourMove.count, after.yourMove.length);
+  // A Harbormaster read that fails leaves Team's own asks, never an error.
+  const publicStatus = env.service.publicStatus;
+  env.service.publicStatus = () => {
+    throw new Error("The database is busy");
+  };
+  const asksOnly = (await harness.behavior.callRpc("teamState", null)) as TeamState;
+  assert.deepEqual(
+    asksOnly.yourMove.map((r) => r.key),
+    [`ask:${adopted.id}`],
+  );
+  assert.equal(team.sidebar()!.yourMove.count, 1);
+  env.service.publicStatus = publicStatus;
 });
 
 test("an agent can't reach Your move's actions: no new tool, and answers need a user-started turn", async (t) => {
