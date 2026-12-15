@@ -40,7 +40,9 @@ import {
   stripModel,
   teamClock,
   trayModel,
+  optionText,
   yourMoveAction,
+  yourMoveActionsBelow,
   yourMoveCount,
   yourMoveFullText,
   yourMoveGroups,
@@ -517,6 +519,7 @@ export function AskView({
       className="team-ask"
       data-state={ask.state}
       data-move={move ? "" : undefined}
+      data-actions={move && yourMoveActionsBelow(move, ask) ? "below" : undefined}
       aria-label={askFullText(ask)}
     >
       <div className="team-ask-heading">
@@ -832,6 +835,7 @@ function YourMoveRow({
       data-state="open"
       data-move=""
       data-kind={row.kind}
+      data-actions={yourMoveActionsBelow(row) ? "below" : undefined}
       aria-label={yourMoveFullText(row)}
     >
       <div className="team-ask-heading">
@@ -889,8 +893,10 @@ function YourMoveRow({
 }
 /**
  * A decision's own options as Decide buttons (recommended first, ★). A tap is
- * the overview's answer: queued with Undo, then answerDecision. Open goes to
- * the lead's chat to answer in your own words.
+ * the overview's answer: queued with Undo, then answerDecision, and its result
+ * shows as a short toast (the row leaves once it's answered). Long options end
+ * in an ellipsis, with the whole option as the tooltip and accessible name.
+ * Open goes to the lead's chat to answer in your own words.
  */
 function DecideButtons({
   action,
@@ -899,7 +905,9 @@ function DecideButtons({
   action: Extract<YourMoveAction, { kind: "decide" }>;
   onOpen: () => void;
 }) {
-  const answer = useDecisionAnswer(action.decisionId, action.recommended);
+  const answer = useDecisionAnswer(action.decisionId, action.recommended, {
+    announce: true,
+  });
   if (answer.outcome)
     return (
       <span role="status" className="team-queued">
@@ -925,10 +933,15 @@ function DecideButtons({
           size="sm"
           data-kind="secondary"
           variant="outline"
+          aria-label={
+            option === action.recommended ? `${option} (recommended)` : option
+          }
           disabled={answer.busy}
           onClick={() => answer.choose(option)}
         >
-          {option}
+          <span title={optionText(option) === option ? undefined : option}>
+            {optionText(option)}
+          </span>
           {option === action.recommended ? " ★" : ""}
         </Button>
       ))}

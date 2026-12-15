@@ -152,7 +152,16 @@ export function yourMoveDay(engine: TeamEngine): YourMoveSources {
  * adopted decision, a Web app decision nobody adopted, ready work to ship and
  * merge, a task stopped on an expired sign-in and a missing boat.dev sign-in.
  */
-export function yourMoveScene(until = "14:30") {
+/** A decision's options as long as boat_needs_you allows them, for the layout. */
+export const LONG_OPTIONS = [
+  "Short headline",
+  "Name every plan and its price, even when it wraps on a phone",
+  "Keep the current headline until legal has reviewed the new plans, their prices and the comparison table",
+];
+export function yourMoveScene(
+  until = "14:30",
+  { longOptions = false }: { longOptions?: boolean } = {},
+) {
   let now = new Date("2026-11-26T08:00:00Z");
   const engine = new TeamEngine(
     memoryStore().team,
@@ -176,7 +185,9 @@ export function yourMoveScene(until = "14:30") {
         taskIds: ["t_pricing"],
         createdAt: "2026-11-26T14:10:00.000Z",
         // The recommendation names the second option: it still goes first.
-        options: ["Name every plan", "Short headline"],
+        options: longOptions
+          ? [LONG_OPTIONS[1]!, LONG_OPTIONS[0]!, LONG_OPTIONS[2]!]
+          : ["Name every plan", "Short headline"],
         recommendation: "Short headline: it fits on a phone.",
       },
     ],

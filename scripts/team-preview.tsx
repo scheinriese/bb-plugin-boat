@@ -19,6 +19,7 @@ export const TEAM_PREVIEW_SCENES = [
   "ask-nora",
   "merge-flow",
   "today",
+  "today-long-options",
   "board",
   "tray",
   "tray-0900",
@@ -35,7 +36,11 @@ export const TEAM_PREVIEW_SCENES = [
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   // Today: Your move with every lead's waiting work, Harbormaster's included.
-  const moves = scene === "today" && !fixture ? yourMoveScene() : null;
+  const today = scene === "today" || scene === "today-long-options";
+  const moves =
+    today && !fixture
+      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options" })
+      : null;
   let now = new Date("2026-11-26T08:00:00Z");
   const engine =
     moves?.engine ??
@@ -73,7 +78,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       surface: "confirm-view",
     });
   }
-  if (scene === "today")
+  if (today)
     engine.store.saveSetting("beforeTeam", [
       {
         taskId: "t_before_checkout",

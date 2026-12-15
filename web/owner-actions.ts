@@ -51,9 +51,16 @@ export function useMergeRequest() {
  * The owner's answer to a Harbormaster decision (boat_needs_you), the same
  * from the overview's card, the chat tray and Your move: a tap is queued for 4
  * seconds with Undo, then answerDecision sends it to the orchestrator's chat.
- * The recommended option accepts the recommendation.
+ * The recommended option accepts the recommendation. A second tap while one
+ * is queued or sending is ignored here, and refused by the server from any
+ * other surface.
  */
-export function useDecisionAnswer(id: string, recommended: string | null) {
+export function useDecisionAnswer(
+  id: string,
+  recommended: string | null,
+  /** Toast the result too, for a row that leaves once it's answered (Your move). */
+  { announce = false }: { announce?: boolean } = {},
+) {
   const send = experimental_useRpcMutation({ contract: rpcContract, method: "answerDecision" });
   const [queued, setQueued] = useState<null | { cancel: () => boolean; answer: string }>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
@@ -64,7 +71,9 @@ export function useDecisionAnswer(id: string, recommended: string | null) {
       setQueued(null);
       try {
         const result = await send.mutate(decisionAnswer(id, answer, recommended));
-        setOutcome(result.delivered ? `You chose ${answer}` : "Answer saved. The chat is no longer available for delivery.");
+        const text = result.delivered ? `You chose ${answer}` : "Answer saved. The chat is no longer available for delivery.";
+        setOutcome(text);
+        if (announce) toast(text, { duration: 3000 });
       } catch (error) {
         showError(error);
       }

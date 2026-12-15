@@ -4,12 +4,12 @@
 // page.
 import assert from "node:assert/strict";
 import { after, mock, test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import type { TeamState } from "../contract-team.ts";
-import { yourMoveScene } from "./fixtures/team-your-move.ts";
+import { LONG_OPTIONS, yourMoveScene } from "./fixtures/team-your-move.ts";
 import { collectYourMove } from "../src/team/your-move.ts";
 import {
   askFullText,
@@ -76,7 +76,9 @@ function reply(state: TeamState) {
       return { message: "Answered", ask: { ...ask, state: "answered" } };
     }
     if (method === "cancelAskConfirm") return {};
-    if (method === "answerDecision") return { ok: true, delivered: true };
+    // The lead's chat is gone for one answer: saved, not delivered.
+    if (method === "answerDecision")
+      return { ok: true, delivered: (input as { answer?: string | null }).answer !== "Name every plan" };
     throw new Error(`Your move never calls ${method}`);
   };
 }
@@ -200,6 +202,8 @@ test("a decision row answers with one tap, like the overview's card: queued with
   assert.deepEqual(render.mutations, [
     { method: "answerDecision", input: { id: row.decisionId, accept: true, answer: null } },
   ]);
+  // The row leaves once it's answered: the result shows as a short toast.
+  assert.deepEqual(render.toasts.map((x) => x.title), ["Answer queued", "You chose Short headline"]);
   // Another option is the answer itself.
   render.renderToday(state, Date.parse(state.now), reply(state));
   await render.press("Name every plan");
@@ -208,6 +212,8 @@ test("a decision row answers with one tap, like the overview's card: queued with
   assert.deepEqual(render.mutations, [
     { method: "answerDecision", input: { id: row.decisionId, accept: false, answer: "Name every plan" } },
   ]);
+  // An answer saved without a chat to deliver it to says so.
+  assert.equal(render.toasts.at(-1)!.title, "Answer saved. The chat is no longer available for delivery.");
   // Open (the third: after sign-in and the expired task) goes to the lead's
   // chat to answer in your own words; it never answers.
   await render.press("Open", 2);
@@ -220,6 +226,57 @@ test("a decision row answers with one tap, like the overview's card: queued with
   t.mock.timers.tick(4000);
   await settle();
   assert.deepEqual(render.mutations, []);
+});
+
+test("long options wrap, and past 60 characters end in an ellipsis with the whole option as tooltip, label and answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = yourMoveScene("14:30", { longOptions: true });
+  const state = s.state();
+  const html = render.renderToday(state, s.now(), reply(state));
+  const row = state.yourMove.find((r) => r.decisionId === "d_web_copy")!;
+  const [, sixty, long] = LONG_OPTIONS as [string, string, string];
+  assert.equal(sixty.length, 60);
+  assert.ok(long.length > 60);
+  assert.deepEqual(row.options, ["Short headline", sixty, long]);
+  const article = html.slice(html.indexOf('data-kind="decision"'));
+  const own = article.slice(0, article.indexOf("</article>"));
+  const shown = long.slice(0, 59).trimEnd() + "…";
+  // Sixty characters show whole; longer ones end in an ellipsis, and the
+  // whole option is the tooltip and the button's name.
+  assert.ok(own.includes(`aria-label="${sixty}"><span>${sixty}</span></button>`));
+  assert.ok(own.includes(`aria-label="${long}"><span title="${long}">${shown}</span></button>`));
+  assert.ok(render.labels().includes(shown));
+  // The tap answers with the whole option.
+  await render.press(shown);
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.deepEqual(render.mutations, [
+    { method: "answerDecision", input: { id: "d_web_copy", accept: false, answer: long } },
+  ]);
+});
+
+test("rows whose buttons don't fit beside the title put them under it; the CSS lets buttons wrap", () => {
+  const { html, state } = scene();
+  const below = (label: string) =>
+    new RegExp(`<article[^>]*data-actions="below"[^>]*aria-label="${label.replace(/[?.]/g, "\\$&")}`).test(html);
+  // A decision's options and a Decide ask (two options and Not now): below.
+  assert.ok(below(state.yourMove.find((r) => r.decisionId === "d_web_copy")!.detail!));
+  const adopted = state.asks.find((a) => a.legacyDecisionId === "d_docs_index")!;
+  assert.ok(below(askFullText(adopted)));
+  // One or two buttons beside the title: Ship, Merge, Open, Accept / Send back.
+  for (const title of ["Update the getting started guide", "Improve checkout validation", "Sign in to boat.dev", "Review the Docs 2.4 release notes"])
+    assert.ok(!below(title), title);
+  const css = readFileSync("web/team-asks.css", "utf8");
+  const rule = (selector: string) => {
+    const at = css.indexOf(`${selector} {`);
+    assert.ok(at >= 0, selector);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  assert.match(rule(".team-page .team-ask[data-move]"), /display: grid;[\s\S]*grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(rule('.team-page .team-ask[data-move][data-actions="below"] > .team-actions'), /grid-column: 1 \/ -1;/);
+  const button = rule(".team-page .team-ask[data-move] .team-actions button");
+  for (const declaration of ["white-space: normal", "height: auto", "max-width: 100%", "text-align: start"])
+    assert.ok(button.includes(declaration), declaration);
 });
 
 test("a confirming ask in Your move keeps the restated confirmation: Confirm waits for its token, Cancel goes back", async () => {

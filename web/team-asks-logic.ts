@@ -422,3 +422,28 @@ export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
   if (row.taskId) return { kind: "open-task", taskId: row.taskId };
   return null;
 }
+
+/**
+ * Where a Your move row's buttons go on desktop. One or two short buttons
+ * sit in their own column beside the title (the title gives way and ends in
+ * an ellipsis); a decision's options, a Decide or free-text ask, a
+ * confirmation in progress, or more than two buttons go under the text, as on
+ * the phone. Either way they never cover the title.
+ */
+export function yourMoveActionsBelow(row: YourMoveItem, ask?: Ask): boolean {
+  if (row.kind === "decision") return row.options.length > 0;
+  if (!ask) return false;
+  if (ask.state !== "open") return true;
+  if (ask.verb === "Decide" || ask.options.some((o) => o.id === "free-text"))
+    return true;
+  const notNow = !ask.options.some((o) => o.label === ask.secondary);
+  return ask.options.length + (notNow ? 1 : 0) > 2;
+}
+/** Longer options than this end in an ellipsis on their button. */
+export const OPTION_TEXT_MAX = 60;
+/** A Decide button's text; the full option stays its tooltip and accessible name. */
+export function optionText(option: string): string {
+  return option.length > OPTION_TEXT_MAX
+    ? option.slice(0, OPTION_TEXT_MAX - 1).trimEnd() + "…"
+    : option;
+}
