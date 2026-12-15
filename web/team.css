@@ -328,7 +328,7 @@
     display: none;
   }
   .team-tabs {
-    gap: 25px;
+    gap: clamp(9px, 7vw - 16px, 25px);
   }
   .team-tabs button {
     font-size: 13px;
