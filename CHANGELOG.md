@@ -107,6 +107,29 @@
   Ship form), so a mouse click no longer leaves a square outline. Fold's ring
   is rounded, and full-width rows draw theirs inside the tray. A held send's
   Cancel keeps its own link-coloured ring.
+- **One tray tap instead of a pasted approval.** With Team on, a project
+  lead's `boat_ship` (and `bb boat task ship`) also accepts a scoped Approve
+  ask you confirmed in the tray: action class `ship`, the task id as target,
+  that lead as member, unexpired, with uses left and not on hold. Shipping
+  spends one use right before the push and records what shipped on the ask.
+  The ask only covers the work as it was when it was raised: after a newer
+  turn (a conflict's rebase too, even one that only touched CHANGELOG.md),
+  the lead raises a new one, as the chat check already requires a new OK.
+  A refused `boat_ship` now tells the lead to raise that ask instead of
+  asking you to type a line. Pull request merges keep their Review ask.
+- **A relayed approval never counts.** The "you wrote in this chat" check
+  behind `boat_ship` and discarding work counted Team relays from the chief
+  as your words, so a relayed "the owner said ship it" could ship. It now
+  skips Team relays and messages with a sender thread, like other plugin
+  and agent messages.
+- **The chief can ask for a lead.** When you approve in the chief's chat,
+  the chief raises the ask for the lead: it shows in the lead's chat and
+  only the lead's guard can use it. After you confirm a scoped ask with no
+  assignment, its member gets a labelled answer relay so it can carry on.
+- **Every ask is attached to a chat.** An ask without a chat now goes to its
+  member's home chat, so it shows in that chat's strip on the phone too; an
+  ask with no chat at all is refused. Open asks saved without a chat move
+  to their member's home once, the first time Team prepares after updating.
 
 ## 0.3.0 (release candidate, not tagged)
 

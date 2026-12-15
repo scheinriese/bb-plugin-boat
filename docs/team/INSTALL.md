@@ -158,6 +158,13 @@ checks the tray and strip against the handoff's measurements.
 - Existing native Merge entry points route mapped tasks through Team's single
   confirmation step. Native push-delivery Ship retains Harbormaster's existing
   guarded confirmation; Team's automatic review bridge currently covers PRs.
+  A project lead's `boat_ship` also accepts a scoped Approve ask (`ship`, the
+  task id) that you confirmed in the tray, so you don't type approvals into a
+  lead's chat. The chief raises that ask for a lead when you approve in the
+  chief's chat. A relayed or quoted approval never counts.
+- Every ask shows in a chat's strip: the asking member's home unless it names
+  another chat. Asks saved without a chat by earlier versions move to their
+  member's home the first time Team prepares after the update.
 
 
 ## Runtime recovery

@@ -185,10 +185,14 @@ may block `bb`. `bb boat …` is only for what no tool does.
 | `boat_ready` | Mark work ready for you to review (after the review approved) |
 | `boat_preview` | List previews; wake, extend or stop one |
 | `boat_wake` | Bring a chat or task stuck on a paused or resuming machine back (`bb boat sandbox wake`) |
-| `boat_ship` | Projects that ship after approval: push the work to the base branch, only on your OK in the orchestrator's chat |
+| `boat_ship` | Projects that ship after approval: push the work to the base branch, only on your OK in the orchestrator's chat (or, with Team on, your tap on its Approve ask) |
 
 `boat_ship` only works from the task's own orchestrator chat, after the
 task's latest turn was reported there and you wrote in that chat since.
+With Team on, it also accepts an Approve ask for that task that you
+confirmed in your tray, so you never paste an approval into a lead's chat
+(see [Team](team/SPEC.md#510-guards-that-accept-a-tray-approval)). A
+message relayed or quoted from another chat never counts.
 When a ship stops on a conflict, the orchestrator sends the follow-up that
 resolves it, then shows you what changed since you approved and asks you to
 approve again: your earlier OK doesn't cover the new commits. See

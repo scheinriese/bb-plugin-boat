@@ -553,7 +553,7 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat. The chief may ask for a project lead with that lead's memberId, so the owner's one tray tap gives the lead's guard (boat_ship) its grant.",
+    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat. For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
     askInputSchema,
     (v, t) => {
       const m = actor(t);

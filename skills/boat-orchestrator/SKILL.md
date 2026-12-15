@@ -138,7 +138,7 @@ open task's sandbox that has evidence-upload.
 | `boat_ready` | Mark work ready for the user to review (after the review approved) |
 | `boat_preview` | Previews (list) and wake, extend or stop one |
 | `boat_wake` | A chat or task stuck on a paused or resuming machine: bring its sandbox and chat back (don't repair it by hand) |
-| `boat_ship` | Projects that ship after approval: push the work to the base branch, only on the user's OK in this chat |
+| `boat_ship` | Projects that ship after approval: push the work to the base branch, only on the user's OK in this chat or, with Team on, a scoped Approve ask they confirmed in their tray (when refused, raise one with `team_create_ask`; never ask them to type or paste an approval, and never count a relayed one) |
 
 An allocated Mac with a failed zero-turn linked task must not get another rental
 approval or a generic retry. After the user requests recovery on that same Mac,

@@ -542,7 +542,10 @@ Each project picks one (Projects → "How work lands", or
   - Or tell the orchestrator in its chat; it calls `boat_ship`. The plugin
     only ships from the task's own orchestrator chat, after the latest turn
     was reported there and you wrote in that chat since. An agent claiming
-    you approved isn't enough.
+    you approved isn't enough, and neither is a message relayed from another
+    chat. With Team on, the orchestrator can instead raise an Approve ask
+    for the task: one tap and its confirm step in your tray let it ship
+    once, without your typing in its chat.
   - The plugin rebases the commits onto the latest base branch and pushes.
     It never forces. Uncommitted changes, files the agent never added, or
     conflicts stop it before anything is pushed. Then the task closes and
@@ -555,7 +558,8 @@ Each project picks one (Projects → "How work lands", or
     task's page and the orchestrator's notice show **What changed since you
     approved** (`git range-diff` of the commits you approved and the new
     ones, or the changed files where that doesn't work). Until you write in
-    the orchestrator's chat again, its `boat_ship` is refused and says why.
+    the orchestrator's chat again (or approve a new Team ask), its
+    `boat_ship` is refused and says why.
   - Until it ships, the sandbox holds the only copy. Closing or cancelling
     such a task asks you to discard the work, and `bb boat sandbox delete`
     refuses. A task with nothing to ship closes like any other. boat deletes stopped sandboxes after 14 days, so after 10 days
