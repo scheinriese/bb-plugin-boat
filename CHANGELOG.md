@@ -112,9 +112,15 @@
   ask you confirmed in the tray: action class `ship`, the task id as target,
   that lead as member, unexpired, with uses left and not on hold. Shipping
   spends one use right before the push and records what shipped on the ask.
-  The ask only covers the work as it was when it was raised: after a newer
-  turn (a conflict's rebase too, even one that only touched CHANGELOG.md),
-  the lead raises a new one, as the chat check already requires a new OK.
+  An ask for one task and one use covers the commits the plugin read when
+  you confirmed, and only if it was raised after the task's latest turn: a
+  newer turn (a conflict's rebase too, even one that only touched
+  CHANGELOG.md) needs a new ask, as the chat check needs a new OK. An ask
+  for several tasks or uses is a standing grant: each use ships only the
+  head the task's latest approving review recorded, so new commits need a
+  new review first. Right before the push the plugin reads the sandbox's
+  head; if it isn't the approved one, the ship is refused and spends
+  nothing.
   A refused `boat_ship` now tells the lead to raise that ask instead of
   asking you to type a line. Pull request merges keep their Review ask.
 - **A relayed approval never counts.** The "you wrote in this chat" check
@@ -149,7 +155,30 @@
   was reported, not from when the poll saw the turn end, so an ask raised
   while the turn was still committing doesn't cover it. A scope still
   waiting for you moves with its ask when a project gets a new lead chat.
-  The one-time ask backfill leaves a confirm you have open alone.
+  The one-time ask backfill leaves a confirm you have open alone. An older
+  held send without a consent record shows **Confirm again in bb**, never
+  "Sending in N s". The chat check no longer looks for a sender on chat
+  messages, which bb's chat outline never carries; relays are still skipped
+  by their label.
+- **The ship confirm shows Harbormaster's facts.** It lists each task's
+  title, base, commit count and head as the plugin read them, never the
+  agent's words, and Confirm waits until they're read. A ship ask may only
+  name tasks its lead runs from its home chat. The Merge confirmation, which
+  already showed GitHub's facts, now accepts only the consent for its own
+  request id.
+- **30 seconds to change your mind.** A ship under a Team grant and a merge
+  approved from a Team ask now wait 30 seconds before they run: the tray
+  and the chat's strip show "Shipping in N s" or "Merging in N s" with
+  Cancel, and your devices get a push notice, even with Notify my devices
+  off. Cancel reopens the ask and nothing runs. SECURITY.md says why: bb's
+  CLI reaches the same handlers as its app.
+- **A failed ship says why.** A push that fails after using the approval
+  still spends the use, and the receipt now says it failed and why; Today
+  lists it under Problems.
+- **Asks only in chats their member owns work in.** `team_create_ask`
+  refuses a `threadId` that isn't the asker's home or a chat it owns work in
+  (for the chief asking for a lead, that lead's), so an agent can't put an
+  ask in another project's chat.
 
 ## 0.3.0 (release candidate, not tagged)
 
