@@ -93,6 +93,55 @@ test("a short label wins, then the whole question, then its first sentence, then
     assert.doesNotMatch(text.title, /…$/);
 });
 
+test("abbreviations never end the first sentence, so a title can't look cut", () => {
+  const cases: [string, string][] = [
+    [
+      "Which payment provider should checkout use, e.g. Stripe or Paddle? Iris compared both on the staging pricing page last week.",
+      "Which payment provider should checkout use, e.g. Stripe or Paddle?",
+    ],
+    [
+      "Should checkout keep one currency, i.e. EUR for every account? The pricing page shows three today and support asks weekly.",
+      "Should checkout keep one currency, i.e. EUR for every account?",
+    ],
+    [
+      "Comparison table vs. Three cards: which layout should the pricing page use? Iris has screenshots of both at three widths.",
+      "Comparison table vs. Three cards: which layout should the pricing page use?",
+    ],
+  ];
+  for (const [question, title] of cases) {
+    const text = nativeAskText(decision(question));
+    assert.equal(text.title, title);
+    assert.doesNotMatch(text.title, /\b(?:e\.g|i\.e|vs)\.$/, "never ends on an abbreviation");
+    storable(text);
+  }
+  // A lowercase word after a period isn't a new sentence either.
+  assert.equal(
+    nativeAskText(
+      decision("Should the docs site move to v2. the search index and every redirect would change with it, and the release notes too?"),
+    ).title,
+    "Answer this project question",
+  );
+  // With only abbreviations to split on, there is no first sentence to use.
+  const only = nativeAskText(
+    decision("Should we migrate every invoice for the big accounts, e.g. Acme and Globex, to the new ledger format this quarter"),
+  );
+  assert.equal(only.title, "Answer this project question");
+  // The meta line keeps an abbreviation's period and splits on real sentences only.
+  assert.equal(
+    nativeAskText(
+      decision("Variant A or B?", {
+        context: "Iris compared fonts, spacing, colours etc. on the staging pricing page, e.g. Inter vs. the system font, at three widths and in both themes, and wrote it up.",
+      }),
+    ).unblocks,
+    GENERIC_NATIVE_UNBLOCKS,
+    "one long sentence with abbreviations is never split at them",
+  );
+  assert.equal(
+    nativeAskText(decision("Variant A or B?", { context: "Fonts, spacing, colours etc." })).unblocks,
+    "Fonts, spacing, colours etc.",
+  );
+});
+
 test("the meta line is the decision's own context line or its task, never the generic placeholder", () => {
   const withContext = nativeAskText(
     decision(stale("Fix the checkout total rounding"), {

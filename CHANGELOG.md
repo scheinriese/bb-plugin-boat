@@ -40,6 +40,8 @@
   sandbox deadline, never "Continuing the project work". Asks adopted
   earlier are rewritten once while still open; their options, answers and
   grants are unchanged, and a tap on the old wording is refused as stale.
+  A first sentence never ends at an abbreviation such as "e.g.", "i.e." or
+  "vs.", or before a lowercase word, so a title can't look cut.
 - Tray titles stay on one 13/18 line and end in a CSS ellipsis, with the due
   part always visible; the meta line is one 12/16 line. The full wording of an
   adopted decision (its question and context line) is the row's tooltip and

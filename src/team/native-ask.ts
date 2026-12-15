@@ -21,10 +21,20 @@ const oneLine = (text: string | null | undefined) =>
   (text ?? "").replace(/\s+/g, " ").trim();
 const fits = (max: number) => (text: string | null | undefined) =>
   !!text && text.length <= max;
-/** The first sentence, when the text has more than one. */
+/** Abbreviations whose period never ends a sentence ("e.g.", "i.e.", "vs."). */
+const ABBREVIATION =
+  /(?:^|[\s("'“‘])(?:e\.g|i\.e|vs|etc|cf|approx|incl|esp|viz|Mr|Mrs|Ms|Dr)\.$/i;
+/**
+ * The first sentence, when the text has more than one: it ends at ".", "?" or
+ * "!" followed by a word that starts with a capital letter or a digit, and
+ * never at an abbreviation's period, so it can't look cut.
+ */
 function firstSentence(text: string) {
-  const match = /^(.+?[.?!])\s/.exec(text);
-  return match ? match[1] : null;
+  for (const end of text.matchAll(/[.?!](?=\s+["'“‘(]?[A-Z0-9])/g)) {
+    const sentence = text.slice(0, end.index + 1);
+    if (end[0] !== "." || !ABBREVIATION.test(sentence)) return sentence;
+  }
+  return null;
 }
 
 /**
@@ -80,7 +90,7 @@ export function nativeAskText(
   const unnamed = task && !title.includes(task) ? task : null;
   const unblocks =
     [line, firstSentence(line), unnamed, stale?.[2]]
-      .map((text) => text?.replace(/\.$/, ""))
+      .map((text) => (text && !ABBREVIATION.test(text) ? text.replace(/\.$/, "") : text))
       .find(fits(NATIVE_ASK_LIMITS.unblocks)) ?? GENERIC_NATIVE_UNBLOCKS;
   return { title, unblocks, context: nativeContext(decision) };
 }
