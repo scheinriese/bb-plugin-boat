@@ -6,6 +6,8 @@
 import { buildBoard, isReady, reviewState } from "../board.ts";
 import { toTaskDto } from "../rpc.ts";
 import { OPEN_STATUSES, type Task } from "../store.ts";
+import type { YourMoveItem } from "../../contract-team.ts";
+import type { SetupStatus } from "../providers/boat/setup.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import {
@@ -94,18 +96,53 @@ export function readYourMoveSources(
   };
 }
 
+/** A cached reading is reused this long at most: what lives outside the store (a task moving to its chat, a retry) catches up within it. */
+export const YOUR_MOVE_REUSE_MS = 15_000;
+
 /**
- * Your move from every ledger, for Today, the badge and the chief's tile. A
- * Harbormaster read that fails leaves Team's own asks: the Team page and the
- * sidebar poll never break on it.
+ * Your move from every ledger, for Today, the badge and the chief's tile. The
+ * sidebar polls it, so a reading is reused until the store changes (this
+ * process's writes, or another connection's), bb shows a new setup reading,
+ * or YOUR_MOVE_REUSE_MS pass. A Harbormaster read that fails leaves Team's
+ * own asks, uncached: the Team page and the sidebar poll never break on it.
  */
-export function readYourMove(
+export function yourMoveReader(
   runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"] },
   engine: TeamEngine,
+  now: () => number = Date.now,
 ) {
-  try {
-    return collectYourMove(readYourMoveSources(runtime, engine));
-  } catch {
-    return engine.yourMove();
-  }
+  let last: {
+    key: string;
+    setup: SetupStatus | null;
+    at: number;
+    items: YourMoveItem[];
+  } | null = null;
+  const changes = () => {
+    const row = engine.store
+      .db()
+      .prepare(
+        "SELECT total_changes() AS n, (SELECT data_version FROM pragma_data_version) AS v",
+      )
+      .get() as { n: number; v: number };
+    return `${row.n}:${row.v}`;
+  };
+  return () => {
+    const setup = runtime.setup?.last?.() ?? null;
+    const key = changes();
+    if (
+      last &&
+      last.key === key &&
+      last.setup === setup &&
+      now() - last.at < YOUR_MOVE_REUSE_MS
+    )
+      return last.items;
+    try {
+      const items = collectYourMove(readYourMoveSources(runtime, engine));
+      last = { key, setup, at: now(), items };
+      return items;
+    } catch {
+      last = null;
+      return engine.yourMove();
+    }
+  };
 }

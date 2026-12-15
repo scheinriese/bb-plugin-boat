@@ -13,7 +13,7 @@ import {
   type Ask,
 } from "../../contract-team.ts";
 import { TeamEngine } from "./engine.ts";
-import { readYourMove } from "./your-move-sources.ts";
+import { yourMoveReader } from "./your-move-sources.ts";
 import {
   core,
   memberInstructions,
@@ -131,6 +131,8 @@ export function createTeamRuntime(runtime: Runtime) {
     flushing: Promise<void> | null = null,
     preparing: Promise<void> | null = null;
   const mirror = createTeamMirror(runtime, engine);
+  // One cached reading for Today, the chief's tile and the nav badge.
+  const readYourMove = yourMoveReader(runtime, engine);
   let saving: Promise<unknown> = Promise.resolve();
   function saveSerially<T>(run: () => Promise<T>): Promise<T> {
     const next = saving.then(run, run);
@@ -338,7 +340,7 @@ export function createTeamRuntime(runtime: Runtime) {
       await prepare();
       return engine.state(
         workbench,
-        engine.enabled() ? readYourMove(runtime, engine) : undefined,
+        engine.enabled() ? readYourMove() : undefined,
       );
     },
     teamSave: (input) =>
@@ -748,7 +750,7 @@ export function createTeamRuntime(runtime: Runtime) {
     /** The chief tile's block, counting the same Your move rows Today draws. */
     sidebar() {
       return engine.enabled()
-        ? engine.sidebar(readYourMove(runtime, engine))
+        ? engine.sidebar(readYourMove())
         : undefined;
     },
     configure(

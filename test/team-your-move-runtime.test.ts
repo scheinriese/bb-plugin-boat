@@ -8,6 +8,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
 import { registerTools, TOOL_NAMES } from "../src/tools.ts";
+import { YOUR_MOVE_REUSE_MS, yourMoveReader } from "../src/team/your-move-sources.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { SetupStatus } from "../src/providers/boat/setup.ts";
 import type { TeamState } from "../contract-team.ts";
@@ -183,6 +184,97 @@ test("teamState's Your move reads every project's ready work, decisions and sign
   );
   assert.equal(team.sidebar()!.yourMove.count, 1);
   env.service.publicStatus = publicStatus;
+});
+
+test("the sidebar's poll reuses Your move until the store, the setup reading or the clock moves on", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub(
+    "threads.spawn",
+    strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })),
+  );
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {},
+  }));
+  harness.sdk.stub("threads.get", async ({ threadId }) => ({
+    id: threadId,
+    projectId: threadId === "home-chief" ? "proj_personal" : `proj_${threadId}`,
+  }));
+  let setup: SetupStatus | null = null;
+  const runtime = {
+    bb,
+    service: env.service,
+    changed() {},
+    setup: { last: () => setup },
+  } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
+  await harness.behavior.callRpc("teamSave", { enabled: true, name: "Nora" });
+  await team.prepare();
+  const { task } = await env.service.launchTask(
+    { title: "Improve checkout validation", role: "implement", brief: "Fix it", repo: "acme/web", orchestratorThreadId: "home-web" },
+    5000,
+  );
+  env.boat.finish(task.conversationId!, "Tests passed");
+  await env.service.sweep();
+  env.store.update(task.id, {
+    status: "idle",
+    readyAt: new Date().toISOString(),
+    delivery: "pr",
+    prUrl: "https://github.com/acme/web/pull/126",
+    threadId: "chat-merge",
+  });
+  // Count the expensive part: a public status per open task.
+  let reads = 0;
+  const publicStatus = env.service.publicStatus.bind(env.service);
+  env.service.publicStatus = (...args) => {
+    reads++;
+    return publicStatus(...args);
+  };
+  const count = () => team.sidebar()!.yourMove.count;
+  assert.ok(count() >= 1);
+  const first = reads;
+  assert.ok(first > 0);
+  // The next polls, with nothing changed, read nothing again.
+  for (let i = 0; i < 3; i++) count();
+  assert.equal(reads, first);
+  // A store change reads again: the pull request merged elsewhere, its row
+  // goes; back to ready, it comes back.
+  const before = count();
+  env.store.update(task.id, { status: "done" });
+  assert.equal(count(), before - 1);
+  const second = reads;
+  env.store.update(task.id, { status: "idle" });
+  assert.equal(count(), before);
+  const third = reads;
+  assert.ok(third > second);
+  // So does a new setup reading, even one that says the same.
+  setup = { ok: true, checkedAt: new Date().toISOString(), checks: [] } as unknown as SetupStatus;
+  count();
+  assert.ok(reads > third);
+
+  // The reading is reused at most YOUR_MOVE_REUSE_MS, and a failed read
+  // (Team's own asks only) is never kept.
+  let clock = 0;
+  const read = yourMoveReader(runtime, team.engine, () => clock);
+  read();
+  const cached = reads;
+  clock = YOUR_MOVE_REUSE_MS - 1;
+  read();
+  assert.equal(reads, cached);
+  clock = YOUR_MOVE_REUSE_MS;
+  read();
+  assert.ok(reads > cached);
+  env.service.publicStatus = () => {
+    throw new Error("The database is busy");
+  };
+  clock *= 2;
+  assert.ok(!read().some((r) => r.kind === "merge"));
+  env.service.publicStatus = publicStatus;
+  assert.ok(read().some((r) => r.kind === "merge"));
 });
 
 test("an agent can't reach Your move's actions: no new tool, and answers need a user-started turn", async (t) => {
