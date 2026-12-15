@@ -69,6 +69,18 @@ test("the backfill attaches waiting asks without a chat once, and is idempotent"
   assert.equal(engine.store.get("ask", waiting.id).revision, revision);
 });
 
+test("the backfill leaves a confirm the owner has open alone and attaches it on a later run", () => {
+  const { engine, web } = setup();
+  const ask = grantAsk(engine, web);
+  const chosen = engine.answer({ askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
+  const confirming = engine.store.put("ask", { ...chosen, threadId: null }, chosen.revision);
+  const { confirmToken } = engine.openConfirm(confirming.id, confirming.revision);
+  assert.equal(engine.attachAskThreads(), 0);
+  assert.equal(engine.store.setting("migrated:askThreads", false), false, "it runs again later");
+  // The open confirm still works: the backfill didn't change its revision.
+  assert.equal(engine.confirm(confirming.id, confirming.revision, confirmToken).state, "answered");
+});
+
 test("Team runs the backfill when it prepares, so an old ask shows in its lead's strip", async (t) => {
   const env = makeService();
   const { bb, harness } = createFakePluginHost({ pluginId: "boat" });

@@ -840,7 +840,8 @@ export class TeamEngine {
       for (const ask of waitingAsks(this.store.list("ask"), this.at())) {
         if (ask.threadId) continue;
         const home = homes.get(ask.memberId);
-        if (!home) left++;
+        // A confirm the owner has open keeps its revision; it's attached next time.
+        if (!home || ask.state === "confirming") left++;
         else {
           this.putAsk(ask, { threadId: home });
           attached++;
