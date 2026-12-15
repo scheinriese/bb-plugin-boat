@@ -10,7 +10,7 @@ import {
 import { teamRpcContract, type TeamState } from "../contract-team";
 import { TeamAvatar, openAsks, useTeam } from "./team";
 import { teamDue, teamTime } from "../lib/team-copy";
-import { teamClock, isOverdue } from "./team-asks-logic";
+import { askFullText, teamClock, isOverdue } from "./team-asks-logic";
 import { PANEL_PATH } from "./format";
 import { usePortalScopeProps } from "../lib/portal-scope";
 import {
@@ -124,8 +124,11 @@ export function AskNoraDialog({
   }, [open]);
   const chief = state?.members.find((m) => m.kind === "lead");
   const asks = state?.enabled ? openAsks(state.asks) : [];
+  // An adopted decision's concise title or any word of its full question.
   const rows = asks.filter((ask) =>
-    ask.title.toLowerCase().includes(search.toLowerCase()),
+    [ask.title, askFullText(ask)].some((text) =>
+      text.toLowerCase().includes(search.toLowerCase()),
+    ),
   );
   const enabled = !!state?.enabled && !!chief?.homeThreadId;
   async function submit(event: FormEvent) {
@@ -263,7 +266,7 @@ export function AskNoraDialog({
                         name={member?.name ?? "Member"}
                         member={member}
                       />
-                      <span title={ask.title}>{ask.title}</span>
+                      <span title={askFullText(ask)}>{ask.title}</span>
                       {due && (
                         <small data-overdue={isOverdue(ask, now) || undefined}>
                           {due}

@@ -375,7 +375,7 @@ function HeldSendLine({ ask, seconds }: { ask: Ask; seconds: number }) {
   return (
     <div className="team-tray-held">
       <Icon name="Clock" className="size-3.5" />
-      <span className="team-tray-held-title" title={ask.title}>{ask.title}</span>
+      <span className="team-tray-held-title" title={askFullText(ask)}>{ask.title}</span>
       <span className="team-held-count" role="timer" aria-live="off">
         · Sending in {seconds} s
       </span>

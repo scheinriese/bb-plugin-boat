@@ -8,6 +8,7 @@ import { JSDOM } from "jsdom";
 import { memoryStore } from "./fakes.ts";
 import { TeamEngine } from "../src/team/engine.ts";
 import { replayDay } from "./fixtures/team-day.ts";
+import { nativeAskText } from "../src/team/native-ask.ts";
 import type {
   PluginAppBuilder,
   PluginCommandRegistration,
@@ -288,6 +289,70 @@ test("all waiting asks are links; Confirm opens existing confirmation and large 
   }
 });
 
+test("an adopted decision shows its concise title and its asker's face, with the full question on hover and in search", async () => {
+  const data = state();
+  const lead = data.members.find((m) => m.name === "Web app lead")!;
+  const question =
+    '"Fix the docs search index" hasn\'t shipped, and boat deletes its stopped sandbox in about 4 days. Ship it, or let it go?';
+  const text = nativeAskText({ question, context: null, shortLabel: null });
+  const base = data.asks.find((a) => a.state === "open")!;
+  // Twenty waiting asks bring up the search box.
+  data.asks = [
+    {
+      ...base,
+      id: "ask_native",
+      memberId: lead.id,
+      state: "open" as const,
+      due: null,
+      legacyDecisionId: "d_native",
+      ...text,
+    },
+    ...Array.from({ length: 19 }, (_, index) => ({
+      ...base,
+      id: `ask_${index}`,
+      title: `Waiting task ${index}`,
+      due: null,
+    })),
+  ];
+  const view = ui.mount(data);
+  try {
+    open();
+    await tick();
+    const row = () =>
+      document.querySelectorAll<HTMLButtonElement>(".team-quick-ask-row");
+    assert.equal(row().length, 20);
+    const native = () =>
+      [...row()].find((r) => r.textContent?.includes("Ship or let go"))!;
+    const title = native().querySelector("span[title]")!;
+    assert.equal(title.textContent, "Ship or let go: Fix the docs search index");
+    assert.equal(title.getAttribute("title"), question, "the full question on hover");
+    assert.equal(
+      native().querySelector("[data-face]")?.getAttribute("data-face"),
+      "web",
+      "the lead's own face, never the chief's",
+    );
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-label="Search waiting asks"]',
+    )!;
+    for (const [value, count] of [
+      ["stopped sandbox", 1],
+      ["Ship or let go", 1],
+      ["Waiting task 7", 1],
+      ["invoice", 0],
+    ] as const) {
+      ui.act(() => {
+        Object.getOwnPropertyDescriptor(
+          dom.window.HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(search, value);
+        search.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      assert.equal(row().length, count, value);
+    }
+  } finally {
+    view.dispose();
+  }
+});
 test("shortcut hint follows rebinds and disappears when unbound on newer hosts", () => {
   const data = state();
   ui.shortcutBinding({

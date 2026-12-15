@@ -502,6 +502,11 @@ test("a held send outside the three tray rows keeps Cancel from the first second
       "the held send has one reachable Cancel throughout the hold");
     assert.match(html, /team-tray-held/);
   }
+  // Its hover text is the full wording, as on every other row.
+  state.asks[3] = { ...held, legacyDecisionId: "d_held", context: "The whole question, word for word?" };
+  assert.match(render.renderTray(state, at("09:00")),
+    /class="team-tray-held-title" title="The whole question, word for word\?">/);
+  state.asks[3] = held;
   // When the receipt is in the visible rows, its own Cancel is sufficient.
   held.due = "2026-11-26T09:30:00Z";
   const visible = render.renderTray(state, at("09:00"));

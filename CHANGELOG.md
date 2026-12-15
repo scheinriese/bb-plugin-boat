@@ -48,7 +48,9 @@
 - Tray titles stay on one 13/18 line and end in a CSS ellipsis, with the due
   part always visible; the meta line is one 12/16 line. The full wording of an
   adopted decision (its question and context line) is the row's tooltip and
-  accessible label on the tray, Today and the strip.
+  accessible label on the tray, Today and the strip, and the tooltip on a
+  held-send line and in Ask Nora's waiting list, whose search finds either
+  wording.
 - Every Team asker wears their own face (HANDOFF §5): the chief Nora's,
   specialists their designed face or member avatar, and project leads the
   graphite lead box with their project's glyph instead of a "P". A renamed
