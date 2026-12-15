@@ -34,6 +34,7 @@ import {
   heldSeconds,
   isOverdue,
   isHeldSend,
+  heldVerb,
   isSendAsk,
   showsReceipt,
   receiptExpiresAt,
@@ -459,7 +460,7 @@ function HeldSendLine({ ask, seconds }: { ask: Ask; seconds: number }) {
       <Icon name="Clock" className="size-3.5" />
       <span className="team-tray-held-title" title={askFullText(ask)}>{ask.title}</span>
       <span className="team-held-count" role="timer" aria-live="off">
-        · Sending in {seconds} s
+        · {heldVerb(ask)} in {seconds} s
       </span>
       <span>·</span>
       <CancelSend actions={actions} />
@@ -520,7 +521,7 @@ function AskReceipt({
             ) : held ? (
               <>
                 <span className="team-receipt-held" role="timer" aria-live="off">
-                  Sending in {seconds} s
+                  {heldVerb(ask)} in {seconds} s
                 </span>
                 {" · "}
                 <CancelSend actions={actions} />
@@ -576,7 +577,9 @@ export function AskView({
   const actions = useAskActions(ask, surface, full);
   const member = state.members.find((m) => m.id === ask.memberId);
   const now = useTeamTick(state);
-  const answered = ask.state === "answered";
+  // A merge waiting out its hold shows its countdown and Cancel, not the confirm.
+  const held = isHeldSend(ask, state.grants);
+  const answered = ask.state === "answered" || held;
   const reconfirm = needsReconfirm(ask, state.grants);
   const dueText = answered ? null : dueLabel(ask, now);
   if (answered && (surface === "tray" || surface === "today"))
@@ -622,9 +625,9 @@ export function AskView({
       {full && ask.context && ask.state !== "confirming" && (
         <div className="team-scope whitespace-pre-wrap">{ask.context}</div>
       )}
-      {ask.state === "confirming" ? (
+      {ask.state === "confirming" && !held ? (
         <AskConfirm ask={ask} actions={actions} />
-      ) : ask.state === "verifying" ? (
+      ) : ask.state === "verifying" && !held ? (
         <>
           <p className="team-receipt">Checking the effect…</p>
           {reconfirm && <Reconfirm actions={actions} />}
@@ -634,7 +637,7 @@ export function AskView({
       ) : ask.state === "open" ? (
         <AskButtons ask={ask} member={member} actions={actions} />
       ) : (
-        <p className="team-receipt">{closedAskCopy[ask.state]}</p>
+        <p className="team-receipt">{closedAskCopy[ask.state as keyof typeof closedAskCopy]}</p>
       )}
       {actions.notice && (
         <p role="status" className="team-notice">
@@ -658,14 +661,14 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
   if (ask.state !== "open")
     return (
       <div className="team-strip-box" data-state={ask.state}>
-        {ask.state === "confirming" ? (
+        {ask.state === "confirming" && !isHeldSend(ask, state.grants) ? (
           <>
             <p className="team-strip-context">
               {member?.name ?? "Team"} · {ask.title}
             </p>
             <AskConfirm ask={ask} actions={actions} />
           </>
-        ) : ask.state === "answered" ? (
+        ) : ask.state === "answered" || isHeldSend(ask, state.grants) ? (
           <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
         ) : ask.state === "verifying" ? (
           <>
@@ -675,7 +678,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             {reconfirm && <Reconfirm actions={actions} />}
           </>
         ) : (
-          <p className="team-strip-context">{closedAskCopy[ask.state]}</p>
+          <p className="team-strip-context">{closedAskCopy[ask.state as keyof typeof closedAskCopy]}</p>
         )}
         {actions.notice && (
           <p role="status" className="team-notice">

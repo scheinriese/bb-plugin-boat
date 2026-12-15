@@ -87,6 +87,11 @@ export interface StartOrchestratorInput {
 
 export interface Runtime {
   team?: TeamRuntime;
+  /**
+   * A push notice to the owner's devices (the push-notifications plugin), for
+   * a guarded ship or merge that is about to run. Set by the plugin entry.
+   */
+  notify?: (notice: { title: string; body: string; threadId: string }) => Promise<void>;
   bb: BbPluginApi;
   service: BoatService;
   projects: ProjectStore;

@@ -1033,7 +1033,7 @@ export function buildCli(runtime: Runtime) {
             const task = service.mustGet(positionals.id);
             // Only from the task's orchestrator chat, after the user wrote there since the work was
             // reported, or (Team on) with a grant the owner confirmed in the tray.
-            const check = await shipConsent(runtime, ctx.threadId, task);
+            const check = await shipConsent(runtime, ctx.threadId, task, ctx.signal);
             if (!check.ok) {
               throw new PluginCliError(`Not shipped: ${check.reason}.`, {
                 code: "approval_required",

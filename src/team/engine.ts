@@ -39,6 +39,12 @@ export const waitingAsks = (asks: Ask[], now = new Date().toISOString()) =>
     );
 const safe = (text: string) =>
   JSON.stringify(text).replace(/\[/g, "\\u005b").replace(/\]/g, "\\u005d");
+/** A guarded ship's or merge's hold: 30 s, as a held send's. */
+let effectHoldMs = 30_000;
+/** Tests only: the plugin runs in their process; nothing else can call this. */
+export function setEffectHoldForTests(ms: number) {
+  effectHoldMs = ms;
+}
 export class TeamEngine {
   readonly store: TeamStore;
   readonly changed: () => void;
@@ -1126,11 +1132,83 @@ export class TeamEngine {
       throw new Error("This ask changed; check it again");
     return this.putAsk(a, { state: "open", answer: null });
   }
-  /** Cancel only while the send has not claimed its scoped grant. */
+  /**
+   * How long a ship under a grant, or a merge from a Team ask, waits before it
+   * runs, with Cancel in the tray and a push notice (the held-send hold).
+   */
+  get holdMs() {
+    return effectHoldMs;
+  }
+  /**
+   * Start the hold before a guarded ship or merge: after.heldUntil, the same
+   * field a held send uses, so the tray shows the countdown and Cancel. One
+   * at a time per ask.
+   */
+  holdEffect(askId: string, revision?: number): Ask {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      // A merge holds the exact ask its form approved; a change since then wins.
+      if (revision !== undefined && a.revision !== revision) throw new Error("This ask changed; review it again");
+      if (a.after.heldUntil)
+        throw new Error("Another action under this approval is waiting out its hold; try again after it");
+      const until = new Date(this.now().getTime() + this.holdMs).toISOString();
+      this.store.event(a.id, "effect-held", "Harbormaster", this.at(), { until });
+      return this.putAsk(a, { after: { ...a.after, heldUntil: until } });
+    });
+  }
+  /** Whether the hold that started at `until` is still the ask's: not cancelled, not claimed. */
+  holding(askId: string, until: string): boolean {
+    return this.store.get("ask", askId).after.heldUntil === until;
+  }
+  /** End a hold without running (the caller stopped); a no-op if it's no longer this hold. */
+  releaseHold(askId: string, until: string) {
+    if (!this.enabled()) return;
+    this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      if (a.after.heldUntil === until)
+        this.putAsk(a, { after: { ...a.after, heldUntil: null } });
+    });
+  }
+  /** Ship and merge holds left from before a reload (a held send's hold outlives one by design). */
+  endOrphanedHolds() {
+    for (const a of this.store.list("ask"))
+      if (a.after.heldUntil && (a.taskId || a.scope?.actionClass === "ship")) {
+        this.store.event(a.id, "hold-ended", "Harbormaster", this.at(), { heldUntil: a.after.heldUntil, reason: "the plugin restarted" });
+        this.putAsk(a, { after: { ...a.after, heldUntil: null } });
+      }
+  }
+  /** A merge's hold ran out uncancelled: clear it and go on. Throws if the owner cancelled it. */
+  claimHold(askId: string, until: string): Ask {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      if (a.after.heldUntil !== until) throw new Error("The owner cancelled it in the tray");
+      return this.putAsk(a, { after: { ...a.after, heldUntil: null } });
+    });
+  }
+  /**
+   * Cancel only while the held action has not claimed its approval: a send or
+   * a ship before its grant's use, a merge before it starts.
+   */
   cancelHeldSend(askId: string, revision: number) {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
+      const held = a.revision === revision && !!a.after.heldUntil;
+      // A merge from a Team ask, waiting out its hold before it runs.
+      if (held && a.taskId && a.state === "confirming") {
+        this.store.event(a.id, "merge-cancelled", "user", this.at(), { revision: a.revision });
+        return this.putAsk(a, { state: "open", answer: null, after: { ...a.after, heldUntil: null } });
+      }
+      // A ship under a grant, before it spends the use: Cancel revokes the
+      // grant and reopens the ask, as a held send's Cancel does.
+      if (held && a.scope?.actionClass === "ship" && ["answered", "verifying"].includes(a.state)) {
+        for (const g of this.store.list("grant").filter((g) => g.askId === a.id && g.status === "active"))
+          this.store.put("grant", { ...g, status: "revoked", revision: g.revision + 1, updatedAt: this.at() }, g.revision);
+        this.store.event(a.id, "ship-cancelled", "user", this.at(), { revision: a.revision, answer: a.answer, after: a.after, scope: a.scope });
+        return this.putAsk(a, { state: "open", answer: null, after: { ...a.after, heldUntil: null, revocable: false } });
+      }
       const grants = this.store.list("grant").filter((g) => g.askId === a.id);
       if (
         a.revision !== revision || a.state !== "answered" ||

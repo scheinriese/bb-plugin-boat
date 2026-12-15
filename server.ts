@@ -552,6 +552,10 @@ export default async function plugin(bb: BbPluginApi) {
       if (result.channels.length === 0) throw new Error("No notification channel accepted the notice.");
     },
   });
+  // A guarded ship or merge about to run under the owner's approval (its
+  // 30-second hold) always notifies their devices, like the relay's rare
+  // notices: it's the chance to cancel an action that can't be undone.
+  runtime.notify = (notice) => pushNotice(notice.title, notice.body, { threadId: notice.threadId, always: true });
 
   bb.cli.register(buildCli(runtime));
   // Before bb's setup on a resumed sandbox: read bb's files first, and update bb there in a fresh prefix.

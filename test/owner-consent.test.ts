@@ -18,6 +18,9 @@ import { NOT_OWNER } from "../src/owner-consent.ts";
 import { grantConsented, needsReconfirm } from "../contract-consent.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, Grant, Member } from "../contract-team.ts";
+import { setEffectHoldForTests } from "../src/team/engine.ts";
+// The 30-second hold before a guarded ship or merge, shortened for tests.
+setEffectHoldForTests(25);
 
 const TASK = "t_5e5e5e5e";
 const shipAsk = (memberId: string, title = "Ship the sticky header") => ({

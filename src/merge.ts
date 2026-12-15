@@ -6,6 +6,7 @@ import { TaskError } from "./service.ts";
 import { refuse } from "./rpc.ts";
 import type { Runtime } from "./runtime.ts";
 import { registerOwnerRpc } from "./owner-consent.ts";
+import { waitOut } from "./team/consent.ts";
 
 export function registerMergeRpc(runtime: Runtime): void {
   const { bb, service } = runtime;
@@ -64,7 +65,8 @@ export function registerMergeRpc(runtime: Runtime): void {
           throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
         if (ask) {
           if (ask.state === "open") ask = engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: input.from === "chat" ? "strip" : "today" }, owner.consent({ kind: "ask", askId: ask.id, revision: ask.revision, option: "merge" })).ask;
-          const approval = ask;
+          // The hold below moves the ask on; the guard and the confirm follow it.
+          let approval = ask;
           const previousMerge = service.store.latestEvent(input.id, "merged");
           let approved = false;
           const guard = () => {
@@ -80,6 +82,33 @@ export function registerMergeRpc(runtime: Runtime): void {
               approved(requestId, consent) {
                 engine.acceptMergeConfirmation(approval.id, approval.revision, requestId, consent);
                 approved = true;
+              },
+              // 30 seconds with Cancel in the tray and a push notice, like a held send.
+              async hold(facts, signal) {
+                guard();
+                try {
+                  approval = engine.holdEffect(approval.id, approval.revision);
+                } catch {
+                  throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
+                }
+                const until = approval.after.heldUntil!;
+                const task = service.mustGet(input.id);
+                void runtime.notify?.({
+                  title: `Merging in ${Math.round(engine.holdMs / 1000)} s: ${task.title}`,
+                  body: `PR #${facts.number} into ${facts.baseBranch} (head ${facts.head.slice(0, 7)}). Cancel it in the tray.`,
+                  threadId: approval.threadId ?? task.threadId ?? task.orchestratorThreadId ?? "",
+                }).catch((error: unknown) => bb.log.warn(`merge notice: ${error instanceof Error ? error.message : String(error)}`));
+                try {
+                  await waitOut(engine.holdMs, signal);
+                } catch {
+                  engine.releaseHold(approval.id, until);
+                  throw new TaskError("The merge stopped during its hold. Nothing was merged.", "merge_cancelled");
+                }
+                try {
+                  approval = engine.claimHold(approval.id, until);
+                } catch {
+                  throw new TaskError("Not merged: the owner cancelled it in the tray.", "merge_cancelled");
+                }
               },
               finished() {
                 const current = engine.store.get("ask", approval.id);

@@ -7,6 +7,9 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { registerMergeRpc } from "../src/merge.ts";
 import type { Runtime } from "../src/runtime.ts";
+import { setEffectHoldForTests } from "../src/team/engine.ts";
+// The 30-second hold before a guarded ship or merge, shortened for tests.
+setEffectHoldForTests(25);
 
 for (const state of ["MERGED", "QUEUED", "UNKNOWN"] as const) test(`confirmed merge RPC records ${state.toLowerCase()} accurately and retains sandbox`, async (t) => {
   const env = makeService(); const { bb, harness } = createFakePluginHost({ pluginId: "boat" });

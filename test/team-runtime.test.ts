@@ -7,6 +7,9 @@ import { createTeamRuntime } from "../src/team/runtime.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, TeamState } from "../contract-team.ts";
 import { tapAnswer } from "./owner-tap.ts";
+import { setEffectHoldForTests } from "../src/team/engine.ts";
+// The 30-second hold before a guarded ship or merge, shortened for tests.
+setEffectHoldForTests(25);
 
 test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm and realtime tags", async (t) => {
   const env = makeService();
@@ -175,7 +178,7 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
   );
 });
 
-for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view", "native-duplicate", "two-asks"])
+for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view", "native-duplicate", "two-asks", "held-cancel"])
 test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import(
     "node:fs"
@@ -212,11 +215,13 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
     })),
   );
   harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  const notices: { title: string; body: string; threadId: string }[] = [];
   const runtime = {
     bb,
     service: env.service,
     changed() {},
     tellOrchestrator: async () => {},
+    notify: async (notice: { title: string; body: string; threadId: string }) => { notices.push(notice); },
   } as unknown as Runtime;
   const team = createTeamRuntime(runtime);
   runtime.team = team;
@@ -372,6 +377,23 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
     assert.equal(duplicate.requestId, payload.requestId);
     assert.equal(duplicate.duplicate, true);
     assert.equal(harness.inspection.pendingInteractions.length, 1);
+  }
+  if (scenario === "held-cancel") {
+    // After the owner's Merge: 30 s with Cancel in the tray and a push notice.
+    setEffectHoldForTests(2_000);
+    t.after(() => setEffectHoldForTests(25));
+    harness.behavior.submitInteraction(pending.id, { requestId: payload.requestId, choice: "merge", note: "" });
+    await until(() => !!team.engine.store.get("ask", ask.id).after.heldUntil);
+    assert.deepEqual(notices, [{ title: "Merging in 2 s: Checkout", body: `PR #128 into main (head 1111111). Cancel it in the tray.`, threadId: "worker" }]);
+    const held = team.engine.store.get("ask", ask.id);
+    assert.equal(held.state, "confirming");
+    const reopened = (await harness.behavior.callRpc("cancelHeldSend", { askId: ask.id, revision: held.revision })) as Ask;
+    assert.equal(reopened.state, "open");
+    await until(() => !!env.store.latestEvent(task.id, "merge-request-failed"));
+    assert.match(env.store.latestEvent(task.id, "merge-request-failed")!.text, /the owner cancelled it in the tray/);
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).merged, false);
+    assert.equal(team.engine.store.list("grant").length, 0);
+    return;
   }
   if (["queued", "unverified"].includes(scenario)) {
     harness.behavior.submitInteraction(pending.id, { requestId: payload.requestId, choice: "merge", note: "" });

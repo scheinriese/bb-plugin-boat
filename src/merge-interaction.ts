@@ -38,6 +38,11 @@ export interface MergeInteractionObserver {
   guard(): void;
   /** The owner chose Merge in form `requestId`; `consent` is that request's record. */
   approved(requestId: string, consent: OwnerConsent): void;
+  /**
+   * After the owner's Merge and before the merge runs: Team's 30-second hold
+   * with Cancel in the tray. Throws if the owner cancelled.
+   */
+  hold?(facts: PullRequestFacts, signal: AbortSignal): Promise<void>;
   finished(): void;
 }
 export function createMergeInteractions(deps: MergeInteractionDeps) {
@@ -68,6 +73,9 @@ export function createMergeInteractions(deps: MergeInteractionDeps) {
     if (parsed.data.choice === "not-yet") { deps.record(task.id, "merge-deferred", `Not yet; no pull request merged${parsed.data.note ? `\nNote: ${parsed.data.note}` : ""}`); return; }
     // The owner's click that opened this form, through the Merge UI handler, for this request only.
     assertOwnerConsent(consent, { kind: "task", taskId: task.id, action: "merge", requestId });
+    // Every freshness check below runs again after the hold.
+    await observer?.hold?.(facts, signal);
+    if (signal.aborted) return;
     await deps.merge(task.id, facts, signal, async (current) => {
       if (signal.aborted) throw new TaskError("Merge confirmation was cancelled.", "merge_cancelled");
       assertMergeableTask(current);

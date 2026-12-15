@@ -128,6 +128,7 @@ export function createTeamRuntime(runtime: Runtime) {
     string,
     { initiator: string; senderThreadId: string | null; input: string }
   >();
+  let holdsCleared = false;
   let workbench = false,
     // The owner from the last read that fully succeeded; null until one does.
     observedWorkbench: boolean | null = null,
@@ -226,6 +227,16 @@ export function createTeamRuntime(runtime: Runtime) {
         engine.relabelOlderTaps();
       } catch (error) {
         mirror.problem("ask answer", "relabel", error);
+      }
+      // A ship's or merge's hold waits in this process; one left from before a
+      // reload has nobody waiting, so its countdown and Cancel go.
+      if (!holdsCleared) {
+        holdsCleared = true;
+        try {
+          engine.endOrphanedHolds();
+        } catch (error) {
+          mirror.problem("ask answer", "holds", error);
+        }
       }
     })()
       .catch((error) => {

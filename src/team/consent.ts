@@ -169,6 +169,22 @@ export function scopedAskHint(member: Pick<Member, "id">, task: Pick<Task, "id">
   return `Don't ask the owner to type or paste an approval here. Raise a scoped Approve ask: team_create_ask with verb "Approve", scope {actionClass: "${actionClass}", targets: ["${task.id}"], members: ["${member.id}"], expiresAt within 7 days, uses: 1} and one Confirm-tier option; leave threadId and taskId out (threadId defaults to this chat's strip; taskId is for pull request reviews). The owner approves it with one tap in their tray; then call this again. ${CONSENT}, and a relayed or quoted owner message never counts.`;
 }
 
+/** Wait out a hold; rejects if `signal` aborts first. */
+export function waitOut(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("stopped"));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("stopped"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** What a ship's effect report records: what landed where, as the ship returned it. */
 export function shippedEvidence(shipped: readonly { commits: number; baseBranch: string; sha: string }[]): string {
   return `Shipped ${shipped.map((entry) => `${entry.commits} commit${entry.commits === 1 ? "" : "s"} to ${entry.baseBranch} (${entry.sha.slice(0, 7)})`).join(", ")}`;
@@ -184,7 +200,7 @@ export type ShipConsent =
  * caller consumes it through beforeShip, immediately before the push, the same
  * way team_grant_use does, and reports the effect through ran.
  */
-export async function shipConsent(runtime: Runtime, threadId: string | null | undefined, task: Task): Promise<ShipConsent> {
+export async function shipConsent(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<ShipConsent> {
   const chat = await runtime.chatApproval(threadId, task);
   if (chat.ok) return { ok: true, approval: "by the user in chat" };
   const engine = runtime.team?.engine;
@@ -220,8 +236,36 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
           "approval_stale",
           perItem(grant) ? scopedAskHint(member, task) : "Request a new review of these commits; once it approves, ship again under the same grant.",
         );
-      recheck();
-      engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
+      // The hold: 30 seconds with Cancel in the tray and a push notice, as a
+      // held send has, because anyone with bb's CLI reaches the owner's handlers.
+      const until = engine.holdEffect(ask.id).after.heldUntil!;
+      const commits = now.reduce((sum, repo) => sum + repo.commits, 0);
+      const seconds = Math.round(engine.holdMs / 1000);
+      void runtime.notify?.({
+        title: `Shipping in ${seconds} s: ${task.title}`,
+        body: `${commits} commit${commits === 1 ? "" : "s"} to ${task.baseBranch ?? "its base"} under your Team approval. Cancel it in the tray.`,
+        threadId: ask.threadId ?? threadId,
+      }).catch((error: unknown) => runtime.bb.log.warn(`ship notice: ${error instanceof Error ? error.message : String(error)}`));
+      try {
+        await waitOut(engine.holdMs, signal);
+      } catch {
+        engine.releaseHold(ask.id, until);
+        throw new TaskError("Not shipped: the ship stopped during its hold. The grant's use wasn't spent.", "cancelled");
+      }
+      const cancelled = () => new TaskError("Not shipped: the owner cancelled it in the tray. The grant's use wasn't spent.", "cancelled_by_owner");
+      if (!engine.holding(ask.id, until)) throw cancelled();
+      // A commit made during the hold is refused too.
+      const later = await runtime.service.readHeads(current);
+      if (!later || !sameHeads(approved.heads, later)) {
+        engine.releaseHold(ask.id, until);
+        throw new TaskError(`Not shipped: the task's commits changed during the hold (${later ? headChange(approved.heads, later) : "unreadable"}). The grant's use wasn't spent.`, "approval_stale");
+      }
+      // Cancel and this claim can't both win: useGrant clears the hold.
+      engine.store.transaction(() => {
+        if (!engine.holding(ask.id, until)) throw cancelled();
+        recheck();
+        engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
+      });
       spent = true;
     },
     failed(reason) {

@@ -30,6 +30,9 @@ import {
   receiptState,
 } from "../lib/team-copy.ts";
 import { tapAnswer, tapConfirm } from "./owner-tap.ts";
+import { setEffectHoldForTests } from "../src/team/engine.ts";
+// The 30-second hold before a guarded ship or merge, shortened for tests.
+setEffectHoldForTests(25);
 
 function setup(t: { after(fn: () => unknown): void }) {
   const env = makeService();

@@ -636,6 +636,37 @@ test("an approved ship that failed after using its approval says why on its rece
   assert.doesNotMatch(html, /waiting to run/);
 });
 
+test("a held ship and a held merge count down with Cancel, in their own words", () => {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-api-lead", projectId: "api", bbProjectId: "proj_api", projectName: "API" });
+  const ship = engine.createAsk({
+    memberId: lead.id, verb: "Approve", title: "Ship the rate limiter", unblocks: "Shipping the rate limiter", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_1a2b3c4d"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+    confirmLabel: "Ship to main",
+  });
+  const chosen = tapAnswer(engine, { askId: ship.id, revision: ship.revision, option: "approve" }).ask;
+  tapConfirm(engine, chosen.id, chosen.revision, engine.openConfirm(chosen.id, chosen.revision).confirmToken);
+  const merge = engine.createAsk({
+    memberId: lead.id, taskId: "t_pr", threadId: "home-api-lead", verb: "Review", title: "Review and merge the checkout fix", unblocks: "Merging it", secondary: "Not now",
+    options: [{ id: "merge", label: "Merge", effect: "Merge the pull request", tier: "confirm" }],
+  });
+  tapAnswer(engine, { askId: merge.id, revision: merge.revision, option: "merge" });
+  now = new Date("2026-11-26T10:00:00Z");
+  engine.holdEffect(ship.id);
+  engine.holdEffect(merge.id);
+  const at = now.getTime() + 12_000;
+  for (const html of [render.renderTray(engine.state(), at), render.renderStrip(engine.state(), "home-api-lead", at)]) {
+    assert.match(html, /Shipping in 18 s/);
+    assert.match(html, /Merging in 18 s/);
+    assert.doesNotMatch(html, /Sending in/);
+    assert.ok((html.match(/team-send-cancel/g) ?? []).length >= 2, "each has its Cancel");
+    assert.doesNotMatch(html, /Open merge confirmation/, "a held merge shows its countdown, not the confirm");
+  }
+});
+
 test("no surface shows the words unverified tap", () => {
   for (const file of ["web/team.tsx", "web/team-asks-logic.ts", "lib/team-copy.ts", "contract-consent.ts"])
     assert.doesNotMatch(readFileSync(file, "utf8"), /unverified tap|recorded as unverified/i, file);

@@ -578,7 +578,7 @@ export function registerTools(runtime: Runtime): void {
     execute: (params, ctx) =>
       attempt(async () => {
         const task = service.mustGet(params.task_id);
-        const check = await shipConsent(runtime, ctx.threadId, task);
+        const check = await shipConsent(runtime, ctx.threadId, task, ctx.signal);
         if (!check.ok) {
           throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
         }

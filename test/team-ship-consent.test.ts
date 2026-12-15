@@ -12,6 +12,9 @@ import plugin from "../server.ts";
 import { createTestHost } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import type { Ask, Grant, Member, TeamState } from "../contract-team.ts";
+import { setEffectHoldForTests } from "../src/team/engine.ts";
+// The 30-second hold before a guarded ship or merge, shortened for tests.
+setEffectHoldForTests(25);
 
 const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
 const REPORT = `Done.

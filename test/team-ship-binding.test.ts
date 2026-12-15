@@ -13,6 +13,9 @@ import { shipConsent, SHIP_ACTION } from "../src/team/consent.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, Grant, Member } from "../contract-team.ts";
+import { setEffectHoldForTests } from "../src/team/engine.ts";
+// The 30-second hold before a guarded ship or merge, shortened for tests.
+setEffectHoldForTests(25);
 
 const PATH = "/home/user/work/web";
 
@@ -25,7 +28,12 @@ async function setup(t: { after(fn: () => unknown): void }) {
   harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
   harness.sdk.stub("threads.get", async ({ threadId }) => makeThreadResponse({ id: threadId, projectId: threadId === "home-chief" ? "proj_personal" : "proj_web" }));
   // No typed OK in the chat: only a grant can approve these ships.
-  const runtime = { bb, service: env.service, changed() {}, chatApproval: async () => ({ ok: false, reason: "the user hasn't written here" }) } as unknown as Runtime;
+  const notices: { title: string; body: string; threadId: string }[] = [];
+  const runtime = {
+    bb, service: env.service, changed() {},
+    chatApproval: async () => ({ ok: false, reason: "the user hasn't written here" }),
+    notify: async (notice: { title: string; body: string; threadId: string }) => { notices.push(notice); },
+  } as unknown as Runtime;
   const team = createTeamRuntime(runtime);
   runtime.team = team;
   env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
@@ -62,7 +70,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     if (!consent.ok) throw new Error(consent.reason);
     await consent.beforeShip!(env.store.get(taskId)!);
   }
-  return { env, engine, lead, rpc, create, tray, grantOf, ship, setHead: (next: string | null) => { head = next; } };
+  return { env, engine, lead, rpc, create, tray, grantOf, ship, notices, setHead: (next: string | null) => { head = next; } };
 }
 
 test("one task, one use: the confirm shows plugin-read facts, and the use must ship that head", async (t) => {
@@ -180,4 +188,71 @@ test("an approving review records the head it saw, only when it didn't move whil
     assert.equal(recorded.heads?.[0]?.head ?? null, expected);
     if (moved) assert.match(recorded.reason!, /changed while the review ran/);
   }
+});
+
+/** Wait until `check` holds (the ship runs in the background meanwhile). */
+async function until(check: () => boolean) {
+  for (let i = 0; i < 400 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(check(), "timed out");
+}
+
+test("a ship under a grant waits 30 s with Cancel in the tray and a push notice; Cancel spends nothing", async (t) => {
+  const e = await setup(t);
+  setEffectHoldForTests(2_000);
+  t.after(() => setEffectHoldForTests(25));
+  await insertShipTask(e.env, "t_sticky", "home-web", "Sticky header");
+  const ask = await e.create(["t_sticky"], 1);
+  await e.tray(ask.id);
+  const shipping = e.ship("t_sticky");
+  shipping.catch(() => undefined);
+  await until(() => !!e.engine.store.get("ask", ask.id).after.heldUntil);
+  assert.deepEqual(e.notices, [{ title: "Shipping in 2 s: Sticky header", body: "2 commits to main under your Team approval. Cancel it in the tray.", threadId: "home-web" }]);
+  // The owner's Cancel, through the tray's handler, before the use is claimed.
+  const held = e.engine.store.get("ask", ask.id);
+  const reopened = await e.rpc<Ask>("cancelHeldSend", { askId: ask.id, revision: held.revision });
+  assert.equal(reopened.state, "open");
+  await assert.rejects(shipping, /the owner cancelled it in the tray\. The grant's use wasn't spent/);
+  const grant = e.grantOf(ask.id);
+  assert.equal(grant.usesLeft, 1, "nothing spent");
+  assert.equal(grant.status, "revoked");
+});
+
+test("a ship's hold ends: the head is read again, then the use is spent", async (t) => {
+  const e = await setup(t);
+  setEffectHoldForTests(300);
+  t.after(() => setEffectHoldForTests(25));
+  await insertShipTask(e.env, "t_sticky", "home-web");
+  const ask = await e.create(["t_sticky"], 1);
+  await e.tray(ask.id);
+  // A commit made during the hold is refused, and the hold ends.
+  const moved = e.ship("t_sticky");
+  moved.catch(() => undefined);
+  await until(() => !!e.engine.store.get("ask", ask.id).after.heldUntil);
+  e.setHead(HEAD_B);
+  await assert.rejects(moved, /changed during the hold \(approved aaaaaaa, now bbbbbbb\)\. The grant's use wasn't spent/);
+  assert.equal(e.engine.store.get("ask", ask.id).after.heldUntil, null);
+  assert.equal(e.grantOf(ask.id).usesLeft, 1);
+  e.setHead(HEAD_A);
+  await e.ship("t_sticky");
+  assert.equal(e.grantOf(ask.id).usesLeft, 0);
+  assert.equal(e.engine.store.get("ask", ask.id).after.heldUntil, null, "the claim clears the hold");
+  // Too late to cancel once the use is claimed.
+  await assert.rejects(e.rpc("cancelHeldSend", { askId: ask.id, revision: e.engine.store.get("ask", ask.id).revision }), /already started or changed/);
+});
+
+test("a ship or merge hold left from before a reload ends; a held send's stays", async (t) => {
+  const e = await setup(t);
+  await insertShipTask(e.env, "t_sticky", "home-web");
+  const ask = await e.create(["t_sticky"], 1);
+  await e.tray(ask.id);
+  e.engine.holdEffect(ask.id);
+  const send = e.engine.createAsk({
+    memberId: e.lead.id, verb: "Approve", title: "Send the launch note", unblocks: "Sending it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Send it", tier: "confirm" }],
+    scope: { actionClass: "external-send", targets: ["launch-note"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  e.engine.store.put("ask", { ...send, state: "answered", after: { ...send.after, heldUntil: new Date(Date.now() + 30_000).toISOString() } }, send.revision);
+  e.engine.endOrphanedHolds();
+  assert.equal(e.engine.store.get("ask", ask.id).after.heldUntil, null);
+  assert.ok(e.engine.store.get("ask", send.id).after.heldUntil, "a held send's hold outlives a reload by design");
 });
