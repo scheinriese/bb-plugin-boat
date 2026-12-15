@@ -10,7 +10,7 @@ import {
   refusedAccess,
   type YourMoveDecision,
 } from "../src/team/your-move.ts";
-import { decisionAnswer, decisionRecommended } from "../decision-choice.ts";
+import { decisionAnswer, decisionOutcome, decisionRecommended } from "../decision-choice.ts";
 import { task, yourMoveScene } from "./fixtures/team-your-move.ts";
 import { nativeAskText } from "../src/team/native-ask.ts";
 import {
@@ -370,4 +370,16 @@ test("A decision row offers the overview card's options and recommendation, or O
   assert.deepEqual(decisionAnswer("d_copy", "Short", "Short"), { id: "d_copy", accept: true, answer: null });
   assert.deepEqual(decisionAnswer("d_copy", "Long", "Short"), { id: "d_copy", accept: false, answer: "Long" });
   assert.deepEqual(decisionAnswer("d_copy", "Long", null), { id: "d_copy", accept: false, answer: "Long" });
+  // What the owner reads afterwards, including a decision that closed while
+  // the answer was on its way.
+  assert.equal(decisionOutcome("Short", { ok: true, delivered: true }), "You chose Short");
+  assert.equal(decisionOutcome("Short", { ok: true, delivered: false }), "Answer saved. The chat is no longer available for delivery.");
+  assert.equal(
+    decisionOutcome("Short", { ok: false, delivered: true, closed: "withdrawn" }),
+    "Your answer reached the chat, but the decision was withdrawn in the meantime.",
+  );
+  assert.equal(
+    decisionOutcome("Short", { ok: false, delivered: false, closed: "answered" }),
+    "The decision was answered elsewhere in the meantime. Your answer wasn't sent.",
+  );
 });

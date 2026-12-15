@@ -28,6 +28,7 @@ import {
   recommendedOption,
   queueDelivery,
 } from "./cards-logic";
+import { decisionOutcome } from "../decision-choice";
 import { NewOrchestratorDialog } from "./dialogs";
 import { PANEL_PATH, PROVIDER_SHORT } from "./format";
 import {
@@ -718,11 +719,14 @@ function StartDecision({
     setPending(true);
     const cancel = queueDelivery(async () => {
       try {
-        await send.mutate({
+        const result = await send.mutate({
           id: decision.id,
           accept: !option,
           answer: option ?? null,
         });
+        // Withdrawn or answered elsewhere while it was sent: say so.
+        if (!result.ok)
+          toast(decisionOutcome(option ?? decision.recommendation, result));
       } catch (error) {
         toast.error(error instanceof Error ? error.message : String(error));
       } finally {

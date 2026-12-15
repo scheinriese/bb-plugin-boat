@@ -53,3 +53,21 @@ export function decisionAnswer(
   const accept = option === recommended;
   return { id, accept, answer: accept ? null : option };
 }
+
+/** What answerDecision reports back. */
+export type DecisionResult =
+  | { ok: true; delivered: boolean }
+  | { ok: false; delivered: boolean; closed: "answered" | "withdrawn" };
+
+/** What the owner reads once their answer is through. */
+export function decisionOutcome(answer: string, result: DecisionResult) {
+  if (result.ok)
+    return result.delivered
+      ? `You chose ${answer}`
+      : "Answer saved. The chat is no longer available for delivery.";
+  const closed =
+    result.closed === "withdrawn" ? "withdrawn" : "answered elsewhere";
+  return result.delivered
+    ? `Your answer reached the chat, but the decision was ${closed} in the meantime.`
+    : `The decision was ${closed} in the meantime. Your answer wasn't sent.`;
+}

@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { rpcContract } from "../contract";
 import { shipRpcContract } from "../contract-ship";
 import { mergeRpcContract } from "../contract-merge";
-import { decisionAnswer } from "../decision-choice";
+import { decisionAnswer, decisionOutcome } from "../decision-choice";
 import { queueDelivery } from "./cards-logic";
 import { showError } from "./ui";
 
@@ -71,7 +71,7 @@ export function useDecisionAnswer(
       setQueued(null);
       try {
         const result = await send.mutate(decisionAnswer(id, answer, recommended));
-        const text = result.delivered ? `You chose ${answer}` : "Answer saved. The chat is no longer available for delivery.";
+        const text = decisionOutcome(answer, result);
         setOutcome(text);
         if (announce) toast(text, { duration: 3000 });
       } catch (error) {

@@ -43,7 +43,7 @@ import { sizeHandlers } from "./rpc-size.ts";
 import { usageHandlers } from "./rpc-usage.ts";
 import { providerHandlers, runsOnOf } from "./rpc-providers.ts";
 import { currentChanges } from "./ship-approval.ts";
-import { holdDecision } from "./decision-answers.ts";
+import { DECISION_SEND_MS, holdDecision } from "./decision-answers.ts";
 import { shipRpcContract } from "../contract-ship.ts";
 import { createShipInteractions, parseShipSnapshot, shipSnapshotScript } from "./ship-interaction.ts";
 
@@ -1196,24 +1196,45 @@ export function registerRpc(runtime: Runtime): void {
         if (release === null) throw new TaskError(`Decision ${id} is already being answered.`, "decision_closed");
         try {
           // The orchestrator hears it like any message from the user, if it's still there.
-          let delivered = false;
-          if (decision.orchestratorThreadId) {
+          const deliver = async () => {
+            if (!decision.orchestratorThreadId) return false;
             const thread = (await runtime.bb.sdk.threads.get({ threadId: decision.orchestratorThreadId }).catch(() => null)) as {
               archivedAt?: unknown;
               deletedAt?: unknown;
               thread?: { archivedAt?: unknown; deletedAt?: unknown };
             } | null;
             const record = thread?.thread ?? thread;
-            if (record && !record.archivedAt && !record.deletedAt) {
-              await runtime.bb.sdk.threads.send({
-                threadId: decision.orchestratorThreadId,
-                mode: "queue-if-active",
-                input: [{ type: "text", text: `Decision ${decision.id}: ${decision.question}\n${text}`, mentions: [] }],
-              } as never);
-              delivered = true;
-            }
+            if (!record || record.archivedAt || record.deletedAt) return false;
+            await runtime.bb.sdk.threads.send({
+              threadId: decision.orchestratorThreadId,
+              mode: "queue-if-active",
+              input: [{ type: "text", text: `Decision ${decision.id}: ${decision.question}\n${text}`, mentions: [] }],
+            } as never);
+            return true;
+          };
+          // A send that hangs gives up the hold after 30 s, so the decision
+          // can be answered again instead of being held until a restart.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const delivered = await Promise.race([
+            deliver(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new TaskError(
+                  "The orchestrator's chat didn't take the answer in time.",
+                  "send_timeout",
+                  "Check its chat before you answer again: the answer may still arrive.",
+                )),
+                DECISION_SEND_MS,
+              );
+            }),
+          ]).finally(() => clearTimeout(timer));
+          // Withdrawn or answered elsewhere (boat_resolve, the CLI) while it
+          // was sent: say so instead of reporting it answered.
+          if (service.store.resolveDecision(id, "answered", text) === null) {
+            runtime.changed();
+            const closed = service.store.decision(id)?.status === "answered" ? "answered" : "withdrawn";
+            return { ok: false as const, delivered, closed };
           }
-          service.store.resolveDecision(id, "answered", text);
           runtime.changed();
           return { ok: true as const, delivered };
         } finally {

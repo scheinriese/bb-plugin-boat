@@ -1050,8 +1050,19 @@ export const rpcContract = defineRpcContract({
       accept: z.boolean(),
       answer: z.string().trim().max(2000).nullable(),
     }),
-    /** delivered: false when the orchestrator chat is gone (the answer is only recorded). */
-    output: z.object({ ok: z.literal(true), delivered: z.boolean() }),
+    /**
+     * delivered: false when the orchestrator chat is gone (the answer is only
+     * recorded). ok: false when the decision was answered elsewhere or
+     * withdrawn while the answer was being sent (closed says which).
+     */
+    output: z.discriminatedUnion("ok", [
+      z.object({ ok: z.literal(true), delivered: z.boolean() }),
+      z.object({
+        ok: z.literal(false),
+        delivered: z.boolean(),
+        closed: z.enum(["answered", "withdrawn"]),
+      }),
+    ]),
   },
   /** Close a decision without answering (e.g. its orchestrator is gone). */
   dismissDecision: { input: z.object({ id: z.string() }), output: ok },

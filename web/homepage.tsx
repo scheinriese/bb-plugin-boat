@@ -11,6 +11,7 @@ import { rpcContract, type DecisionDto, type TaskDto } from "../contract";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cardStatus, queueDelivery, recommendedOption } from "./cards-logic";
+import { decisionOutcome } from "../decision-choice";
 import { useBoard, useCloudAgentsNavigation, useOrchestrators, useOverview, useProjects, useRelay, useTask } from "./hooks";
 import { NewProjectDialog } from "./projects-settings";
 import { claudeExtraUsageLine } from "./relay-logic";
@@ -111,7 +112,7 @@ function HomeDecision({decision,subline}:{decision:DecisionDto;subline:string}) 
     if(pending)return;
     setPending(true);
     const cancel=queueDelivery(async()=>{
-      try {await send.mutate({id:decision.id,accept:true,answer:null});}
+      try {const result=await send.mutate({id:decision.id,accept:true,answer:null});if(!result.ok)toast(decisionOutcome(option,result));}
       catch(error){toast.error(error instanceof Error?error.message:String(error));}
       finally {setPending(false);}
     });

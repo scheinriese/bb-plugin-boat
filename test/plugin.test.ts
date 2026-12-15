@@ -664,6 +664,62 @@ test("two near-simultaneous answers to one decision deliver once: the second tap
   assert.equal(sent.at(-1), `Decision ${again}: Ship today?\nNo`);
 });
 
+test("a send that hangs lets go of its decision after 30 s, and a decision withdrawn during the send isn't reported answered", async (t) => {
+  const { harness } = await setup();
+  t.after(() => harness.lifecycle.dispose());
+  const ask = async (question: string) =>
+    /Decision (d_[0-9a-f]+)/.exec(
+      toolText(
+        await harness.callAgentTool(
+          "boat_needs_you",
+          { question, recommendation: "Yes", options: ["Yes", "No"] },
+          { threadId: "thr_orch" },
+        ),
+      ),
+    )![1]!;
+  const sent: string[] = [];
+  let hang = true;
+  let open!: () => void;
+  harness.sdk.stub("threads.send", async (args: { input: { text: string }[] }) => {
+    sent.push(args.input[0]!.text);
+    if (hang) await new Promise<void>(() => {});
+    else await new Promise<void>((resolve) => (open = resolve));
+    return { ok: true, delivery: "sent" };
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  // threads.send never returns: after 30 s the tap fails and the hold goes.
+  const hung = await ask("Ship today?");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = harness.callRpc("answerDecision", { id: hung, accept: true, answer: null });
+  while (sent.length === 0) await tick();
+  await assert.rejects(
+    harness.callRpc("answerDecision", { id: hung, accept: false, answer: "No" }),
+    /already being answered/,
+  );
+  t.mock.timers.tick(29_999);
+  await tick();
+  t.mock.timers.tick(1);
+  await assert.rejects(first, /didn't take the answer in time/);
+  t.mock.timers.reset();
+  assert.equal(((await harness.callRpc("decision", { id: hung })) as { decision: { status: string } | null }).decision?.status, "open");
+  hang = false;
+  const retry = harness.callRpc("answerDecision", { id: hung, accept: false, answer: "No" });
+  while (sent.length < 2) await tick();
+  open();
+  assert.deepEqual(await retry, { ok: true, delivered: true });
+
+  // The orchestrator withdraws the decision while the answer is being sent:
+  // the answer reached its chat, but the decision isn't reported answered.
+  const withdrawn = await ask("Rename the project?");
+  const answer = harness.callRpc("answerDecision", { id: withdrawn, accept: false, answer: "No" });
+  while (sent.length < 3) await tick();
+  await harness.callAgentTool("boat_resolve", { decision_id: withdrawn, withdrawn: true }, { threadId: "thr_orch" });
+  open();
+  assert.deepEqual(await answer, { ok: false, delivered: true, closed: "withdrawn" });
+  assert.equal(((await harness.callRpc("decision", { id: withdrawn })) as { decision: { status: string } | null }).decision?.status, "withdrawn");
+});
+
 test("the CLI covers decisions and ready marks too", async (t) => {
   const { harness, finishAll } = await setup();
   t.after(() => harness.lifecycle.dispose());

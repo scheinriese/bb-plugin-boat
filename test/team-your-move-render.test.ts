@@ -76,9 +76,13 @@ function reply(state: TeamState) {
       return { message: "Answered", ask: { ...ask, state: "answered" } };
     }
     if (method === "cancelAskConfirm") return {};
-    // The lead's chat is gone for one answer: saved, not delivered.
-    if (method === "answerDecision")
-      return { ok: true, delivered: (input as { answer?: string | null }).answer !== "Name every plan" };
+    // The lead's chat is gone for one answer: saved, not delivered. The
+    // longest option arrives after the decision was withdrawn.
+    if (method === "answerDecision") {
+      const answer = (input as { answer?: string | null }).answer;
+      if (answer === LONG_OPTIONS[2]) return { ok: false, delivered: true, closed: "withdrawn" };
+      return { ok: true, delivered: answer !== "Name every plan" };
+    }
     throw new Error(`Your move never calls ${method}`);
   };
 }
@@ -253,6 +257,8 @@ test("long options wrap, and past 60 characters end in an ellipsis with the whol
   assert.deepEqual(render.mutations, [
     { method: "answerDecision", input: { id: "d_web_copy", accept: false, answer: long } },
   ]);
+  // Withdrawn while it was sent: the toast says so, never "You chose".
+  assert.equal(render.toasts.at(-1)!.title, "Your answer reached the chat, but the decision was withdrawn in the meantime.");
 });
 
 test("rows whose buttons don't fit beside the title put them under it; the CSS lets buttons wrap", () => {
