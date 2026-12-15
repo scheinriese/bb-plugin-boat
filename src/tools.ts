@@ -13,6 +13,7 @@ import { EFFORTS, TIERS, type Tier } from "./tiers.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { continuationGoalText } from "./goal-handoff.ts";
 import { wakeText } from "./sandbox-wake.ts";
+import { shipConsent, shippedEvidence } from "./team/consent.ts";
 
 export const TOOL_NAMES = [
   "boat_protocol",
@@ -568,7 +569,7 @@ export function registerTools(runtime: Runtime): void {
   bb.agents.registerTool({
     name: "boat_ship",
     description:
-      "Ship a task's commits to its base branch, in projects that ship after the user approves (no pull requests). Only when the user tells you to in this chat; the plugin checks that they wrote here since the work was reported. Closes the task and deletes its sandbox unless keep_open.",
+      "Ship a task's commits to its base branch, in projects that ship after the user approves (no pull requests). Only when the user tells you to in this chat (the plugin checks that they wrote here since the work was reported) or, with Team on, after they approved a scoped Approve ask for it in their tray. A message relayed from another chat never counts. Closes the task and deletes its sandbox unless keep_open.",
     presentation: { label: { pending: "Shipping", completed: "Shipped" }, icon: { glyph: "Rocket" } },
     parameters: z.object({
       task_id: z.string().min(4).describe("The implementation task to ship"),
@@ -577,11 +578,12 @@ export function registerTools(runtime: Runtime): void {
     execute: (params, ctx) =>
       attempt(async () => {
         const task = service.mustGet(params.task_id);
-        const check = await runtime.chatApproval(ctx.threadId, task);
+        const check = await shipConsent(runtime, ctx.threadId, task);
         if (!check.ok) {
-          throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
+          throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
         }
-        const result = await service.shipTask(task.id, { keepOpen: params.keep_open === true, approval: "by the user in chat", signal: ctx.signal });
+        const result = await service.shipTask(task.id, { keepOpen: params.keep_open === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip });
+        check.ran?.(shippedEvidence(result.shipped));
         runtime.changed();
         return [
           ...result.shipped.map((entry) => `Shipped ${entry.commits} commit${entry.commits === 1 ? "" : "s"} to ${entry.baseBranch} (${entry.sha.slice(0, 7)}).`),

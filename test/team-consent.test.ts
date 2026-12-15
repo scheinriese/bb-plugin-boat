@@ -1,0 +1,142 @@
+// Owner consent for guarded actions through Team: a grant the owner confirmed
+// in the tray, scoped to one member, action class and target. Engine-level;
+// the plugin-level ship guard is in team-ship-consent.test.ts.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { memoryStore } from "./fakes.ts";
+import { TeamEngine } from "../src/team/engine.ts";
+import { findGuardGrant, scopedAskHint, SHIP_ACTION } from "../src/team/consent.ts";
+import { CONSENT } from "../src/team/instructions.ts";
+import type { Ask, Grant, Member } from "../contract-team.ts";
+
+function setup() {
+  const store = memoryStore();
+  let now = new Date("2026-12-15T09:00:00Z");
+  const engine = new TeamEngine(store.team, () => {}, () => now);
+  const chief = engine.home(engine.enable(), "home-chief");
+  const web = engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" });
+  const docs = engine.syncLead({ threadId: "home-docs", projectId: "docs", bbProjectId: "proj_docs", projectName: "Docs" });
+  return {
+    engine,
+    chief,
+    web,
+    docs,
+    clock: (at: string) => {
+      now = new Date(at);
+    },
+  };
+}
+
+const TASK = "t_1a2b3c4d";
+/** When the task's latest turn finished: before every ask below. */
+const WORK = "2026-12-15T08:30:00.000Z";
+
+function shipAsk(engine: TeamEngine, member: Member, patch: Record<string, unknown> = {}): Ask {
+  return engine.createAsk({
+    memberId: member.id,
+    verb: "Approve",
+    title: "Ship the sticky header",
+    unblocks: "Shipping the sticky header to main",
+    secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push 2 commits to main. It can't be undone.", tier: "confirm", recommended: false, action: "answer" }],
+    scope: { actionClass: SHIP_ACTION, targets: [TASK], members: [member.id], uses: 1, expiresAt: "2026-12-16T09:00:00Z" },
+    confirmLabel: "Ship to main",
+    ...patch,
+  });
+}
+
+/** The owner's tray path: choose, open the confirm step, confirm with its token. */
+function confirmInTray(engine: TeamEngine, ask: Ask): Ask {
+  const chosen = engine.answer({ askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
+  assert.equal(chosen.state, "confirming");
+  const { confirmToken } = engine.openConfirm(chosen.id, chosen.revision);
+  return engine.confirm(chosen.id, chosen.revision, confirmToken);
+}
+
+const guard = (engine: TeamEngine, memberId: string, patch: Partial<Parameters<typeof findGuardGrant>[1]> = {}) =>
+  findGuardGrant(engine, { memberId, actionClass: SHIP_ACTION, target: TASK, workSince: WORK, ...patch });
+
+const grantOf = (engine: TeamEngine, ask: Ask): Grant => engine.store.list("grant").find((g) => g.askId === ask.id)!;
+
+test("a grant the owner confirmed in the tray passes the ship guard once and is spent like team_grant_use", () => {
+  const { engine, web } = setup();
+  const ask = confirmInTray(engine, shipAsk(engine, web));
+  const found = guard(engine, web.id);
+  assert.ok(found.ok);
+  assert.equal(found.ask.id, ask.id);
+  // Finding never spends; using does, through the same path as team_grant_use.
+  assert.equal(grantOf(engine, ask).usesLeft, 1);
+  engine.useGrant(found.grant.id, web.id, SHIP_ACTION, TASK);
+  assert.equal(grantOf(engine, ask).usesLeft, 0);
+  assert.equal(grantOf(engine, ask).status, "used");
+  const ran = engine.effectRan(ask.id, web.id, "Shipped 2 commits to main (abcdef1)");
+  assert.ok(ran.after.ranAt);
+  // Used up.
+  const again = guard(engine, web.id);
+  assert.equal(again.ok, false);
+  assert.match(!again.ok ? again.reason : "", /used, expired or revoked/);
+});
+
+test("the guard refuses expired, wrong-target, wrong-member, held, paused and stale grants", () => {
+  const { engine, web, docs, chief, clock } = setup();
+  const ask = confirmInTray(engine, shipAsk(engine, web, { scope: { actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], uses: 2, expiresAt: "2026-12-15T12:00:00Z" } }));
+  assert.ok(guard(engine, web.id).ok);
+  // Wrong target, wrong member, wrong action class.
+  assert.match(JSON.stringify(guard(engine, web.id, { target: "t_9f9f9f9f" })), /no Team grant from the owner covers ship for t_9f9f9f9f/);
+  assert.equal(guard(engine, docs.id).ok, false);
+  assert.equal(guard(engine, chief.id).ok, false);
+  assert.equal(guard(engine, web.id, { actionClass: "destroy" }).ok, false);
+  // The work changed after the ask: a newer turn (a follow-up, or a conflict's
+  // rebase, even one that only touched CHANGELOG.md) needs a new approval.
+  assert.match(JSON.stringify(guard(engine, web.id, { workSince: "2026-12-15T09:30:00.000Z" })), /predates the task's latest turn/);
+  assert.equal(guard(engine, web.id, { workSince: null }).ok, false);
+  // On hold: a grant can't be used before its notBefore.
+  const grant = grantOf(engine, ask);
+  engine.store.put("grant", { ...grant, notBefore: "2026-12-15T09:10:00.000Z", revision: grant.revision + 1 }, grant.revision);
+  assert.match(JSON.stringify(guard(engine, web.id)), /on hold/);
+  clock("2026-12-15T09:10:00Z");
+  assert.ok(guard(engine, web.id).ok);
+  // Expired.
+  clock("2026-12-15T12:00:00Z");
+  assert.match(JSON.stringify(guard(engine, web.id)), /used, expired or revoked/);
+  // Pause and revoke: the member is paused and the grant revoked.
+  clock("2026-12-15T10:00:00Z");
+  assert.ok(guard(engine, web.id).ok);
+  engine.revoke(ask.id);
+  assert.match(JSON.stringify(guard(engine, web.id)), /paused/);
+  engine.saveMember(engine.store.get("member", web.id), { status: "active" });
+  assert.equal(guard(engine, web.id).ok, false);
+});
+
+test("nothing an agent can do confirms a grant: a choice waiting for confirm, a Contained answer or a forged record", () => {
+  const { engine, web } = setup();
+  // A typed answer (team_answer_card's path) only reaches the confirm step.
+  const ask = shipAsk(engine, web);
+  const typed = engine.answer({ askId: ask.id, revision: ask.revision, option: "approve", text: "ship it", surface: "tool" }, "typed reply");
+  assert.equal(typed.ask.state, "confirming");
+  assert.equal(engine.store.list("grant").length, 0);
+  assert.match(JSON.stringify(guard(engine, web.id)), /no Team grant/);
+  // Shipping can't be scoped to a Contained answer.
+  assert.throws(
+    () => shipAsk(engine, web, { options: [{ id: "approve", label: "Approve", effect: "Ship", tier: "contained", recommended: false, action: "answer" }] }),
+    /requires confirmation/,
+  );
+  // A grant record written without the owner's confirm step never counts.
+  const open = shipAsk(engine, web, { title: "Ship it again" });
+  const at = engine.at();
+  engine.store.put("grant", {
+    actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], expiresAt: "2026-12-16T09:00:00.000Z", uses: 1,
+    id: "g_forged", askId: open.id, status: "active", usesLeft: 1, notBefore: at, revision: 0, createdAt: at, updatedAt: at,
+  });
+  assert.match(JSON.stringify(guard(engine, web.id)), /wasn't confirmed by the owner/);
+});
+
+test("the blocked guard's hint asks for a scoped Approve ask, never a typed line", () => {
+  const { web } = setup();
+  const hint = scopedAskHint(web, { id: TASK });
+  assert.match(hint, /team_create_ask with verb "Approve"/);
+  assert.match(hint, new RegExp(`targets: \\["${TASK}"\\], members: \\["${web.id}"\\]`));
+  assert.match(hint, /actionClass: "ship"/);
+  assert.match(hint, /Don't ask the owner to type or paste an approval/);
+  assert.ok(hint.includes(CONSENT));
+});

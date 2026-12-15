@@ -30,6 +30,7 @@ import { quotaLine } from "./quota.ts";
 import { AGENT_NAME, effectiveRelay, onlyAgent, otherAgent, relayNote } from "./relay.ts";
 import { SIZE_SPECS } from "./memory.ts";
 import { wakeText } from "./sandbox-wake.ts";
+import { shipConsent, shippedEvidence } from "./team/consent.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { doctorText, testTaskInput, type SetupStatus } from "./providers/boat/setup.ts";
 import { ALL_SETTINGS, ORCHESTRATOR_EFFORTS, parseSettingText, type SettingKey } from "./settings.ts";
@@ -1030,15 +1031,17 @@ export function buildCli(runtime: Runtime) {
         async run({ positionals, options }, ctx) {
           return guard(async () => {
             const task = service.mustGet(positionals.id);
-            // Only from the task's orchestrator chat, after the user wrote there since the work was reported.
-            const check = await runtime.chatApproval(ctx.threadId, task);
+            // Only from the task's orchestrator chat, after the user wrote there since the work was
+            // reported, or (Team on) with a grant the owner confirmed in the tray.
+            const check = await shipConsent(runtime, ctx.threadId, task);
             if (!check.ok) {
               throw new PluginCliError(`Not shipped: ${check.reason}.`, {
                 code: "approval_required",
-                hint: "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.",
+                hint: check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.",
               });
             }
-            const result = await service.shipTask(task.id, { keepOpen: options["keep-open"] === true, approval: "by the user in chat", signal: ctx.signal });
+            const result = await service.shipTask(task.id, { keepOpen: options["keep-open"] === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip });
+            check.ran?.(shippedEvidence(result.shipped));
             runtime.changed();
             const outcome = await describeClose(service, result);
             return out({ ...result, keptBecause: outcome.keptBecause }, options.json, () =>
