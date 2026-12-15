@@ -156,18 +156,20 @@ export function setupRefresher(
   };
 }
 
-/** A cached reading is reused this long at most: what lives outside the store (a task moving to its chat, a retry) catches up within it. */
+/** A cached reading is reused this long at most, for what changes with time alone (a reset coming due). */
 export const YOUR_MOVE_REUSE_MS = 15_000;
 
 /**
  * Your move from every ledger, for Today, the badge and the chief's tile. The
- * sidebar polls it, so a reading is reused until the store changes (this
- * process's writes, or another connection's), bb shows a new setup reading,
- * or YOUR_MOVE_REUSE_MS pass. A Harbormaster read that fails leaves Team's
- * own asks, uncached: the Team page and the sidebar poll never break on it.
+ * sidebar polls it, so a reading is reused until something changes: any
+ * runtime.changed() (which also covers what lives only in memory, like a
+ * sandbox state seen, a retry or Check again), a store write (this process's
+ * or another connection's), a new setup reading, or YOUR_MOVE_REUSE_MS
+ * passing. A Harbormaster read that fails leaves Team's own asks, uncached:
+ * the Team page and the sidebar poll never break on it.
  */
 export function yourMoveReader(
-  runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"] },
+  runtime: Pick<Runtime, "service" | "generation"> & { setup?: Runtime["setup"] },
   engine: TeamEngine,
   now: () => number = Date.now,
 ) {
@@ -184,7 +186,7 @@ export function yourMoveReader(
         "SELECT total_changes() AS n, (SELECT data_version FROM pragma_data_version) AS v",
       )
       .get() as { n: number; v: number };
-    return `${row.n}:${row.v}`;
+    return `${runtime.generation?.() ?? 0}:${row.n}:${row.v}`;
   };
   return () => {
     const setup = runtime.setup?.last?.() ?? null;

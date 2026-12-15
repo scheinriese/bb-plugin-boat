@@ -257,7 +257,11 @@ export default async function plugin(bb: BbPluginApi) {
   let wakeMonitor: () => void = () => undefined;
   let attentionNotifications: AttentionNotifications | null = null;
 
+  // Bumped by every change, including the ones only held in memory (a sandbox
+  // state seen, a retry, Check again): caches key on it (Your move).
+  let generation = 0;
   function changed(): void {
+    generation++;
     bb.rpc.experimental_invalidate(["boat:team", TAGS.tasks, TAGS.sandboxes, TAGS.overview, TAGS.projects, TAGS.protocol, TAGS.relay, TAGS.setup, TAGS.settings, PROVIDERS_TAG, MONTHLY_MACS_TAG]);
     bb.realtime.publish(REALTIME_CHANNEL, null);
     void attentionNotifications?.flush();
@@ -513,6 +517,7 @@ export default async function plugin(bb: BbPluginApi) {
       keyPresent: (providerId) => (providerId === "scaleway" ? providerSecrets.scalewayKeyPresent() : providerId === INSTABOX_PROVIDER_ID ? providerSecrets.instaboxKeyPresent() : null),
     },
     changed,
+    generation: () => generation,
     wake: () => wakeMonitor(),
   });
   runtimeRef = runtime;

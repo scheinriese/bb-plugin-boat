@@ -156,6 +156,8 @@ export interface Runtime {
   writeInvokerFile(ctx: { threadId?: string; cwd?: string }, path: string, content: string): Promise<string>;
   /** Tell open UIs to refetch. */
   changed(): void;
+  /** How many changes there have been (each changed() adds one); caches key on it. Absent in tests that don't wire it. */
+  generation?(): number;
   /** Nudge the monitor to check boat soon. */
   wake(): void;
   /**
@@ -214,6 +216,8 @@ export interface RuntimeDeps {
   /** `bb boat sandbox wake` (src/sandbox-wake.ts); a getter: it's made after the runtime (null: not available). */
   sandboxWaker?(): SandboxWaker | null;
   changed(): void;
+  /** Every changed() so far (server.ts counts them). */
+  generation?(): number;
   wake(): void;
 }
 
@@ -1028,6 +1032,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     tellOrchestrator,
 
     changed: deps.changed,
+    generation: deps.generation,
     wake: deps.wake,
     async wakeSandbox(call) {
       const waker = deps.sandboxWaker?.() ?? null;

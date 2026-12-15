@@ -202,7 +202,7 @@ test("teamState's Your move reads every project's ready work, decisions and sign
   env.service.publicStatus = publicStatus;
 });
 
-test("the sidebar's poll reuses Your move until the store, the setup reading or the clock moves on", async (t) => {
+test("the sidebar's poll reuses Your move until a change, the store, the setup reading or the clock moves on", async (t) => {
   const env = makeService();
   const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
   t.after(() => harness.lifecycle.dispose());
@@ -219,10 +219,15 @@ test("the sidebar's poll reuses Your move until the store, the setup reading or 
     projectId: threadId === "home-chief" ? "proj_personal" : `proj_${threadId}`,
   }));
   let setup: SetupStatus | null = null;
+  let generation = 0;
   const runtime = {
     bb,
     service: env.service,
-    changed() {},
+    // As in server.ts: every change counts.
+    changed() {
+      generation++;
+    },
+    generation: () => generation,
     setup: { last: () => setup },
   } as unknown as Runtime;
   const team = createTeamRuntime(runtime);
@@ -234,6 +239,7 @@ test("the sidebar's poll reuses Your move until the store, the setup reading or 
     { title: "Improve checkout validation", role: "implement", brief: "Fix it", repo: "acme/web", orchestratorThreadId: "home-web" },
     5000,
   );
+  const task_id = task.id;
   env.boat.finish(task.conversationId!, "Tests passed");
   await env.service.sweep();
   env.store.update(task.id, {
@@ -267,6 +273,22 @@ test("the sidebar's poll reuses Your move until the store, the setup reading or 
   assert.equal(count(), before);
   const third = reads;
   assert.ok(third > second);
+  // A change held only in memory (no store write: here the task's status
+  // reads "needs you", as after Check again) reads again once it's announced.
+  const live = reads;
+  const quiet = env.service.publicStatus;
+  env.service.publicStatus = (task, context) =>
+    task.id === task_id
+      ? { ...quiet(task, context), status: "needs-you", label: "Logins left behind", needsYou: true, reason: "Check again." }
+      : quiet(task, context);
+  count();
+  assert.equal(reads, live, "nothing announced yet: the reading is reused");
+  runtime.changed();
+  count();
+  assert.ok(reads > live, "announced: read again");
+  env.service.publicStatus = quiet;
+  runtime.changed();
+  count();
   // So does a new setup reading, even one that says the same.
   setup = { ok: true, checkedAt: new Date().toISOString(), checks: [] } as unknown as SetupStatus;
   count();
