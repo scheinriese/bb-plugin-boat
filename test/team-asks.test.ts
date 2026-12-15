@@ -591,6 +591,28 @@ test("an older held send without a consent record shows Confirm again in bb, nev
   }
 });
 
+test("a ship confirm shows the plugin-read facts, and waits for them before it can confirm", () => {
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => new Date("2026-11-26T09:00:00Z"));
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-api-lead", projectId: "api", bbProjectId: "proj_api", projectName: "API" });
+  const ask = engine.createAsk({
+    memberId: lead.id, verb: "Approve", title: "Ship the rate limiter", unblocks: "Shipping the rate limiter", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_1a2b3c4d"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+    confirmLabel: "Ship to main",
+  });
+  const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve" }).ask;
+  const now = Date.parse("2026-11-26T09:00:00Z");
+  const reading = render.renderStrip(engine.state(), "home-api-lead", now);
+  assert.match(reading, /Reading the task&#x27;s commits…/);
+  assert.match(reading, /<button[^>]*disabled=""[^>]*>Ship to main</, "no confirm before the facts");
+  engine.recordWork(chosen.id, chosen.revision, [{ taskId: "t_1a2b3c4d", title: "Rate limiter for the public API", baseBranch: "main", source: "sandbox", readAt: "2026-11-26T09:00:00Z",
+    repos: [{ path: "/home/user/work/api", head: "a".repeat(40), base: "c".repeat(40), branch: "boat/rate-limiter", commits: 3 }] }]);
+  const html = render.renderStrip(engine.state(), "home-api-lead", now);
+  assert.match(html, /<span class="team-ship-title">Rate limiter for the public API<\/span> · 3 commits onto main · head <code>aaaaaaa<\/code>/);
+  assert.match(html, /Ships exactly this head\. A new commit needs a new ask\./);
+});
+
 test("no surface shows the words unverified tap", () => {
   for (const file of ["web/team.tsx", "web/team-asks-logic.ts", "lib/team-copy.ts", "contract-consent.ts"])
     assert.doesNotMatch(readFileSync(file, "utf8"), /unverified tap|recorded as unverified/i, file);

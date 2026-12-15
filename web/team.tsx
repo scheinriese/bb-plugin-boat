@@ -354,11 +354,13 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
       </div>
     </div>
   );
+  const ship = ask.scope?.actionClass === "ship";
   return (
     <div className="team-confirm">
       <p className="whitespace-pre-wrap">
         {ask.options.find((o) => o.id === ask.answer?.option)?.effect}
       </p>
+      {ship && <ShipFacts ask={ask} />}
       {ask.scope && (
         <p className="text-xs text-muted-foreground">
           For {ask.scope.targets.join(", ")} · {ask.scope.uses} use
@@ -369,7 +371,7 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
         <Button
           size="sm"
           data-kind="primary"
-          disabled={!actions.token || actions.confirming}
+          disabled={!actions.token || actions.confirming || (ship && !ask.work)}
           onClick={() => void actions.confirmNow()}
         >
           {ask.confirmLabel}
@@ -383,6 +385,40 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
           Cancel
         </Button>
       </div>
+    </div>
+  );
+}
+/**
+ * What a ship confirm covers, as the plugin read it (never the agent's text):
+ * each task's title and base from Harbormaster and its head from the sandbox,
+ * or, for a standing grant, the head its latest approving review recorded.
+ */
+function ShipFacts({ ask }: { ask: Ask }) {
+  if (!ask.work) return <p className="team-ship-facts">Reading the task's commits…</p>;
+  const standing = ask.work.some((w) => w.source === "review");
+  return (
+    <div className="team-ship-facts">
+      <ul>
+        {ask.work.map((w) => {
+          const commits = w.repos.reduce((sum, repo) => sum + repo.commits, 0);
+          const heads = w.repos.map((repo) => repo.head.slice(0, 7)).join(", ");
+          return (
+            <li key={w.taskId}>
+              <span className="team-ship-title">{w.title}</span>
+              {" · "}
+              {w.repos.length === 0
+                ? `onto ${w.baseBranch} · no approving review yet`
+                : `${commits} commit${commits === 1 ? "" : "s"} onto ${w.baseBranch} · ${w.source === "review" ? "reviewed head" : "head"} `}
+              {w.repos.length > 0 && <code>{heads}</code>}
+            </li>
+          );
+        })}
+      </ul>
+      <p>
+        {standing
+          ? "Each ship must match the head its latest approving review recorded."
+          : "Ships exactly this head. A new commit needs a new ask."}
+      </p>
     </div>
   );
 }
