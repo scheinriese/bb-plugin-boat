@@ -8,6 +8,7 @@ import {
 import type { Assignment, Ask, Member, Receipt } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
+import { deliveringDecision } from "../decision-answers.ts";
 
 /** The monitor and Team actions mirror native records. Sidebar reads never do. */
 export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
@@ -439,6 +440,9 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
           return;
         }
         if (ask.state !== "answered") return;
+        // The overview, the tray or Your move is delivering an answer for it
+        // right now: never a second one. The next sync finds it answered.
+        if (deliveringDecision(decision.id)) return;
         // Closing and writing the outbox share a transaction. Restarting cannot lose
         // the relay or enqueue another answer for this decision.
         // The lead gets its own question back, not the concise tray title.

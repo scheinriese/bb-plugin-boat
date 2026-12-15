@@ -8,6 +8,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
 import { registerTools, TOOL_NAMES } from "../src/tools.ts";
+import { holdDecision } from "../src/decision-answers.ts";
 import { readFileSync } from "node:fs";
 import {
   buildChecks,
@@ -600,4 +601,57 @@ test("no agent path answers a decision row: no tool takes the owner's choice, an
   // Still open, and nothing reached the lead's chat.
   assert.equal(env.store.decision(decision.id)?.status, "open");
   assert.equal(sent.length, 0);
+});
+
+test("the Team mirror never relays a second answer while one is being delivered", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  const sent: string[] = [];
+  harness.sdk.stub(
+    "threads.spawn",
+    strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })),
+  );
+  harness.sdk.stub("threads.send", async (input) => {
+    sent.push(JSON.stringify(input));
+    return { delivery: "sent" };
+  });
+  harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {},
+  }));
+  harness.sdk.stub("threads.get", async ({ threadId }) => ({
+    id: threadId,
+    projectId: threadId === "home-chief" ? "proj_personal" : `proj_${threadId}`,
+  }));
+  const runtime = { bb, service: env.service, changed() {} } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  await harness.behavior.callRpc("teamSave", { enabled: true, name: "Nora" });
+  const decision = env.store.addDecision({
+    orchestratorThreadId: "home-web",
+    question: "Which pricing headline should ship?",
+    recommendation: "Short headline",
+    options: ["Short headline", "Name every plan"],
+    taskIds: [],
+  });
+  await team.prepare();
+  const ask = team.engine.store.list("ask").find((a) => a.legacyDecisionId === decision.id)!;
+  // The owner confirms the adopted ask on Today while the tray's answer is
+  // being delivered (answerDecision holds the decision).
+  const chosen = team.engine.answer({ askId: ask.id, revision: ask.revision, option: "0", text: "", surface: "today" }).ask;
+  const token = team.engine.openConfirm(chosen.id, chosen.revision);
+  team.engine.confirm(chosen.id, chosen.revision, token.confirmToken);
+  const release = holdDecision(decision.id)!;
+  sent.length = 0;
+  await team.settle();
+  assert.ok(!sent.some((s) => s.includes("Which pricing headline")), "nothing relayed while held");
+  assert.equal(env.store.decision(decision.id)?.status, "open");
+  // The tray's answer lands; the next sync relays nothing more.
+  env.store.resolveDecision(decision.id, "answered", "Go with your recommendation: Short headline");
+  release();
+  await team.settle();
+  assert.ok(!sent.some((s) => s.includes("Which pricing headline")));
+  const free = holdDecision(decision.id);
+  assert.ok(free, "let go");
+  free();
 });

@@ -43,6 +43,7 @@ import { sizeHandlers } from "./rpc-size.ts";
 import { usageHandlers } from "./rpc-usage.ts";
 import { providerHandlers, runsOnOf } from "./rpc-providers.ts";
 import { currentChanges } from "./ship-approval.ts";
+import { holdDecision } from "./decision-answers.ts";
 import { shipRpcContract } from "../contract-ship.ts";
 import { createShipInteractions, parseShipSnapshot, shipSnapshotScript } from "./ship-interaction.ts";
 
@@ -1189,27 +1190,35 @@ export function registerRpc(runtime: Runtime): void {
         if (decision.status !== "open") throw new TaskError(`Decision ${id} is already ${decision.status}.`, "decision_closed");
         const text = accept ? `Go with your recommendation: ${decision.recommendation}` : (answer ?? "").trim();
         if (text === "") throw new TaskError("Write an answer, or accept the recommendation.", "invalid_value");
-        // The orchestrator hears it like any message from the user, if it's still there.
-        let delivered = false;
-        if (decision.orchestratorThreadId) {
-          const thread = (await runtime.bb.sdk.threads.get({ threadId: decision.orchestratorThreadId }).catch(() => null)) as {
-            archivedAt?: unknown;
-            deletedAt?: unknown;
-            thread?: { archivedAt?: unknown; deletedAt?: unknown };
-          } | null;
-          const record = thread?.thread ?? thread;
-          if (record && !record.archivedAt && !record.deletedAt) {
-            await runtime.bb.sdk.threads.send({
-              threadId: decision.orchestratorThreadId,
-              mode: "queue-if-active",
-              input: [{ type: "text", text: `Decision ${decision.id}: ${decision.question}\n${text}`, mentions: [] }],
-            } as never);
-            delivered = true;
+        // One answer at a time: a tap on another surface while this one is
+        // delivered is refused, so the orchestrator never hears two.
+        const release = holdDecision(id);
+        if (release === null) throw new TaskError(`Decision ${id} is already being answered.`, "decision_closed");
+        try {
+          // The orchestrator hears it like any message from the user, if it's still there.
+          let delivered = false;
+          if (decision.orchestratorThreadId) {
+            const thread = (await runtime.bb.sdk.threads.get({ threadId: decision.orchestratorThreadId }).catch(() => null)) as {
+              archivedAt?: unknown;
+              deletedAt?: unknown;
+              thread?: { archivedAt?: unknown; deletedAt?: unknown };
+            } | null;
+            const record = thread?.thread ?? thread;
+            if (record && !record.archivedAt && !record.deletedAt) {
+              await runtime.bb.sdk.threads.send({
+                threadId: decision.orchestratorThreadId,
+                mode: "queue-if-active",
+                input: [{ type: "text", text: `Decision ${decision.id}: ${decision.question}\n${text}`, mentions: [] }],
+              } as never);
+              delivered = true;
+            }
           }
+          service.store.resolveDecision(id, "answered", text);
+          runtime.changed();
+          return { ok: true as const, delivered };
+        } finally {
+          release();
         }
-        service.store.resolveDecision(id, "answered", text);
-        runtime.changed();
-        return { ok: true as const, delivered };
       }),
 
     dismissDecision: ({ id }) =>

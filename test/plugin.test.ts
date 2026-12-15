@@ -609,6 +609,61 @@ test("decisions and ready marks reach the overview; answering on the overview me
   assert.match(toolText(await harness.callAgentTool("boat_resolve", { decision_id: secondId, answer: "Yes" }, { threadId: "thr_orch" })), /answered/);
 });
 
+test("two near-simultaneous answers to one decision deliver once: the second tap is refused", async (t) => {
+  const { harness } = await setup();
+  t.after(() => harness.lifecycle.dispose());
+  const asked = toolText(
+    await harness.callAgentTool(
+      "boat_needs_you",
+      { question: "Variant A or B?", recommendation: "B: calmer", options: ["A", "B"] },
+      { threadId: "thr_orch" },
+    ),
+  );
+  const id = /Decision (d_[0-9a-f]+)/.exec(asked)![1]!;
+  const sent: string[] = [];
+  let open!: () => void;
+  const delivering = new Promise<void>((resolve) => (open = resolve));
+  let fail = false;
+  harness.sdk.stub("threads.send", async (args: { input: { text: string }[] }) => {
+    if (fail) throw new Error("connection lost");
+    sent.push(args.input[0]!.text);
+    await delivering;
+    return { ok: true, delivery: "sent" };
+  });
+  // Your move's tap is being delivered when the tray's tap arrives.
+  const first = harness.callRpc("answerDecision", { id, accept: true, answer: null });
+  while (sent.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(
+    harness.callRpc("answerDecision", { id, accept: false, answer: "A" }),
+    /already being answered/,
+  );
+  open();
+  assert.deepEqual(await first, { ok: true, delivered: true });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /Go with your recommendation: B: calmer/);
+  await assert.rejects(
+    harness.callRpc("answerDecision", { id, accept: false, answer: "A" }),
+    /already answered/,
+  );
+
+  // A delivery that fails lets go of the decision: it stays open and the
+  // next tap answers it.
+  const again = /Decision (d_[0-9a-f]+)/.exec(
+    toolText(
+      await harness.callAgentTool(
+        "boat_needs_you",
+        { question: "Ship today?", recommendation: "Yes", options: ["Yes", "No"] },
+        { threadId: "thr_orch" },
+      ),
+    ),
+  )![1]!;
+  fail = true;
+  await assert.rejects(harness.callRpc("answerDecision", { id: again, accept: true, answer: null }), /connection lost/);
+  fail = false;
+  assert.deepEqual(await harness.callRpc("answerDecision", { id: again, accept: false, answer: "No" }), { ok: true, delivered: true });
+  assert.equal(sent.at(-1), `Decision ${again}: Ship today?\nNo`);
+});
+
 test("the CLI covers decisions and ready marks too", async (t) => {
   const { harness, finishAll } = await setup();
   t.after(() => harness.lifecycle.dispose());
