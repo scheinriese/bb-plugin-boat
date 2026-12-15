@@ -820,6 +820,7 @@ export class TeamEngine {
           revocable: false,
           heldUntil: null,
           undoUntil: null,
+          failure: null,
         },
         deferredUntil: null,
         revision: 0,
@@ -1340,6 +1341,24 @@ export class TeamEngine {
         state: "answered",
         after: { ...a.after, ranAt: this.at() },
       });
+    });
+  }
+  /**
+   * The guarded action failed after it spent its grant's use (a push that
+   * stopped on a conflict, say). The use stays spent; the ask records why, so
+   * the owner sees it, and Today lists it under Problems.
+   */
+  effectFailed(askId: string, memberId: string, reason: string) {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      if (a.memberId !== memberId || !reason.trim()) throw new Error("A failure needs its reason and the asking member");
+      if (!a.scope || !this.store.list("grant").some((g) => g.askId === a.id && g.usesLeft < g.uses))
+        throw new Error("Only an action that spent its grant's use can fail after it");
+      const at = this.at();
+      this.store.event(a.id, "effect-failed", memberId, at, { reason });
+      this.incident(`${a.title}: it failed after using the approval. ${reason}`.slice(0, 500), a.assignmentId);
+      return this.putAsk(a, { after: { ...a.after, failure: { at, reason } } });
     });
   }
   revoke(askId: string) {

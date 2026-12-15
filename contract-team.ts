@@ -180,6 +180,8 @@ export const askSchema = askInputSchema.extend({
     revocable: z.boolean(),
     heldUntil: z.string().nullable(),
     undoUntil: z.string().nullable(),
+    /** The guarded action failed after its grant's use was spent (a push that stopped), and why. */
+    failure: z.object({ at: z.string(), reason: z.string() }).nullable().default(null),
   }),
   deferredUntil: z.string().nullable(),
   revision: z.number(),

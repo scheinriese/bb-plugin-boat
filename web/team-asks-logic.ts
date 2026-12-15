@@ -28,10 +28,15 @@ export const isSendAsk = (ask: Ask) =>
 export const isHeldSend = (ask: Ask, grants: readonly Grant[]) =>
   ask.state === "answered" && !!ask.after.heldUntil && !ask.after.ranAt &&
   !needsReconfirm(ask, grants);
-/** A slow merge or a held send gets its receipt window when the outcome arrives. */
+/**
+ * A slow merge or a held send gets its receipt window when the outcome
+ * arrives, and an approved action that failed after using it when it failed.
+ */
 export const receiptAt = (ask: Ask) =>
   (ask.taskId || isSendAsk(ask)) && ask.after.ranAt
     ? ask.after.ranAt
+    : !ask.after.ranAt && ask.after.failure
+    ? ask.after.failure.at
     : ask.answer?.at;
 export const receiptExpiresAt = (ask: Ask) =>
   ask.state === "answered" && ask.answer

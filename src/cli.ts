@@ -1040,7 +1040,10 @@ export function buildCli(runtime: Runtime) {
                 hint: check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.",
               });
             }
-            const result = await service.shipTask(task.id, { keepOpen: options["keep-open"] === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip });
+            const result = await service.shipTask(task.id, { keepOpen: options["keep-open"] === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
+              check.failed?.(error instanceof Error ? error.message : String(error));
+              throw error;
+            });
             check.ran?.(shippedEvidence(result.shipped));
             runtime.changed();
             const outcome = await describeClose(service, result);

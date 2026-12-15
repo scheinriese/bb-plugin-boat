@@ -123,7 +123,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const grants = async (askId: string) => (await state()).grants.filter((g: Grant) => g.askId === askId);
   const text = (result: unknown) => JSON.stringify(result);
   return {
-    harness, task, lead, chief, ask, approveInTray, grants, text, state, finishAll, report, reported,
+    harness, task, lead, chief, ask, approveInTray, grants, text, state, finishAll, report, reported, edit,
     setOutline: (items: Item[]) => {
       outline = items;
     },
@@ -211,4 +211,36 @@ test("Team on: the chief's ask for a lead lets that lead ship from the CLI; a ne
   assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
   assert.match(shipped.stdout, /Shipped 2 commits to master \(abcdef1\)/);
   assert.equal((await e.grants(fresh.id))[0].usesLeft, 0);
+});
+
+test("Team on: a push that fails after using the grant keeps the use spent and tells the owner why", async (t) => {
+  const e = await setup(t);
+  const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id), { threadId: "thr_orch" });
+  const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  await e.approveInTray(ask.id);
+  // The head matches, the use is spent, then the push stops on a conflict.
+  e.edit((current) => { current.shipFail = "conflict"; });
+  const failed = await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" });
+  assert.doesNotMatch(e.text(failed), /Shipped/);
+  const [grant] = await e.grants(ask.id);
+  assert.equal(grant.usesLeft, 0, "a failed push still spends the use");
+  const after = (await e.state()).asks.find((a) => a.id === ask.id)!;
+  assert.equal(after.after.ranAt, null);
+  assert.ok(after.after.failure, "the ask records the failure");
+  assert.match(after.after.failure!.reason, /conflict/i);
+  const problems = (await e.state()).incidents.filter((i) => !i.resolvedAt);
+  assert.ok(problems.some((i) => i.title.startsWith("Ship the sticky header: it failed after using the approval.")), "Today lists it under Problems");
+});
+
+test("Team on: a ship refused before its use records no failure", async (t) => {
+  const e = await setup(t);
+  const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id), { threadId: "thr_orch" });
+  const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  await e.approveInTray(ask.id);
+  // A commit after the confirm: refused before the use, so nothing failed after it.
+  e.edit((current) => { current.head = "3".repeat(40); });
+  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /commits aren't the ones the owner confirmed \(approved 1111111, now 3333333\)/);
+  const [grant] = await e.grants(ask.id);
+  assert.equal(grant.usesLeft, 1);
+  assert.equal((await e.state()).asks.find((a) => a.id === ask.id)!.after.failure, null);
 });

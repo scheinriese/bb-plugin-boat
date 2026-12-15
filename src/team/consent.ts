@@ -175,7 +175,7 @@ export function shippedEvidence(shipped: readonly { commits: number; baseBranch:
 }
 
 export type ShipConsent =
-  | { ok: true; approval: string; beforeShip?: (task: Task) => Promise<void>; ran?: (evidence: string) => void }
+  | { ok: true; approval: string; beforeShip?: (task: Task) => Promise<void>; ran?: (evidence: string) => void; failed?: (reason: string) => void }
   | { ok: false; reason: string; hint: string | null };
 
 /**
@@ -196,6 +196,7 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
   const found = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, reportedAt: reportedAt(task) });
   if (!found.ok) return { ok: false, reason: `${chat.reason}, and ${found.reason}`, hint: scopedAskHint(member, task) };
   const { grant, ask } = found;
+  let spent = false;
   return {
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, confirmed in the tray: ${grant.consent!.id})`,
@@ -221,6 +222,17 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
         );
       recheck();
       engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
+      spent = true;
+    },
+    failed(reason) {
+      // A failed push keeps its use spent; the ask says why. Nothing to say if
+      // the ship stopped before the use (beforeShip refused).
+      if (!spent) return;
+      try {
+        engine.effectFailed(ask.id, member.id, reason);
+      } catch (error) {
+        runtime.bb.log.warn(`Team couldn't record the failed ship on ask ${ask.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     },
     ran(evidence) {
       try {

@@ -525,6 +525,10 @@ function AskReceipt({
                 {" · "}
                 <CancelSend actions={actions} />
               </>
+            ) : ask.after.failure ? (
+              <span className="team-receipt-failed">
+                failed {time(ask.after.failure.at)}: {ask.after.failure.reason} · the approval&apos;s use was spent; ask again
+              </span>
             ) : (
               "waiting to run"
             )}

@@ -802,3 +802,7 @@
 .team-ship-facts code {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
+/* An approved action that failed after using its approval. */
+.team-receipt-failed {
+  color: var(--tt-amber);
+}

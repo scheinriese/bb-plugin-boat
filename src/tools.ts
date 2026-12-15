@@ -582,7 +582,10 @@ export function registerTools(runtime: Runtime): void {
         if (!check.ok) {
           throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
         }
-        const result = await service.shipTask(task.id, { keepOpen: params.keep_open === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip });
+        const result = await service.shipTask(task.id, { keepOpen: params.keep_open === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
+          check.failed?.(error instanceof Error ? error.message : String(error));
+          throw error;
+        });
         check.ran?.(shippedEvidence(result.shipped));
         runtime.changed();
         return [

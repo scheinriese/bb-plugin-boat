@@ -613,6 +613,29 @@ test("a ship confirm shows the plugin-read facts, and waits for them before it c
   assert.match(html, /Ships exactly this head\. A new commit needs a new ask\./);
 });
 
+test("an approved ship that failed after using its approval says why on its receipt", () => {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-api-lead", projectId: "api", bbProjectId: "proj_api", projectName: "API" });
+  const ask = engine.createAsk({
+    memberId: lead.id, verb: "Approve", title: "Ship the rate limiter", unblocks: "Shipping the rate limiter", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_1a2b3c4d"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+    confirmLabel: "Ship to main",
+  });
+  const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve" }).ask;
+  tapConfirm(engine, chosen.id, chosen.revision, engine.openConfirm(chosen.id, chosen.revision).confirmToken);
+  assert.throws(() => engine.effectFailed(ask.id, lead.id, "nothing spent yet"), /spent its grant's use/);
+  now = new Date("2026-11-26T10:00:00Z");
+  const grant = engine.store.list("grant")[0];
+  engine.useGrant(grant.id, lead.id, "ship", "t_1a2b3c4d");
+  engine.effectFailed(ask.id, lead.id, "its commits conflict with the latest main");
+  const html = render.renderStrip(engine.state(), "home-api-lead", now.getTime() + 2_000);
+  assert.match(html, /failed 10:00: its commits conflict with the latest main · the approval&#x27;s use was spent; ask again/);
+  assert.doesNotMatch(html, /waiting to run/);
+});
+
 test("no surface shows the words unverified tap", () => {
   for (const file of ["web/team.tsx", "web/team-asks-logic.ts", "lib/team-copy.ts", "contract-consent.ts"])
     assert.doesNotMatch(readFileSync(file, "utf8"), /unverified tap|recorded as unverified/i, file);
