@@ -57,6 +57,32 @@ instead, so real keys never enter a sandbox. It's a paid boat add-on;
 `boat ai proxy` shows the price. A project's settings note when real keys
 go in.
 
+### Your approvals in bb, and the bb CLI
+
+Your **Ship** and **Merge** clicks and your taps in the tray reach the plugin
+through its UI handlers. bb labels every caller of those handlers "client":
+the app, the `bb` CLI and an agent running the CLI look the same to the
+plugin. So an agent with `bb` CLI access (`bb plugin rpc call`, `bb thread
+interactions respond`) can reach them as the app does. Agent tools can't:
+they get only their input and their chat (docs/team/SPEC.md §5.11).
+
+What limits it today:
+
+- A ship under a Team grant, and a merge you approve from a Team ask, wait
+  30 seconds before they run. Your tray shows "Shipping in N s" or "Merging
+  in N s" with **Cancel**, and your devices get a push notice, even with
+  Notify my devices off. Cancel stops it and spends nothing.
+- Each use ships only the head that was approved: the one Harbormaster read
+  in the sandbox when you confirmed, or, for a standing grant, the one the
+  task's latest approving review recorded.
+- **Wasn't me? Pause and revoke** stops unused grants.
+
+What's still open: the overview's own **Ship** and **Merge** forms have no
+hold, and an agent can act while you don't look at the notice. Closing this
+needs one bb feature: a caller label in a plugin's RPC context that tells
+bb's own app from a CLI client. When bb has it, `registerOwnerRpc`
+(src/owner-consent.ts) is the one place that would require it.
+
 ## What the plugin can reach
 
 bb plugins are full-trust code: this one runs inside bb's server with the
@@ -189,8 +215,10 @@ may use paid extra usage; it is not covered by that delegated confirmation.
   Ship and Merge; agent tools can't make one, and a typed reply never makes a
   grant without your confirm. bb doesn't tell a plugin who is behind a
   client, so an agent with `bb` CLI access can reach those handlers as the
-  app does: risky actions still need the Confirm step, and "Wasn't me? Pause
-  and revoke" stops unused grants (docs/team/SPEC.md §5.11).
+  app does: risky actions still need the Confirm step, a ship or merge under
+  your approval waits 30 seconds with Cancel and a push notice, and "Wasn't
+  me? Pause and revoke" stops unused grants (see "Your approvals in bb, and
+  the bb CLI" above, and docs/team/SPEC.md §5.11).
 - No cloud service of its own: in the cloud there are only your sandboxes.
 - Two kinds of links carry access on purpose, and the database keeps them:
   private preview links (`?_token=…`, they work as long as the sandbox
