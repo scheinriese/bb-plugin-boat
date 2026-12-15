@@ -489,7 +489,7 @@ export function quotaLine(quota: AgentQuota | undefined, provider: Provider, now
   if (quota.blockedUntil !== undefined && quota.blockedUntil > now) return readingText(provider, quota, now);
   const resets = quota.resetsAt ? `, resets ${new Date(quota.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
   const pace = provider === "claude" ? quota.weeklyAdvice ?? weeklyPace(quota, now) : null;
-  const advice = pace?.conserve ? `; weekly pace projects ${Math.round(pace.projectedPercent)}% by reset: keep Claude first: switch to another Claude account (boat ai accounts claude-subscription) before falling back to Codex for flexible implementation, and preserve Claude for orchestration/reviews until the normal cutoff` : "";
+  const advice = pace?.conserve ? `; weekly pace projects ${Math.round(pace.projectedPercent)}% by reset; keep Claude first by switching to another Claude account (boat ai accounts claude-subscription) before falling back to Codex for flexible implementation, and preserve Claude for orchestration/reviews until the normal cutoff` : "";
   return `${name}: ${Math.round(quota.usedPercent)}% of the ${quota.window.toLowerCase()} used${resets}${advice}`;
 }
 

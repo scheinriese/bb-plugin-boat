@@ -265,7 +265,6 @@ export function tasksAtOnceLine(tasksBeforeAsking: number): string {
   return `Tasks at once before asking: ${count} (ask the user before running more than ${count} at once)`;
 }
 
-/** The message posted into an orchestrator thread when its workers finish a turn. */
 /**
  * A handover's history entry without the provider's own error text (it ends
  * the entry in parentheses, after the sentence that says which window ran out).
@@ -293,6 +292,7 @@ export function evidenceLine(result: string | null, installEvent: string | null)
     : `\nThe report mentions screenshots or recordings, but evidence-upload doesn't work in this sandbox (${installEvent}); don't ask for an upload.`;
 }
 
+/** The message posted into an orchestrator thread when its workers finish a turn. */
 export function notificationText(
   tasks: Task[],
   eventsFor: (taskId: string) => TaskEvent[] = () => [],
