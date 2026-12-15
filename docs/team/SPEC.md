@@ -879,13 +879,20 @@ public status for every open task each time.
   the tile owns the count. An ask just answered keeps its place in its lead's
   group for its 10 s receipt, and a held send stays there with its countdown
   and Cancel; neither counts, and both then move to Answered today.
-- **Buttons never cover the title.** A row is a grid: one or two buttons sit
-  in their own column beside the text, and the title gives way with an
-  ellipsis. A decision's options, a Decide or free-text ask, a confirmation
-  and any row with more than two buttons put them under the text, as on the
-  phone. Buttons wrap rather than run off the row; an option over 60
-  characters ends in an ellipsis, with the whole option as its tooltip and
-  accessible name (a tap answers with the whole option).
+- **Buttons never cover the title.** A row is a grid laid out by the Your
+  move column's own width (a container query), not the window's: beside the
+  rail on a laptop the column is only about 260–450 px wide. Below 520 px
+  every row puts its buttons under the text, as on the phone. From 520 px one
+  or two buttons sit in their own column beside the text, which keeps at
+  least 260 px, and the title gives way with an ellipsis. A decision's
+  options, a Decide or free-text ask, a confirmation and any row with more
+  than two buttons put them under the text at any width. Buttons wrap rather
+  than run off the row; an option over 60 characters ends in an ellipsis,
+  with the whole option as its tooltip and accessible name (a tap answers
+  with the whole option). `scripts/team-your-move-sweep.mjs` checks the
+  fixture preview at every width from 360 to 1700 px in 10 px steps: no
+  button covers any of a row's text, a shortened title is never under
+  120 px, nothing runs past the edge and the page tabs fit.
 - **Actions, on the paths that already exist.** An ask answers through
   `answerAsk` and the Confirm state machine below, with its receipt, held
   send and Undo, exactly as on the other surfaces; a Team merge ask opens
@@ -899,7 +906,15 @@ public status for every open task each time.
   is ever delivered: `answerDecision` holds the decision while it delivers,
   so a second tap from another surface is refused, a failed delivery lets go,
   and the Team mirror waits instead of relaying an adopted ask's answer for
-  it. A decision without options of its own keeps **Open**. **Ship…** and **Merge…**
+  it. A delivery that hasn't finished after 30 s gives up and lets go too,
+  saying the answer may still arrive. An adopted ask answered in the tray
+  meanwhile is replaced once the other answer closes the decision: its
+  answer never reached the lead, so it shows no receipt (the ledger notes
+  `answer-not-sent`). If the decision is withdrawn or answered elsewhere
+  while the answer is on its way, `answerDecision` says so (`ok: false` with
+  `closed`) and the toast reads that it was withdrawn or answered elsewhere
+  in the meantime, never "You chose …". A decision without options of its
+  own keeps **Open**. **Ship…** and **Merge…**
   are the owner's own requests, the same as the overview's buttons
   (`requestShip` / `requestMerge` with `from: "page"`): they open the
   confirmation in the task's chat, and nothing ships or merges until you
