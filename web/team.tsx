@@ -24,12 +24,10 @@ import {
   type Assignment,
 } from "../contract-team";
 import {
+  askerAvatar,
   askFullText,
   askMeta,
   askSurfaceRole,
-  designedFace,
-  faceColor,
-  faceInitials,
   heldSeconds,
   isOverdue,
   isHeldSend,
@@ -41,7 +39,6 @@ import {
   stripModel,
   teamClock,
   trayModel,
-  type DesignedFace,
   type NextLine,
 } from "./team-asks-logic";
 import { PANEL_PATH } from "./format";
@@ -81,42 +78,35 @@ export function useTeamBadge(): ExperimentalBadge | null {
     ? { count, tone: "warning", label: `Team: ${count} need you` }
     : null;
 }
-const NAMED_FACES: Record<string, DesignedFace> = {
-  nora: "nora",
-  iris: "iris",
-  developer: "developer",
-  writer: "writer",
-  olive: "olive",
-  scout: "scout",
-  "web app lead": "web",
-  "docs lead": "docs",
-};
-/** The member's own face, or their initials; never someone else's face. */
+/**
+ * The asker's own face (HANDOFF §5): Nora's for the chief, the project box
+ * for a lead, the designed face or initials for a member. Never someone
+ * else's face; a neutral disc only when Team doesn't know the asker.
+ */
 export function TeamAvatar({
   name,
   member,
 }: {
+  /** The asker's display name; the face itself comes from the member record. */
   name: string;
   member?: Member;
 }) {
-  const face = member
-    ? designedFace(member)
-    : (NAMED_FACES[name.trim().toLowerCase()] ?? null);
-  if (!face)
+  const avatar = askerAvatar(member);
+  if (avatar.kind === "face")
     return (
-      <span
-        className="team-avatar team-avatar-initials"
-        data-shape={member?.kind === "project-lead" ? "box" : "round"}
-        style={{ backgroundColor: faceColor(member) }}
-        aria-hidden="true"
-      >
-        {faceInitials(member, name)}
+      <span className="team-avatar" data-face={avatar.face} aria-hidden="true">
+        <img className="hidden dark:block" src={teamAvatars[avatar.face].dark} alt="" />
+        <img className="dark:hidden" src={teamAvatars[avatar.face].light} alt="" />
       </span>
     );
   return (
-    <span className="team-avatar" aria-hidden="true">
-      <img className="hidden dark:block" src={teamAvatars[face].dark} alt="" />
-      <img className="dark:hidden" src={teamAvatars[face].light} alt="" />
+    <span
+      className="team-avatar team-avatar-initials"
+      data-face={avatar.kind}
+      style={avatar.kind === "initials" ? { backgroundColor: avatar.color } : undefined}
+      aria-hidden="true"
+    >
+      {avatar.kind === "initials" ? avatar.initials : null}
     </span>
   );
 }

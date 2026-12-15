@@ -175,7 +175,10 @@ export function askFullText(ask: Ask) {
   return (ask.legacyDecisionId && ask.context.trim()) || ask.title;
 }
 
-/** The designed H3 faces, keyed as in docs/team/design/avatars. */
+/**
+ * The designed H3 faces, keyed as in docs/team/design/avatars. "project" is
+ * the lead box with the sidebar's folder glyph, for projects without one.
+ */
 export type DesignedFace =
   | "nora"
   | "iris"
@@ -184,20 +187,66 @@ export type DesignedFace =
   | "olive"
   | "scout"
   | "web"
-  | "docs";
+  | "docs"
+  | "project";
 const SPECIALIST_FACES = new Set(["iris", "developer", "writer", "olive", "scout"]);
+/** Project keys with a designed glyph (EXAMPLE-DAY: Web app is a globe, Docs site a book). */
+const PROJECT_GLYPHS: Record<string, DesignedFace> = {
+  web: "web",
+  "web-app": "web",
+  docs: "docs",
+  "docs-site": "docs",
+};
+const projectKey = (text: string | null | undefined) =>
+  (text ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+/**
+ * A project lead's box: the glyph of its project, found by the project it
+ * leads and, failing that, by the project its name starts with, so a renamed
+ * lead keeps its glyph. Other projects get the folder box.
+ */
+export function leadFace(member: Member): DesignedFace {
+  const named = member.name.replace(/\s+(?:project\s+)?lead$/i, "");
+  return (
+    PROJECT_GLYPHS[projectKey(member.orchestratorProjectId)] ??
+    PROJECT_GLYPHS[projectKey(named)] ??
+    "project"
+  );
+}
 /**
  * The asker's own face. The chief always wears the chief's face, whatever her
- * name. Other members get a designed face only when their name is that face's
- * name; everyone else gets their initials, never someone else's face.
+ * name; a project lead wears its project's box. Other members get a designed
+ * face only when their name is that face's name; everyone else gets their own
+ * initials, never someone else's face.
  */
 export function designedFace(member: Member | undefined): DesignedFace | null {
   if (!member) return null;
   if (member.kind === "lead") return "nora";
+  if (member.kind === "project-lead") return leadFace(member);
   const name = member.name.trim().toLowerCase();
-  if (member.kind === "project-lead")
-    return name === "web app lead" ? "web" : name === "docs lead" ? "docs" : null;
   return SPECIALIST_FACES.has(name) ? (name as DesignedFace) : null;
+}
+export type AskerAvatar =
+  | { kind: "face"; face: DesignedFace }
+  | { kind: "initials"; initials: string; color: string }
+  | { kind: "unknown" };
+/**
+ * What an asker wears beside an ask: their designed face, else their member
+ * avatar (initials in their colour). Only an asker Team doesn't know gets the
+ * neutral disc.
+ */
+export function askerAvatar(member: Member | undefined): AskerAvatar {
+  if (!member) return { kind: "unknown" };
+  const face = designedFace(member);
+  return face
+    ? { kind: "face", face }
+    : {
+        kind: "initials",
+        initials: faceInitials(member, member.name),
+        color: faceColor(member),
+      };
 }
 const FACE_COLORS: Record<string, string> = {
   violet: "#8570B0",

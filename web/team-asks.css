@@ -529,8 +529,9 @@
   line-height: 1;
   letter-spacing: 0;
 }
-.team-avatar-initials[data-shape="box"] {
-  border-radius: 5px;
+/* An asker Team doesn't know: a neutral disc, never someone else's face. */
+.team-avatar-initials[data-face="unknown"] {
+  background: var(--tt-button-border, #6e6e6e);
 }
 .team-avatar-initials::after {
   display: none;

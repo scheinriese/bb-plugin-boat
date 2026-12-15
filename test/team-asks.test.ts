@@ -12,6 +12,7 @@ import { TeamEngine } from "../src/team/engine.ts";
 import { replayDay } from "./fixtures/team-day.ts";
 import type { TeamState } from "../contract-team.ts";
 import {
+  askerAvatar,
   askFullText,
   askMeta,
   compareAsks,
@@ -242,8 +243,8 @@ test("each row wears its asker's own face, a specific meta line and the full tit
   const html = render.renderTray(state, at("09:00"));
   assert.ok(html.includes(long), "a long title is never cut in the markup");
   const leadRow = html.split('<article class="team-ask"')[1];
-  assert.match(leadRow, /team-avatar-initials" data-shape="box"/, "a project lead without a designed face gets its initials, not Nora's");
-  assert.doesNotMatch(leadRow, /<img/);
+  assert.match(leadRow, /class="team-avatar" data-face="project"/, "a project lead without a designed glyph wears the project box, not a letter");
+  assert.doesNotMatch(leadRow, /data-face="nora"|team-avatar-initials/, "and never Nora's face");
   assert.match(leadRow, /API lead · unblocks checking the release/);
   assert.doesNotMatch(html, /unblocks Continuing the project work|unblocks continuing the project work/);
   const strip = render.renderStrip(state, "task-chat", at("09:00"));
@@ -255,7 +256,8 @@ test("each row wears its asker's own face, a specific meta line and the full tit
   assert.equal(designedFace(members.Iris), "iris");
   assert.equal(designedFace(members["Web app lead"]), "web");
   assert.equal(designedFace({ ...members.Iris, name: "Irises" }), null, "no partial-name faces");
-  assert.equal(designedFace({ ...members["Web app lead"], name: "Webshop lead" }), null);
+  assert.equal(designedFace({ ...members["Web app lead"], name: "Storefront lead" }), "web", "a renamed lead keeps its project's glyph");
+  assert.equal(designedFace({ ...members["Web app lead"], orchestratorProjectId: "shop", name: "Webshop lead" }), "project");
   assert.equal(designedFace({ ...members.Nora, name: "Mia" }), "nora", "the chief keeps the chief's face when renamed");
   const k1 = dayState.asks.find((a) => a.title === "Restart the staging API")!;
   assert.equal(askMeta(k1, members["Web app lead"]), "Web app lead · unblocks checking the checkout fix on staging");
@@ -362,6 +364,50 @@ test("an adopted decision's row: a concise title on one line, its full question 
       /(title|question)(\.trim\(\))?\.slice\(0, ?80\)/,
       `${file} never cuts a title by characters`,
     );
+});
+
+test("every asker wears their own face: the chief, a member, a lead and an unknown asker", () => {
+  const { state: dayState } = day("09:00");
+  const members = Object.fromEntries(dayState.members.map((m) => [m.name, m]));
+  assert.deepEqual(askerAvatar(members.Nora), { kind: "face", face: "nora" });
+  assert.deepEqual(askerAvatar({ ...members.Nora, name: "Mia" }), { kind: "face", face: "nora" }, "the chief, renamed");
+  assert.deepEqual(askerAvatar(members.Iris), { kind: "face", face: "iris" });
+  assert.deepEqual(askerAvatar(members.Developer), { kind: "face", face: "developer" });
+  assert.deepEqual(
+    askerAvatar({ ...members.Iris, name: "Researcher", avatar: { initials: "R", color: "teal" } }),
+    { kind: "initials", initials: "R", color: "#2E7E78" },
+    "a member without a designed face wears their own member avatar",
+  );
+  assert.equal(
+    askerAvatar({ ...members.Iris, name: "Nora" }).kind,
+    "initials",
+    "a member named like the chief never gets the chief's face",
+  );
+  assert.deepEqual(askerAvatar(members["Web app lead"]), { kind: "face", face: "web" });
+  assert.deepEqual(askerAvatar(members["Docs lead"]), { kind: "face", face: "docs" });
+  assert.deepEqual(
+    askerAvatar({ ...members["Docs lead"], name: "Handbook lead" }),
+    { kind: "face", face: "docs" },
+    "a renamed lead keeps its project glyph",
+  );
+  assert.deepEqual(
+    askerAvatar({ ...members["Docs lead"], orchestratorProjectId: "harbor", name: "Harbor lead" }),
+    { kind: "face", face: "project" },
+    "a lead of any other project wears the project box",
+  );
+  assert.deepEqual(askerAvatar(undefined), { kind: "unknown" });
+
+  const { state, lead } = withNativeDecision();
+  const tray = render.renderTray(state, at("09:00"));
+  assert.match(tray, /class="team-avatar" data-face="web" aria-hidden="true"><img/, "the renamed Web app lead's globe box");
+  // An asker Team no longer knows (archived, or a damaged record): a neutral disc.
+  const unknown = render.renderTray(
+    { ...state, members: state.members.filter((m) => m.id !== lead.id) },
+    at("09:00"),
+  );
+  assert.match(unknown, /team-avatar-initials" data-face="unknown" aria-hidden="true"><\/span>/);
+  assert.doesNotMatch(unknown, /data-face="nora"/, "never Nora's face for someone else");
+  assert.match(unknown, />Team · boat deletes its stopped sandbox in about 4 days</);
 });
 
 test("a receipt stays 10 s in place while the other rows remain answerable, followed by the Next line's real count", () => {

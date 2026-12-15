@@ -44,6 +44,13 @@
   part always visible; the meta line is one 12/16 line. The full wording of an
   adopted decision (its question and context line) is the row's tooltip and
   accessible label on the tray, Today and the strip.
+- Every Team asker wears their own face (HANDOFF §5): the chief Nora's,
+  specialists their designed face or member avatar, and project leads the
+  graphite lead box with their project's glyph instead of a "P". A renamed
+  lead keeps its glyph through its project; leads of projects without a
+  designed glyph get the box with the sidebar's folder glyph. The Web app and
+  Docs boxes now use their idle art rather than the 55 % "quiet" dim. Only an
+  asker Team doesn't know gets a neutral disc, never Nora's face.
 
 ## 0.3.0 (release candidate, not tagged)
 
