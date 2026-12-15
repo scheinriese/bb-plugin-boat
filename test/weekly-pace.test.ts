@@ -33,7 +33,7 @@ test("weekly pace holds conservation through small reading/reset jitter and clea
 });
 
 test("pace advice has a visible CLI consumer and protocol preserves explicit task choices and review/orchestration", () => {
-  assert.match(quotaLine(quota(45), "claude", start + day), /weekly pace projects 315%.*Codex for flexible implementation.*Claude for orchestration\/reviews/);
+  assert.match(quotaLine(quota(45), "claude", start + day), /weekly pace projects 315%.*keep Claude first.*another Claude account.*before falling back to Codex for flexible implementation.*Claude for orchestration\/reviews/);
   assert.doesNotMatch(quotaLine(quota(45), "claude", start + 4 * day), /pace projects/);
   assert.doesNotMatch(quotaLine({ ...quota(45), provider: "codex" }, "codex", start + day), /pace projects/);
   const protocol = agentsText(defaultSettings());

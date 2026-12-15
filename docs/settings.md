@@ -276,7 +276,8 @@ stays visible until cleared.
 `bb boat relay status` adds advice when Account Pooler provides an explicit
 all-model weekly window and current average usage projects beyond the weekly
 allowance before reset. This can recommend conserving Claude even while its
-percentage is well below the normal cutoff: favor Codex for flexible
+percentage is well below the normal cutoff: keep Claude first by switching to
+another Claude account before using Codex as a fallback for flexible
 implementation, retaining Claude for orchestration/reviews until that cutoff.
 A sustainable pace keeps the preferred agent. This is an advisory decision for
 the orchestrator, not a new automatic routing cutoff or permission for paid
