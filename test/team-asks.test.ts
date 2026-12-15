@@ -569,6 +569,28 @@ test("an older approval without a consent record shows one step, Confirm again i
   assert.doesNotMatch(render.renderStrip(engine.state(), "home-api-lead", Date.parse("2026-11-26T09:00:05Z")), /Confirm again in bb/);
 });
 
+test("an older held send without a consent record shows Confirm again in bb, never a countdown", () => {
+  const { state: replayed } = day("13:10");
+  const send = replayed.asks.find((a) => a.title.startsWith("Book the car service"))!;
+  const grant = replayed.grants.find((g) => g.askId === send.id)!;
+  assert.ok(grant.consent, "the fixture's send was confirmed in bb");
+  // As an older version stored it: held, with no consent record on its grant.
+  const older = { ...replayed,
+    asks: replayed.asks.map((a) => a.id === send.id ? { ...a,
+      answer: { ...a.answer!, provenance: "unverified tap" as const, surface: "tool", consent: null },
+      after: { ...a.after, ranAt: null, heldUntil: "2026-11-26T13:10:30.000Z" } } : a),
+    grants: replayed.grants.map((g) => g.id === grant.id ? { ...g, status: "active" as const, consent: null } : g) };
+  for (const elapsed of [0, 12_000, 30_000]) {
+    const now = at("13:10") + elapsed;
+    for (const html of [render.renderTray(older, now), render.renderStrip(older, send.threadId!, now)]) {
+      assert.equal(once(html, ">Confirm again in bb</button>"), 1, "one step instead");
+      assert.doesNotMatch(html, /Sending in/, "team_grant_use refuses it, so it never counts down");
+      assert.doesNotMatch(html, /team-send-cancel|team-tray-held/);
+    }
+    assert.deepEqual(trayModel(older, now)!.held, []);
+  }
+});
+
 test("no surface shows the words unverified tap", () => {
   for (const file of ["web/team.tsx", "web/team-asks-logic.ts", "lib/team-copy.ts", "contract-consent.ts"])
     assert.doesNotMatch(readFileSync(file, "utf8"), /unverified tap|recorded as unverified/i, file);

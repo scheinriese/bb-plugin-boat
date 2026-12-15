@@ -1,6 +1,6 @@
 // Pure rules for the ask surfaces beside a chat's composer (HANDOFF §3.4–3.6,
 // §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
-import type { Ask, Member, TeamState, YourMoveItem } from "../contract-team";
+import type { Ask, Grant, Member, TeamState, YourMoveItem } from "../contract-team";
 import { needsReconfirm } from "../contract-consent.ts";
 
 /** The tray shows the first three rows; Show all goes to Today. */
@@ -20,9 +20,14 @@ const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
 export const isLiveAsk = (ask: Ask) => LIVE.has(ask.state);
 export const isSendAsk = (ask: Ask) =>
   ["external-send", "submit-personal"].includes(ask.scope?.actionClass ?? "");
-/** The hold remains cancellable until the engine claims the send, even if late. */
-export const isHeldSend = (ask: Ask) =>
-  ask.state === "answered" && !!ask.after.heldUntil && !ask.after.ranAt;
+/**
+ * The hold remains cancellable until the engine claims the send, even if late.
+ * A grant without the owner's consent record never sends (team_grant_use
+ * refuses it), so that row offers "Confirm again in bb" instead of a countdown.
+ */
+export const isHeldSend = (ask: Ask, grants: readonly Grant[]) =>
+  ask.state === "answered" && !!ask.after.heldUntil && !ask.after.ranAt &&
+  !needsReconfirm(ask, grants);
 /** A slow merge or a held send gets its receipt window when the outcome arrives. */
 export const receiptAt = (ask: Ask) =>
   (ask.taskId || isSendAsk(ask)) && ask.after.ranAt
@@ -33,8 +38,8 @@ export const receiptExpiresAt = (ask: Ask) =>
     ? Date.parse(receiptAt(ask)!) + RECEIPT_MS
     : NaN;
 export const showsReceipt = (ask: Ask, now: number) => now < receiptExpiresAt(ask);
-export const heldSeconds = (ask: Ask, now: number) =>
-  isHeldSend(ask)
+export const heldSeconds = (ask: Ask, now: number, grants: readonly Grant[]) =>
+  isHeldSend(ask, grants)
     ? Math.max(0, Math.ceil((Date.parse(ask.after.heldUntil!) - now) / 1000))
     : 0;
 export const isOverdue = (ask: Ask, now: number) =>
@@ -104,8 +109,8 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
   const live = sortAsks(state.asks.filter((a) => isLiveAsk(a) || again(a)), now);
   const receipts = state.asks.filter((a) => showsReceipt(a, now) && !again(a));
   const held = state.asks
-    .map((ask) => ({ ask, seconds: heldSeconds(ask, now) }))
-    .filter((h) => isHeldSend(h.ask));
+    .map((ask) => ({ ask, seconds: heldSeconds(ask, now, state.grants) }))
+    .filter((h) => isHeldSend(h.ask, state.grants));
   // An answered row keeps its place for its receipt; the others stay put.
   const all = sortAsks([...live, ...receipts], now);
   if (!all.length && !held.length) return null;
@@ -130,7 +135,7 @@ export function stripModel(state: TeamState, threadId: string, now: number) {
         (isLiveAsk(a) ||
           needsReconfirm(a, state.grants) ||
           showsReceipt(a, now) ||
-          isHeldSend(a)),
+          isHeldSend(a, state.grants)),
     ),
     now,
   );
@@ -306,7 +311,7 @@ export function yourMoveGroups(
     .filter(
       (a) =>
         !listed.has(a.id) &&
-        (isHeldSend(a) || showsReceipt(a, now) || needsReconfirm(a, state.grants)),
+        (isHeldSend(a, state.grants) || showsReceipt(a, now) || needsReconfirm(a, state.grants)),
     )
     .map((ask) => ({
       key: `ask:${ask.id}`,

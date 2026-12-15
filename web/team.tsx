@@ -20,6 +20,7 @@ import {
 import {
   teamRpcContract,
   type Ask,
+  type Grant,
   type Member,
   type TeamState,
   type Assignment,
@@ -442,12 +443,14 @@ function AskReceipt({
   member,
   actions,
   now,
+  grants,
   reconfirm = false,
 }: {
   ask: Ask;
   member?: Member;
   actions: AskActions;
   now: number;
+  grants: readonly Grant[];
   reconfirm?: boolean;
 }) {
   const label = ask.options.find((o) => o.id === ask.answer?.option)?.label;
@@ -458,8 +461,8 @@ function AskReceipt({
         ? `Chose ${label.split(" · ")[0]}`
         : label
       : "Answered");
-  const held = isHeldSend(ask);
-  const seconds = heldSeconds(ask, now);
+  const held = isHeldSend(ask, grants);
+  const seconds = heldSeconds(ask, now, grants);
   const source = answerSource(ask.answer);
   return (
     <>
@@ -539,7 +542,7 @@ export function AskView({
   if (answered && (surface === "tray" || surface === "today"))
     return (
       <article className="team-ask" data-state="answered" aria-label={askFullText(ask)}>
-        <AskReceipt ask={ask} member={member} actions={actions} now={now} reconfirm={reconfirm} />
+        <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
         {actions.notice && (
           <p role="status" className="team-notice">
             {actions.notice}
@@ -587,7 +590,7 @@ export function AskView({
           {reconfirm && <Reconfirm actions={actions} />}
         </>
       ) : answered ? (
-        <AskReceipt ask={ask} member={member} actions={actions} now={now} reconfirm={reconfirm} />
+        <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
       ) : ask.state === "open" ? (
         <AskButtons ask={ask} member={member} actions={actions} />
       ) : (
@@ -623,7 +626,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             <AskConfirm ask={ask} actions={actions} />
           </>
         ) : ask.state === "answered" ? (
-          <AskReceipt ask={ask} member={member} actions={actions} now={now} reconfirm={reconfirm} />
+          <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
         ) : ask.state === "verifying" ? (
           <>
             <p className="team-strip-context">
@@ -674,7 +677,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
 function useTeamTick(state: TeamState) {
   const [, bump] = useState(0);
   const now = teamClock();
-  const held = state.asks.some(isHeldSend);
+  const held = state.asks.some((a) => isHeldSend(a, state.grants));
   const upcoming = state.asks
     .flatMap((a) => [
       receiptExpiresAt(a),
