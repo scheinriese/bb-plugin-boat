@@ -12,7 +12,8 @@ import { memoryStore } from "../fakes.ts";
 import { replayDay } from "./team-day.ts";
 
 const day = (hhmm: string) => `2026-11-26T${hhmm}:00.000Z`;
-const task = (fields: Partial<YourMoveTask> & Pick<YourMoveTask, "id" | "title">): YourMoveTask => ({
+/** An open task as the overview board sees it: working unless the fields say otherwise. */
+export const task = (fields: Partial<YourMoveTask> & Pick<YourMoveTask, "id" | "title">): YourMoveTask => ({
   role: "implement",
   threadId: `chat-${fields.id}`,
   orchestratorThreadId: null,

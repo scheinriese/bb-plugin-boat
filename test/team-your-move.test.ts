@@ -7,10 +7,11 @@ import {
   collectYourMove,
   decisionOptions,
   expiredSignIn,
+  refusedAccess,
   type YourMoveDecision,
 } from "../src/team/your-move.ts";
 import { decisionAnswer, decisionRecommended } from "../decision-choice.ts";
-import { yourMoveScene } from "./fixtures/team-your-move.ts";
+import { task, yourMoveScene } from "./fixtures/team-your-move.ts";
 import { nativeAskText } from "../src/team/native-ask.ts";
 import {
   stripModel,
@@ -253,26 +254,79 @@ test("the Nora tile, the nav badge and Today count the same rows", () => {
   );
 });
 
-test("an expired sign-in is read from the words of a task's error, never from other failures", () => {
+test("an expired sign-in is read from a provider's own sign-in words, never from other failures", () => {
   for (const error of [
     "OAuth token has expired. Please run /login",
     "Invalid API key · Please run /login",
-    "Error: 401 Unauthorized",
+    'API Error: 401 {"type":"authentication_error"} · Please run /login',
     "Not logged in",
+    "Your access token could not be refreshed. Please sign in again.",
+    "Not logged in. Run `codex login` first.",
   ])
     assert.equal(expiredSignIn(error), "Sign-in expired", error);
-  assert.equal(
-    expiredSignIn("GitHub token expired: run gh auth login"),
-    "GitHub sign-in expired",
-  );
+  for (const error of [
+    "To get started with GitHub CLI, please run: gh auth login",
+    "You are not logged into any GitHub hosts.",
+  ])
+    assert.equal(expiredSignIn(error), "GitHub sign-in expired", error);
+  // A bare 401, unauthorized or authentication failure can be a repository
+  // refusing access: never "Sign-in expired", but refused access.
+  for (const error of [
+    "Error: 401 Unauthorized",
+    "HTTP 401",
+    "unauthorized: the token can't read acme/web",
+    "remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/acme/web.git/'",
+    "remote: Permission to acme/web.git denied to a bot. The requested URL returned error: 403",
+    "gh: Bad credentials (HTTP 401)",
+    "git@github.com: Permission denied (publickey).",
+  ]) {
+    assert.equal(expiredSignIn(error), null, error);
+    assert.equal(refusedAccess(error), true, error);
+  }
   for (const error of [
     null,
     "",
     "Tests failed",
     "The sandbox ran out of disk",
     "Merge conflict in src/app.ts",
-  ])
+    "Login page test expired after 30 s",
+  ]) {
     assert.equal(expiredSignIn(error), null, String(error));
+    assert.equal(refusedAccess(error), false, String(error));
+  }
+});
+
+test("refused access shows as Needs access only when the task stopped on it, without the error", () => {
+  const { sources, member } = mixed();
+  const docs = member("Docs lead").homeThreadId;
+  const items = collectYourMove({
+    ...sources,
+    tasks: [
+      ...sources.tasks!,
+      task({
+        id: "t_docs_deploy",
+        title: "Deploy the docs preview",
+        orchestratorThreadId: docs,
+        broken: true,
+        label: "Broken",
+        error: "remote: Permission to acme/docs.git denied to a bot. The requested URL returned error: 403",
+      }),
+      // A 401 a running task got past waits on nobody.
+      task({
+        id: "t_docs_fetch",
+        title: "Fetch the docs analytics",
+        orchestratorThreadId: docs,
+        error: "Error: 401 Unauthorized",
+      }),
+    ],
+  });
+  const row = byKey(items, "blocker:task:t_docs_deploy")!;
+  assert.equal(row.title, "Needs access: Deploy the docs preview");
+  assert.equal(row.detail, "It stopped when access was refused. Open its chat to see what it needs.");
+  assert.equal(row.asker, "Docs lead");
+  assert.ok(!JSON.stringify(row).includes("acme/docs.git"));
+  assert.equal(byKey(items, "blocker:task:t_docs_fetch"), undefined);
+  assert.ok(!items.some((i) => i.title.startsWith("Sign-in expired: Deploy")));
 });
 
 test("A decision row offers the overview card's options and recommendation, or Open without options", () => {

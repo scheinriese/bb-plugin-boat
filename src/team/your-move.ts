@@ -92,23 +92,40 @@ export const SIGN_IN_CHECKS = new Set([
 
 /**
  * A task that stopped because a sign-in ran out: the owner signs in again,
- * nobody else can. Null for any other failure. Words only, never the error
- * itself (errors can carry ids and paths).
+ * nobody else can. Only a provider's own sign-in words count (Claude Code's
+ * "Please run /login", "OAuth token has expired", "codex login", gh's "gh auth
+ * login"): a bare 401, "unauthorized" or "authentication failed" can be a
+ * repository refusing access, which isn't a sign-in (see refusedAccess). Null
+ * for anything else. Words only, never the error itself (errors can carry ids
+ * and paths).
  */
 export function expiredSignIn(error: string | null): string | null {
   if (!error) return null;
-  if (
-    /github/i.test(error) &&
-    /expired|not (logged|signed) in|gh auth login/i.test(error)
-  )
+  if (/gh auth login|not logged in(to)? (to )?any github hosts?/i.test(error))
     return "GitHub sign-in expired";
   if (
-    /not (logged|signed) in|please (run )?\/login|oauth token (has )?expired|sign(ed)?[- ]?in (has )?expired|login (has )?expired|authentication (failed|error)|invalid api key|\b401\b|unauthori[sz]ed/i.test(
+    /please (run )?\/login|oauth token (has )?expired|\b(claude|codex) (auth )?login\b|not (logged|signed) in\b|(sign|log)(ged)?[- ]?in (has )?expired|(sign|log) in again/i.test(
       error,
     )
   )
     return "Sign-in expired";
   return null;
+}
+
+/**
+ * A task that stopped on refused access that isn't a provider sign-in: a
+ * repository or service said 401, 403, unauthorized, forbidden, permission
+ * denied or authentication failed. The owner grants access; the row says so
+ * without echoing the error.
+ */
+export function refusedAccess(error: string | null): boolean {
+  return (
+    !!error &&
+    expiredSignIn(error) === null &&
+    /\b40[13]\b|unauthori[sz]ed|forbidden|permission denied|access denied|not authori[sz]ed|authentication (failed|error|required)|bad credentials|invalid (api key|token|credentials)|could not read username/i.test(
+      error,
+    )
+  );
 }
 
 /**
@@ -143,7 +160,8 @@ export function decisionOptions(decision: YourMoveDecision): {
  * - an open Harbormaster decision that no Team ask adopted;
  * - a task Ready to review with work to ship (Ship) or a pull request (Merge);
  * - a task whose status needs the owner (a provider key, logins left behind,
- *   a rental choice) or that stopped on an expired sign-in;
+ *   a rental choice), or that stopped on an expired sign-in or on refused
+ *   access;
  * - setup blockers passed in (a missing sign-in).
  *
  * Dedupe: a decision any Team ask adopted (legacyDecisionId) shows as that ask.
@@ -301,16 +319,21 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       });
       continue;
     }
+    // Only a task that stopped on it: access trouble a running task got past
+    // doesn't wait on the owner.
     const signIn = task.broken ? expiredSignIn(task.error) : null;
-    if (task.needsYou || signIn) {
+    const access = task.broken && !task.needsYou && refusedAccess(task.error);
+    if (task.needsYou || signIn || access) {
       items.push({
         ...row,
         key: `blocker:task:${task.id}`,
         kind: "blocker",
-        title: `${signIn ?? task.label}: ${task.title}`,
+        title: `${signIn ?? (access ? "Needs access" : task.label)}: ${task.title}`,
         detail: signIn
           ? "Sign in again, then continue the task."
-          : (task.reason ?? null),
+          : access
+            ? "It stopped when access was refused. Open its chat to see what it needs."
+            : (task.reason ?? null),
         open: task.threadId ? "thread" : "task",
       });
     }
