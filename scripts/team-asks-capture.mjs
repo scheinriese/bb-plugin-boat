@@ -28,6 +28,12 @@ try {
     ["tray-receipt", 1600, "dark", false],
     ["tray-many", 1600, "dark", false],
     ["tray-folded", 1600, "dark", false],
+    ["tray-reconfirm", 1600, "dark", false],
+    ["tray-ship-confirm", 1600, "dark", false],
+    ["tray-ship-confirm", 1600, "light", false],
+    ["tray-ship-confirm", 390, "dark", false],
+    ["tray-ship-held", 1600, "dark", false],
+    ["tray-ship-failed", 1600, "dark", false],
     ["strip", 1600, "dark", false],
     ["strip", 1600, "light", false],
     ["tray", 390, "dark", false],
@@ -88,6 +94,7 @@ try {
             : null,
         },
         composerVisible: composer ? box(composer).bottom <= innerHeight + 1 && box(composer).height > 40 : null,
+        trayText: tray?.textContent ?? "",
       };
     });
     const name = `${scene}-${theme}-${width}${card ? "-card" : ""}`;
@@ -116,6 +123,15 @@ try {
       }
       if (scene === "tray-many") assert.ok(facts.tray.showAll, "Show all after three");
       if (scene === "tray-folded") assert.equal(facts.tray.rows, 0);
+      // The steps that replace a typed approval (SPEC §5.10, §5.11).
+      const says = {
+        "tray-reconfirm": /Confirm again in bb/,
+        "tray-ship-confirm": /Fix the checkout total rounding · 3 commits onto main · head 3f9c2e1/,
+        "tray-ship-held": /Shipping in 18 s[\s\S]*Merging in 18 s|Merging in 18 s[\s\S]*Shipping in 18 s/,
+        "tray-ship-failed": /failed 09:00: its commits conflict with the latest main/,
+      }[scene];
+      if (says) assert.match(facts.trayText, says, `${name}: shows its step`);
+      if (scene === "tray-reconfirm") assert.doesNotMatch(facts.trayText, /Sending in/, `${name}: no countdown without a consent record`);
     }
     if (scene === "strip") {
       assert.equal(facts.trays, 0, `${name}: a blocked chat never shows the global tray`);

@@ -17,6 +17,15 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-folded": "14:30",
   // Quiet enough that the older approval is one of the three rows shown.
   "tray-reconfirm": "09:00",
+  "tray-ship-confirm": "09:00",
+  "tray-ship-held": "09:00",
+  "tray-ship-failed": "09:00",
+};
+/** How far past the replayed moment a scene is drawn (a hold 12 s in, a receipt 2 s old). */
+const SCENE_OFFSETS: Record<string, number> = {
+  "tray-receipt": 3000,
+  "tray-ship-held": 12_000,
+  "tray-ship-failed": 2000,
 };
 export const TEAM_PREVIEW_SCENES = [
   "ask-nora",
@@ -35,6 +44,9 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-send",
   "tray-send-crowded",
   "tray-reconfirm",
+  "tray-ship-confirm",
+  "tray-ship-held",
+  "tray-ship-failed",
   "strip",
   "confirm",
 ];
@@ -65,7 +77,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     );
   if (moves) now = new Date(moves.now());
   // The surfaces read the replayed moment (receipts last 10 s after 11:15).
-  const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (scene === "tray-receipt" ? 3000 : 0);
+  const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (SCENE_OFFSETS[scene] ?? 0);
   setTeamClock(() => moment);
   const folded = scene === "tray-folded";
   (globalThis as { sessionStorage?: unknown }).sessionStorage = {
@@ -102,6 +114,53 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     engine.store.put("grant", { ...grant, consent: null }, grant.revision);
     const answered = engine.store.get("ask", ask.id);
     engine.store.put("ask", { ...answered, answer: { ...answered.answer!, provenance: "unverified tap", surface: "tool", consent: null } }, answered.revision);
+  }
+  if (scene.startsWith("tray-ship-")) {
+    // Fictional: a lead's one-task, one-use ship ask. Its confirm shows what
+    // the plugin read in the sandbox, never the agent's words (SPEC §5.10).
+    const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+    const ask = engine.createAsk({
+      memberId: lead.id,
+      verb: "Approve",
+      title: "Ship the checkout rounding fix to main",
+      unblocks: "Shipping the checkout fix",
+      secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push the task's commits to main. It can't be undone.", tier: "confirm" }],
+      scope: { actionClass: "ship", targets: ["t_checkout"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+      confirmLabel: "Ship to main",
+    });
+    const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
+    const read = engine.recordWork(chosen.id, chosen.revision, [{
+      taskId: "t_checkout",
+      title: "Fix the checkout total rounding",
+      baseBranch: "main",
+      source: "sandbox",
+      readAt: now.toISOString(),
+      repos: [{ path: "/workspace/web", head: "3f9c2e1a7b5d4c6e8f0a1b2c3d4e5f6a7b8c9d0e", base: "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c", branch: "boat/checkout-rounding", commits: 3 }],
+    }]);
+    if (scene !== "tray-ship-confirm") {
+      tapConfirm(engine, read.id, read.revision, engine.openConfirm(read.id, read.revision).confirmToken);
+      if (scene === "tray-ship-held") {
+        engine.holdEffect(ask.id);
+        // A pull request's merge approved from its Review ask, waiting out its own hold.
+        const merge = engine.createAsk({
+          memberId: lead.id,
+          taskId: "t_pricing",
+          threadId: lead.homeThreadId,
+          verb: "Review",
+          title: "Review and merge the pricing table fix",
+          unblocks: "Merging it",
+          secondary: "Not now",
+          options: [{ id: "merge", label: "Merge", effect: "Merge the pull request", tier: "confirm" }],
+        });
+        tapAnswer(engine, { askId: merge.id, revision: merge.revision, option: "merge", text: "", surface: "tray" });
+        engine.holdEffect(merge.id);
+      } else {
+        const grant = engine.store.list("grant").find((g) => g.askId === ask.id)!;
+        engine.useGrant(grant.id, lead.id, "ship", "t_checkout");
+        engine.effectFailed(ask.id, lead.id, "its commits conflict with the latest main");
+      }
+    }
   }
   if (today)
     engine.store.saveSetting("beforeTeam", [
