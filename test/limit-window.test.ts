@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { notificationText } from "../src/format.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, classifyWindow, limitAdvice, limitHitText, mergeWindows, readingText, resetClock } from "../src/limit-window.ts";
+import { isHarnessLimitNotice } from "../src/limit-notice.ts";
 import { createLimitTracker, limitWindowFromErrorText, limitWindowFromTurnFailure } from "../src/limits.ts";
 import { applyLimitFlags, quotaLine, type AgentQuota, type Quotas } from "../src/quota.ts";
 import { TaskError } from "../src/service.ts";
@@ -351,6 +352,95 @@ async function settled(env: ReturnType<typeof makeService>) {
   }
 }
 
+// Every harness notice format the tests and fixtures contain, with leading or trailing whitespace and reset suffixes.
+const NOTICES = [
+  "You've hit your limit · resets 6pm",
+  "  You've hit your session limit ∙ resets 6pm  ",
+  "You've hit your weekly limit · resets Dec 16, 3am (UTC)",
+  "5-hour limit reached ∙ resets 6pm\n",
+  "Claude AI usage limit reached|1765000000",
+  "Claude AI usage limit reached|1794441600",
+  "Claude usage limit reached, resets at 5pm",
+  "Codex usage limit reached, resets at 6pm",
+  "Codex usage limit reached",
+  "Claude weekly limit reached",
+  "Claude 5-hour limit reached, resets at 5pm",
+  "You've hit your usage limit. Try again in 2 days 3 hours 12 minutes.",
+  "You've hit your usage limit. Try again at 8pm.",
+  "You've hit your usage limit.",
+  "You've hit your limit.",
+  "You're out of extra usage. Your spend limit was reached.",
+  "Usage limit reached; waiting for reset",
+  "Usage limit reached. Wait for reset.",
+  "Your limit will reset at 5pm",
+  "You have hit your 5-hour limit — try again in 2 hours.",
+  "Session limit reached - resets 6pm (Europe/Berlin)",
+  "out of credits",
+];
+
+// Ordinary answers that mention a limit, at the start or anywhere.
+const NOT_NOTICES = [
+  "Weekly limit reached banner now shows on the billing page.",
+  "Weekly limit reached. Fixed.",
+  "Session limit reached messages are now logged.",
+  "Added a 'Usage limit reached' banner to the billing page.",
+  "Now shows when users hit your limit on the free plan.",
+  "Added a 'Weekly limit reached' banner to the billing page.",
+  "Added a 'Session limit reached' banner to the billing page.",
+  "Added a '5-hour limit reached' banner to the billing page.",
+  "Added a weekly limit setting.",
+  "Moved the session limit check into middleware.",
+  "Documented the 5-hour limit in the README.",
+  "You've hit your limit · resets 6pm. Fixed the bug.",
+  "Usage limit reached, so I stopped.",
+  "Try again in 2 hours.",
+];
+
+test("only a whole answer that is a harness limit notice counts as one", () => {
+  for (const notice of NOTICES) assert.equal(isHarnessLimitNotice(notice), true, JSON.stringify(notice));
+  for (const answer of NOT_NOTICES) assert.equal(isHarnessLimitNotice(answer), false, answer);
+  assert.equal(isHarnessLimitNotice(""), false);
+  assert.equal(isHarnessLimitNotice(`You've hit your limit · resets 6pm ${"and ".repeat(100)}`), false, "too long for a notice");
+});
+
+test("headless: a notice as the whole answer hands over; an answer that mentions a limit doesn't", async () => {
+  for (const [answer, handover] of [...NOTICES.map((text) => [text, true] as const), ...NOT_NOTICES.map((text) => [text, false] as const)]) {
+    for (const status of ["finished", "failed"] as const) {
+      const env = makeService();
+      const { task } = await env.service.launchTask(brief, 5_000);
+      // A failed turn without an error text: only the answer can say it was a limit.
+      env.boat.finish(task.conversationId!, answer, status);
+      await settled(env);
+      assert.equal(env.store.get(task.id)!.provider, handover ? "codex" : "claude", `${status}: ${JSON.stringify(answer)}`);
+      if (!handover) assert.equal(env.store.events(task.id, 30).some((event) => event.kind === "failover"), false, answer);
+    }
+  }
+});
+
+test("chat: a notice as the whole answer hands over; an answer that mentions a limit doesn't", async () => {
+  for (const [answer, handover] of [...NOTICES.map((text) => [text, true] as const), ...NOT_NOTICES.map((text) => [text, false] as const)]) {
+    const env = makeService({ chat: true });
+    const { task } = await env.service.launchTask({ ...brief, tier: "review", role: "custom", title: "Audit" }, 5_000);
+    await env.service.sweep();
+    env.chat.finish(task.threadId!, answer, "error");
+    await env.service.sweep();
+    assert.equal(env.store.get(task.id)!.provider, handover ? "codex" : "claude", JSON.stringify(answer));
+    if (!handover) {
+      assert.equal(env.store.events(task.id, 30).some((event) => event.kind === "failover"), false, answer);
+      assert.equal(env.store.get(task.id)!.status, "failed", "it stops with its error instead");
+    }
+  }
+});
+
+test("chat: a notice that names its window gives the handover that window", async () => {
+  const env = makeService({ chat: true });
+  const { task } = await env.service.launchTask({ ...brief, tier: "review", role: "custom", title: "Audit" }, 5_000);
+  await env.service.sweep();
+  env.chat.finish(task.threadId!, "Claude 5-hour limit reached, resets at 5pm", "error");
+  await env.service.sweep();
+  assert.match(env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text, /^Claude reached its 5-hour limit; continued on Codex/);
+});
+
 test("a harness limit notice that is the turn's whole answer hands the task over, with its window when it names one", async () => {
   for (const [answer, expected] of [
     ["You've hit your session limit", /^Claude hit a usage limit \(window unknown\); continued on Codex/],
@@ -369,20 +459,3 @@ test("a harness limit notice that is the turn's whole answer hands the task over
   }
 });
 
-test("a short ordinary answer that mentions a limit is not a limit notice", async () => {
-  for (const answer of [
-    "Added a weekly limit setting.",
-    "Moved the session limit check into middleware.",
-    "Documented the 5-hour limit in the README.",
-    "Added a 'Weekly limit reached' banner to the billing page.",
-    "Added a 'Session limit reached' banner to the billing page.",
-    "Added a '5-hour limit reached' banner to the billing page.",
-  ]) {
-    const env = makeService();
-    const { task } = await env.service.launchTask(brief, 5_000);
-    env.boat.finish(task.conversationId!, answer);
-    await settled(env);
-    assert.equal(env.store.get(task.id)!.provider, "claude", answer);
-    assert.equal(env.store.events(task.id, 30).some((event) => event.kind === "failover"), false, answer);
-  }
-});

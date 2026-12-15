@@ -1,3 +1,4 @@
+import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
@@ -384,11 +385,6 @@ function trustText(trust: ChatTrust): string {
 }
 const USAGE_LIMIT_PATTERN =
   /usage limit|rate[ -]?limit|limit reached|quota|out of credits|credit balance|too many requests|\b429\b|hit your (usage )?limit/i;
-// What a harness prints as a turn's whole answer when a limit stops it. The first alternatives are the original
-// ones; the session, weekly and N-hour notices ("You've hit your session limit", "5-hour limit reached") must
-// open the answer, or an ordinary answer that quotes one ("Added a 'Weekly limit reached' banner") would hand the task over.
-const LIMIT_NOTICE_PATTERN =
-  /usage limit reached|hit your (usage )?limit|limit will reset|out of (extra )?usage|out of credits|^\s*(?:(?:Claude(?: AI)?|You've|You have) )?(?:hit your (?:session |weekly |(?:\d+|five)-hour )?limit|(?:session|weekly|(?:\d+|five)-hour) limit reached)\b/i;
 const STALE_STARTING_MS = 20 * 60_000;
 
 function slug(text: string): string {
@@ -6249,7 +6245,9 @@ export class BoatService {
       const reason = hint?.error?.trim() || (fresh ? text.trim().split("\n").at(-1) ?? "" : "");
       const disconnected=task.sandboxProvider==="ownmac" && /disconnect|offline|unreachable|connection (?:lost|closed)|host.*(?:lost|gone)/i.test(reason);
       if (disconnected) await this.tellOwnMacDisconnect(task);
-      if (!disconnected && USAGE_LIMIT_PATTERN.test(`${hint?.error ?? ""}\n${fresh ? text : ""}`) && (await this.chatFailover(task, reason || "usage limit", hint?.error ?? null))) return true;
+      // bb's error text may say "limit" in many ways; the chat's answer counts only when all of it is a harness limit notice.
+      const notice = fresh && isHarnessLimitNotice(text);
+      if (!disconnected && (USAGE_LIMIT_PATTERN.test(hint?.error ?? "") || notice) && (await this.chatFailover(task, reason || "usage limit", hint?.error ?? (notice ? text : null)))) return true;
       // A provider Bad Request right after a steer: one automatic retry, and no notice while it runs.
       const retry = disconnected ? "none" : await this.retryAfterSteer(task, now);
       if (retry === "retried") return true;
@@ -6420,18 +6418,18 @@ export class BoatService {
     const failedEvent = events.filter((event) => event.type === "prompt" && event.status === "failed").at(-1);
     const nowIso = new Date().toISOString();
     const guard = { promptId: task.promptId };
-    // A failed turn that mentions limits, or a short "finished" turn whose
-    // whole answer is a harness limit notice (Claude Code prints one).
-    const limitHit =
-      (status === "failed" && USAGE_LIMIT_PATTERN.test(`${failedEvent?.error ?? ""}\n${text}`)) ||
-      (status === "finished" && text.length < 400 && LIMIT_NOTICE_PATTERN.test(text));
+    // A failed turn whose error mentions limits, or a failed or "finished" turn
+    // whose whole answer is a harness limit notice (Claude Code prints one).
+    // An answer that only mentions a limit never counts.
+    const notice = (status === "finished" || status === "failed") && isHarnessLimitNotice(text);
+    const limitHit = (status === "failed" && USAGE_LIMIT_PATTERN.test(failedEvent?.error ?? "")) || notice;
     if (limitHit) {
       if ((await this.settings()).relay.paidClaudeHeadless) await this.hooks.usageRefused?.(task.provider);
       const switched = await this.failover(
         task,
         `${failedEvent?.error ?? ""}\n${text}`.trim(),
         // A harness notice that is the turn's whole answer is the provider's wording, so it may name the window; any other answer never does.
-        failedEvent?.error ?? (status === "finished" ? text : null),
+        failedEvent?.error ?? (notice ? text : null),
       );
       if (switched !== null) return true;
     }

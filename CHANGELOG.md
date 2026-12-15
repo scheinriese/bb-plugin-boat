@@ -21,7 +21,10 @@
   whole answer is a harness limit notice. The weekly pace advice also keeps
   Claude first. A harness notice such as "You've hit your session limit" or
   "5-hour limit reached" as a turn's whole answer now triggers the handover
-  too.
+  too. An answer counts as a limit notice only when all of it is one (with an
+  optional reset time), so an ordinary answer that mentions a limit, such as
+  "Added a 'Usage limit reached' banner", no longer hands the task over and
+  drops the answer.
 
 - Restore typecheck compatibility with plugin SDK 0.6.205 while retaining
   support for 0.6.104, 0.6.132 and 0.6.157. Keep context card headings and
