@@ -131,6 +131,25 @@ test("nothing an agent can do confirms a grant: a choice waiting for confirm, a 
   assert.match(JSON.stringify(guard(engine, web.id)), /wasn't confirmed by the owner/);
 });
 
+test("a chief's ask for a lead carries the lead's grant, not the chief's or another lead's", () => {
+  const { engine, web, docs, chief } = setup();
+  // What team_create_ask records for the chief asking for the web lead.
+  const ask = confirmInTray(engine, shipAsk(engine, web));
+  assert.equal(ask.threadId, "home-web");
+  assert.ok(guard(engine, web.id).ok);
+  assert.equal(guard(engine, chief.id).ok, false);
+  assert.equal(guard(engine, docs.id).ok, false);
+  // A scope can't name a member other than the asking one.
+  assert.throws(
+    () => shipAsk(engine, chief, { scope: { actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], uses: 1, expiresAt: "2026-12-16T09:00:00Z" } }),
+    /Scope must name the asking member/,
+  );
+  // The owner's confirm wakes the lead with a labelled relay; the grant, not the relay, is consent.
+  const relay = engine.store.list("receipt").find((r) => r.threadId === "home-web" && r.text.includes(ask.id));
+  assert.ok(relay);
+  assert.ok(relay.text.includes(CONSENT));
+});
+
 test("the blocked guard's hint asks for a scoped Approve ask, never a typed line", () => {
   const { web } = setup();
   const hint = scopedAskHint(web, { id: TASK });

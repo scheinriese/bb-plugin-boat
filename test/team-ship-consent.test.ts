@@ -183,3 +183,32 @@ test("Team on: one tray tap lets the lead's boat_ship ship once, spends the gran
   // Used up: the next ship needs a new approval.
   assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /used, expired or revoked/);
 });
+
+test("Team on: the chief's ask for a lead lets that lead ship from the CLI; a newer turn needs a new tap", async (t) => {
+  const e = await setup(t);
+  // Another lead can't ask for this one; the chief can.
+  const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id), { threadId: "home-chief" });
+  const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  assert.equal(ask.memberId, e.lead.id);
+  assert.equal(ask.threadId, "thr_orch", "the ask shows in the lead's strip");
+  assert.match(e.text(await e.harness.callAgentTool("team_create_ask", { ...e.ask(e.chief.id), scope: { ...e.ask(e.chief.id).scope, members: [e.chief.id] } }, { threadId: "thr_orch" })), /Ask as yourself/);
+  await e.approveInTray(ask.id);
+  // The work changes after the approval: a follow-up turn (a conflict's rebase is one).
+  assert.equal((await e.harness.runCli(["task", "followup", e.task.id, "--message", "Update the CHANGELOG entry."], { threadId: "thr_orch" })).exitCode, 0);
+  e.finishAll();
+  await e.harness.runCli(["task", "show", e.task.id, "--refresh"]);
+  await e.reported(e.task.id, 2);
+  e.setOutline([...e.outline(), e.report(2)]);
+  const stale = await e.harness.runCli(["task", "ship", e.task.id], { threadId: "thr_orch" });
+  assert.notEqual(stale.exitCode, 0);
+  assert.match(`${stale.stdout}${stale.stderr}`, /predates the task's latest turn/);
+  assert.equal((await e.grants(ask.id))[0].usesLeft, 1);
+  // A fresh ask for the new work, one tap, and the lead ships.
+  const again = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id, "Ship the sticky header again"), { threadId: "home-chief" });
+  const { ask: fresh } = JSON.parse((again as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  await e.approveInTray(fresh.id);
+  const shipped = await e.harness.runCli(["task", "ship", e.task.id], { threadId: "thr_orch" });
+  assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
+  assert.match(shipped.stdout, /Shipped 2 commits to master \(abcdef1\)/);
+  assert.equal((await e.grants(fresh.id))[0].usesLeft, 0);
+});

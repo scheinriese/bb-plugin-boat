@@ -1089,6 +1089,12 @@ export class TeamEngine {
       state: a.verb === "Do" && allowed ? "verifying" : "answered",
       answer,
     });
+    // A grant with no assignment to resume still wakes its member, so the
+    // guarded action can run. The relay is labelled; only the grant counts.
+    if (a.scope && allowed && !a.assignmentId) {
+      const home = this.store.get("member", a.memberId).homeThreadId;
+      if (home) this.queueDecisionAnswer(next, home);
+    }
     if (a.assignmentId && next.state === "answered") {
       const work = this.store.get("assignment", a.assignmentId);
       if (work.status !== "closed") {

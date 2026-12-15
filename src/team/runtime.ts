@@ -553,13 +553,16 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat.",
+    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat. The chief may ask for a project lead with that lead's memberId, so the owner's one tray tap gives the lead's guard (boat_ship) its grant.",
     askInputSchema,
     (v, t) => {
       const m = actor(t);
-      if (v.memberId !== m.id) throw new Error("Ask as yourself");
-      if (v.assignmentId) engine.owned(v.assignmentId, m.id);
+      // Only the chief asks for someone else, and only for a current project lead.
+      const asker = v.memberId === m.id ? m : m.kind === "lead" ? engine.store.list("member").find((x) => x.id === v.memberId && x.kind === "project-lead" && x.status === "active") : undefined;
+      if (!asker) throw new Error("Ask as yourself (the chief may also ask for an active project lead)");
+      if (v.assignmentId) engine.owned(v.assignmentId, asker.id);
       const result = engine.createAsk(v);
+      if (asker !== m) engine.store.event(result.id, "asked-for", m.id, engine.at(), { memberId: asker.id });
       return { ask: result, link: `ask/${result.id}` };
     },
   );
