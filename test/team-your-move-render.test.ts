@@ -272,8 +272,17 @@ test("rows whose buttons don't fit beside the title put them under it; the CSS l
     assert.ok(at >= 0, selector);
     return css.slice(at, css.indexOf("}", at));
   };
-  assert.match(rule(".team-page .team-ask[data-move]"), /display: grid;[\s\S]*grid-template-columns: minmax\(0, 1fr\) auto;/);
-  assert.match(rule('.team-page .team-ask[data-move][data-actions="below"] > .team-actions'), /grid-column: 1 \/ -1;/);
+  // The layout follows the Your move column's own width, not the window's:
+  // buttons go under the text unless the column is at least 520 px wide, and
+  // even then the text keeps 260 px. No viewport rule moves them.
+  assert.match(rule(".team-page .team-move"), /container: team-move \/ inline-size;/);
+  assert.match(rule(".team-page .team-ask[data-move]"), /display: grid;[\s\S]*grid-template-columns: minmax\(0, 1fr\);/);
+  const at = css.indexOf("@container team-move (min-width: 520px) {");
+  assert.ok(at >= 0, "the container query");
+  const wide = css.slice(at, css.indexOf("\n}\n", at));
+  assert.match(wide, /\.team-page \.team-ask\[data-move\]:not\(\[data-actions="below"\]\) \{\s*grid-template-columns: minmax\(260px, 1fr\) auto;/);
+  for (const media of css.match(/@media[^{]*\{[\s\S]*?\n\}/g) ?? [])
+    assert.ok(!/\[data-move\]( > |\S* > )\.team-(actions|ask-heading)/.test(media), media);
   const button = rule(".team-page .team-ask[data-move] .team-actions button");
   for (const declaration of ["white-space: normal", "height: auto", "max-width: 100%", "text-align: start"])
     assert.ok(button.includes(declaration), declaration);

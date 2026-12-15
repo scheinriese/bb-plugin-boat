@@ -662,15 +662,21 @@
 .team-move-lead button[aria-expanded="true"] .team-move-chevron {
   transform: rotate(90deg);
 }
-/* A row is a grid: the text, then its buttons in a column of their own, so a
-   long title gives way (with an ellipsis) and buttons never cover it. Rows
-   whose buttons don't belong beside the title (data-actions="below": a
+/* Your move lays its rows out by the column's own width, not the window's:
+   beside the rail on a laptop the column is only about 260-450 px wide. */
+.team-page .team-move {
+  container: team-move / inline-size;
+}
+/* A row is a grid. In a narrow column the buttons go under the text, as on
+   the phone. From 520 px a row with one or two buttons puts them in a column
+   of their own, and the text keeps at least 260 px, so the title (shortened
+   with an ellipsis) stays readable and buttons never cover it or "· due".
+   Rows whose buttons don't belong beside the title (data-actions="below": a
    decision's options, Decide and free-text asks, a confirmation, more than
-   two buttons) put them under the text, as on the phone. Anything else in a
-   row spans both columns. */
+   two buttons) keep them under the text at any width. */
 .team-page .team-ask[data-move] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   column-gap: 16px;
   align-items: start;
   min-height: 0;
@@ -679,24 +685,26 @@
   grid-column: 1 / -1;
 }
 .team-page .team-ask[data-move] > .team-ask-heading {
-  grid-column: 1;
-  grid-row: 1;
   padding-right: 0;
 }
 .team-page .team-ask[data-move] > .team-actions {
-  grid-column: 2;
-  grid-row: 1;
   position: static;
-  margin: 0;
+  margin: 10px 0 0 30px;
   padding: 0;
 }
-.team-page .team-ask[data-move][data-actions="below"] > .team-ask-heading {
-  grid-column: 1 / -1;
-}
-.team-page .team-ask[data-move][data-actions="below"] > .team-actions {
-  grid-column: 1 / -1;
-  grid-row: auto;
-  margin: 10px 0 0 30px;
+@container team-move (min-width: 520px) {
+  .team-page .team-ask[data-move]:not([data-actions="below"]) {
+    grid-template-columns: minmax(260px, 1fr) auto;
+  }
+  .team-page .team-ask[data-move]:not([data-actions="below"]) > .team-ask-heading {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .team-page .team-ask[data-move]:not([data-actions="below"]) > .team-actions {
+    grid-column: 2;
+    grid-row: 1;
+    margin: 0;
+  }
 }
 /* Buttons wrap instead of running off the row (a decision's long option). */
 .team-page .team-ask[data-move] .team-actions button {
@@ -757,16 +765,6 @@
 @media (prefers-reduced-motion: reduce) {
   .team-move-chevron {
     transition: none;
-  }
-}
-@media (max-width: 800px) {
-  .team-page .team-ask[data-move] > .team-ask-heading {
-    grid-column: 1 / -1;
-  }
-  .team-page .team-ask[data-move] > .team-actions {
-    grid-column: 1 / -1;
-    grid-row: auto;
-    margin: 10px 0 0 30px;
   }
 }
 @media (max-width: 640px) {
