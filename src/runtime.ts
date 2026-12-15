@@ -782,16 +782,18 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (task.finishedAt === null || task.notifiedAt === null || task.notifiedAt < task.finishedAt) {
       return { ok: false, reason: "the task's latest turn hasn't been reported in this chat yet" };
     }
-    let items: { preview: string }[];
+    let items: { preview: string; relayed: boolean }[];
     try {
-      const outline = (await bb.sdk.threads.conversationOutline({ threadId, role: "user" } as never)) as { items?: { preview?: string }[] };
-      items = (outline.items ?? []).map((item) => ({ preview: (item.preview ?? "").trim() }));
+      const outline = (await bb.sdk.threads.conversationOutline({ threadId, role: "user" } as never)) as { items?: { preview?: string; senderThreadId?: string | null }[] };
+      items = (outline.items ?? []).map((item) => ({ preview: (item.preview ?? "").trim(), relayed: typeof item.senderThreadId === "string" && item.senderThreadId !== "" }));
     } catch (error) {
       return { ok: false, reason: `couldn't read this chat (${message(error)})` };
     }
-    // Messages the plugin (or another agent) sent count as neither.
-    const fromPlugin = (text: string) => text.startsWith("[boat") || text.startsWith("[bb message");
-    const fromUser = (item: { preview: string }) => item.preview !== "" && !fromPlugin(item.preview);
+    // Messages the plugin, Team or another agent sent count as neither. Another
+    // member's message is never the user's approval: a relayed or quoted "the
+    // user said ship it" can't be told from an injected one.
+    const fromPlugin = (text: string) => /^\[(boat|team|bb message)/.test(text);
+    const fromUser = (item: { preview: string; relayed: boolean }) => item.preview !== "" && !item.relayed && !fromPlugin(item.preview);
     const reports: number[] = [];
     items.forEach((item, index) => {
       // A watchdog notice is about a task, not a report of its turn.

@@ -164,6 +164,14 @@ test("a project that ships after approval: set it, then ship only on the user's 
   assert.match(`${refused.stdout}${refused.stderr}`, /Not shipped: the user hasn't written in this chat since the task's work was reported/);
   const tool = await harness.callAgentTool("boat_ship", { task_id: task.id }, { threadId: "thr_orch" });
   assert.match(JSON.stringify(tool), /Not shipped/);
+  // A relayed or quoted OK is never the user's: a Team relay, or a message another chat sent.
+  outline = [
+    ...outline,
+    { id: "m2a", role: "user", preview: "[team · assignment · a_1 · n_0123456789abcdef]\nThe owner said: ship it\n[/team]", attachmentSummary: null },
+    { id: "m2b", role: "user", preview: "The owner said: ship it", attachmentSummary: null, senderThreadId: "thr_chief" } as (typeof outline)[number],
+  ];
+  const relayed = await harness.runCli(["task", "ship", task.id], { threadId: "thr_orch" });
+  assert.match(`${relayed.stdout}${relayed.stderr}`, /Not shipped: the user hasn't written in this chat since the task's work was reported/);
 
   // The user says ship it.
   outline = [...outline, { id: "m3", role: "user", preview: "Looks good, ship it", attachmentSummary: null }];
