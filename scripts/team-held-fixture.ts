@@ -2,6 +2,7 @@
 import { TeamEngine } from "../src/team/engine.ts";
 import { memoryStore } from "../test/fakes.ts";
 import { replayDay } from "../test/fixtures/team-day.ts";
+import { tapAnswer, tapConfirm } from "../test/owner-tap.ts";
 
 export function heldFixture(phase: string) {
   let now = new Date("2026-11-26T08:00:00Z");
@@ -47,9 +48,10 @@ export function heldFixture(phase: string) {
       tick();
       switch (method) {
         case "cancelHeldSend": return engine.cancelHeldSend(input.askId, input.revision);
-        case "answerAsk": return engine.answer({ ...input, option: input.option!, text: "", surface: "tray" });
+        // The fictional owner's taps, made the way the tray's UI handlers make them.
+        case "answerAsk": return tapAnswer(engine, { ...input, option: input.option!, text: "", surface: "tray" });
         case "openAskConfirm": return engine.openConfirm(input.askId, input.revision);
-        case "confirmAsk": return engine.confirm(input.askId, input.revision, input.confirmToken!);
+        case "confirmAsk": return tapConfirm(engine, input.askId, input.revision, input.confirmToken!);
         case "cancelAskConfirm": return engine.cancelConfirm(input.askId, input.revision);
         default: throw new Error("Unsupported fixture action");
       }

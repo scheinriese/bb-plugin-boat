@@ -9,11 +9,14 @@ import { setTeamFixture } from "../test/fixtures/team-preview-sdk";
 export { heldFixture } from "./team-held-fixture";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption } from "../src/team/native-ask";
+import { tapAnswer, tapConfirm } from "../test/owner-tap";
 const TRAY_MOMENTS: Record<string, string> = {
   "tray-0900": "09:00",
   "tray-receipt": "11:15",
   "tray-many": "15:45",
   "tray-folded": "14:30",
+  // Quiet enough that the older approval is one of the three rows shown.
+  "tray-reconfirm": "09:00",
 };
 export const TEAM_PREVIEW_SCENES = [
   "ask-nora",
@@ -31,6 +34,7 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-sent",
   "tray-send",
   "tray-send-crowded",
+  "tray-reconfirm",
   "strip",
   "confirm",
 ];
@@ -70,13 +74,34 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
   };
   if (scene === "confirm") {
     const a = replay.asks.K11;
-    engine.answer({
+    tapAnswer(engine, {
       askId: a.id,
       revision: a.revision,
       option: "primary",
       text: "",
       surface: "confirm-view",
     });
+  }
+  if (scene === "tray-reconfirm") {
+    // Fictional: a ship approval confirmed before taps carried a consent
+    // record. Its grant has none, so the row offers one step (SPEC §5.11).
+    const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+    const ask = engine.createAsk({
+      memberId: lead.id,
+      verb: "Approve",
+      title: "Ship the checkout rounding fix to main",
+      unblocks: "Shipping the checkout fix",
+      secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push 3 commits to main. It can't be undone.", tier: "confirm" }],
+      scope: { actionClass: "ship", targets: ["t_checkout"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+      confirmLabel: "Ship to main",
+    });
+    const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
+    tapConfirm(engine, chosen.id, chosen.revision, engine.openConfirm(chosen.id, chosen.revision).confirmToken);
+    const grant = engine.store.list("grant").find((g) => g.askId === ask.id)!;
+    engine.store.put("grant", { ...grant, consent: null }, grant.revision);
+    const answered = engine.store.get("ask", ask.id);
+    engine.store.put("ask", { ...answered, answer: { ...answered.answer!, provenance: "unverified tap", surface: "tool", consent: null } }, answered.revision);
   }
   if (today)
     engine.store.saveSetting("beforeTeam", [

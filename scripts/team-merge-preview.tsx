@@ -25,7 +25,7 @@ function Demo() {
   setMergePreviewHost(async (method, input) => {
     if (method === "answerAsk") {
       const next = { ...ask, revision: ask.revision + 1, state: input.option === "merge" ? "confirming" as const : "answered" as const,
-        answer: { option: String(input.option), text: "", at: "2026-11-26T15:52:00Z", surface: "tray", provenance: "unverified tap" as const } };
+        answer: { option: String(input.option), text: "", at: "2026-11-26T15:52:00Z", surface: "tray", provenance: "owner tap" as const, consent: null } };
       selectedAsk.current = next;
       setAsk(next);
       return { ask: next, message: "Review the merge in the task chat." };
