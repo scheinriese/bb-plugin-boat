@@ -11,6 +11,7 @@ import type {
   Member,
   YourMoveItem,
 } from "../../contract-team.ts";
+import { decisionRecommended } from "../../decision-choice.ts";
 import { nativeAskText } from "./native-ask.ts";
 
 /** An open task as the overview board sees it (src/board.ts, toTaskDto). */
@@ -49,6 +50,10 @@ export interface YourMoveDecision {
   taskIds: string[];
   askedByTaskId?: string | null;
   createdAt: string;
+  /** Its options and recommendation, as the overview's card offers them. */
+  options?: string[];
+  optionDetails?: { label: string; recommended?: boolean }[] | null;
+  recommendation?: string;
 }
 /** A blocker outside any task, such as a missing sign-in in Harbormaster's setup. */
 export interface YourMoveBlocker {
@@ -104,6 +109,31 @@ export function expiredSignIn(error: string | null): string | null {
   )
     return "Sign-in expired";
   return null;
+}
+
+/**
+ * A decision's options as Decide buttons, recommended first, with the same
+ * recommendation the overview's card finds. None (the row opens its chat)
+ * when it has no options of its own, or more or longer ones than a row fits:
+ * a row never offers a cut-down choice.
+ */
+export function decisionOptions(decision: YourMoveDecision): {
+  options: string[];
+  recommended: string | null;
+} {
+  const options = [...new Set(decision.options ?? [])].filter(Boolean);
+  if (!options.length || options.length > 8 || options.some((o) => o.length > 200))
+    return { options: [], recommended: null };
+  const recommended = decisionRecommended({
+    options,
+    optionDetails: decision.optionDetails,
+    recommendation: decision.recommendation ?? "",
+  });
+  const first = recommended && options.includes(recommended) ? recommended : null;
+  return {
+    options: first ? [first, ...options.filter((o) => o !== first)] : options,
+    recommended: first,
+  };
 }
 
 /**
@@ -173,7 +203,9 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     prUrl: null,
     detail: null,
     open: null,
-  } as const;
+    options: [] as string[],
+    recommended: null,
+  };
 
   const live = sources.asks.filter((a) => LIVE.has(a.state));
   for (const ask of live) {
@@ -218,6 +250,7 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     );
     items.push({
       ...base,
+      ...decisionOptions(decision),
       key: `decision:${decision.id}`,
       kind: "decision",
       title: text.title,

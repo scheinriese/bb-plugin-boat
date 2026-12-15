@@ -121,24 +121,7 @@ export function queueDelivery(send: () => Promise<void>, delay = 4000) {
   };
 }
 
-/** Existing decisions store prose recommendations alongside plain option strings. */
-export function recommendedOption(
-  options: readonly string[],
-  recommendation: string,
-): string | null {
-  const text = recommendation.trim().toLowerCase();
-  return (
-    options.find((option) => {
-      const label = option.trim().toLowerCase();
-      return (
-        text === label ||
-        [":", " —", " –", " -", "."].some((separator) =>
-          text.startsWith(label + separator),
-        )
-      );
-    }) ?? null
-  );
-}
+export { recommendedOption } from "../decision-choice.ts";
 
 /** Decisions count once even when their linked task also needs paid recovery. */
 export function attentionCount(tasks: readonly TaskDto[], decisions: readonly { taskIds: readonly string[] }[]): number {

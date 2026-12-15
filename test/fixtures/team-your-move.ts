@@ -174,6 +174,9 @@ export function yourMoveScene(until = "14:30") {
         shortLabel: "Pricing headline?",
         taskIds: ["t_pricing"],
         createdAt: "2026-11-26T14:10:00.000Z",
+        // The recommendation names the second option: it still goes first.
+        options: ["Name every plan", "Short headline"],
+        recommendation: "Short headline: it fits on a phone.",
       },
     ],
     blockers: [

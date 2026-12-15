@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   collectYourMove,
+  decisionOptions,
   expiredSignIn,
+  type YourMoveDecision,
 } from "../src/team/your-move.ts";
+import { decisionAnswer, decisionRecommended } from "../decision-choice.ts";
 import { yourMoveScene } from "./fixtures/team-your-move.ts";
 import { nativeAskText } from "../src/team/native-ask.ts";
 import {
@@ -61,11 +64,15 @@ test("Your move gathers Team asks, a decision, ready work and sign-in blockers f
     taskId: "t_before_checkout",
     label: "Merge PR #126",
   });
+  // A decision offers its own options, recommended first, and still opens its chat.
   const decision = byKey(items, "decision:d_web_copy")!;
   assert.equal(decision.asker, "Web app lead");
   assert.equal(decision.open, "thread");
   assert.deepEqual(yourMoveAction(decision), {
-    kind: "open-thread",
+    kind: "decide",
+    decisionId: "d_web_copy",
+    options: ["Short headline", "Name every plan"],
+    recommended: "Short headline",
     threadId: member("Web app lead").homeThreadId,
   });
   const expired = byKey(items, "blocker:task:t_docs_links")!;
@@ -266,4 +273,47 @@ test("an expired sign-in is read from the words of a task's error, never from ot
     "Merge conflict in src/app.ts",
   ])
     assert.equal(expiredSignIn(error), null, String(error));
+});
+
+test("A decision row offers the overview card's options and recommendation, or Open without options", () => {
+  const decision = (over: Partial<YourMoveDecision>): YourMoveDecision => ({
+    id: "d_copy",
+    orchestratorThreadId: "home-web",
+    question: "Which headline?",
+    taskIds: [],
+    createdAt: "2026-11-26T14:10:00.000Z",
+    recommendation: "",
+    options: [],
+    ...over,
+  });
+  // The recommendation's prose names an option, or an option is flagged: the
+  // same option the overview's card marks, moved first.
+  for (const d of [
+    decision({ options: ["Long", "Short"], recommendation: "Short: it fits on a phone." }),
+    decision({ options: ["Long", "Short"], optionDetails: [{ label: "Long" }, { label: "Short", recommended: true }], recommendation: "Keep it brief" }),
+  ]) {
+    assert.deepEqual(decisionOptions(d), { options: ["Short", "Long"], recommended: "Short" });
+    assert.equal(decisionOptions(d).recommended, decisionRecommended({ ...d, options: d.options!, recommendation: d.recommendation! }));
+  }
+  // No option named: the order stays and nothing is starred.
+  assert.deepEqual(
+    decisionOptions(decision({ options: ["Long", "Short"], recommendation: "Either works" })),
+    { options: ["Long", "Short"], recommended: null },
+  );
+  // No options of its own (only a prose recommendation), too many or too long:
+  // no cut-down choice, the row opens its chat.
+  for (const d of [
+    decision({ recommendation: "Ship the short one" }),
+    decision({ options: Array.from({ length: 9 }, (_, i) => `Option ${i}`) }),
+    decision({ options: ["Short", "x".repeat(201)] }),
+  ]) {
+    assert.deepEqual(decisionOptions(d), { options: [], recommended: null });
+    const [row] = collectYourMove({ members: [], asks: [], decisions: [d] });
+    assert.deepEqual(yourMoveAction(row!), { kind: "open-thread", threadId: "home-web" });
+  }
+  // A tap sends what the overview's tap sends: the recommended option accepts
+  // the recommendation, any other is the answer.
+  assert.deepEqual(decisionAnswer("d_copy", "Short", "Short"), { id: "d_copy", accept: true, answer: null });
+  assert.deepEqual(decisionAnswer("d_copy", "Long", "Short"), { id: "d_copy", accept: false, answer: "Long" });
+  assert.deepEqual(decisionAnswer("d_copy", "Long", null), { id: "d_copy", accept: false, answer: "Long" });
 });

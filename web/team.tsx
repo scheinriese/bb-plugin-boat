@@ -52,7 +52,7 @@ import {
   type YourMoveGroup,
 } from "./team-asks-logic";
 import { PANEL_PATH, taskSubPath } from "./format";
-import { useMergeRequest, useShipRequest } from "./owner-actions";
+import { useDecisionAnswer, useMergeRequest, useShipRequest } from "./owner-actions";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
@@ -859,6 +859,14 @@ function YourMoveRow({
                 : `${action.label}…`}
               <Icon name="Lock" className="size-3" />
             </Button>
+          ) : action.kind === "decide" ? (
+            <DecideButtons
+              action={action}
+              onOpen={() =>
+                action.threadId &&
+                open({ kind: "open-thread", threadId: action.threadId })
+              }
+            />
           ) : action.kind !== "answer" ? (
             <Button
               size="sm"
@@ -871,7 +879,65 @@ function YourMoveRow({
           ) : null}
         </div>
       )}
+      {action?.kind === "decide" && action.recommended && (
+        <p className="team-recommends">
+          ★ {row.asker} recommends {action.recommended}
+        </p>
+      )}
     </article>
+  );
+}
+/**
+ * A decision's own options as Decide buttons (recommended first, ★). A tap is
+ * the overview's answer: queued with Undo, then answerDecision. Open goes to
+ * the lead's chat to answer in your own words.
+ */
+function DecideButtons({
+  action,
+  onOpen,
+}: {
+  action: Extract<YourMoveAction, { kind: "decide" }>;
+  onOpen: () => void;
+}) {
+  const answer = useDecisionAnswer(action.decisionId, action.recommended);
+  if (answer.outcome)
+    return (
+      <span role="status" className="team-queued">
+        {answer.outcome}
+      </span>
+    );
+  if (answer.queued)
+    return (
+      <>
+        <span role="status" className="team-queued">
+          Queued: {answer.queued.answer}
+        </span>
+        <Button size="sm" data-kind="secondary" variant="outline" onClick={answer.undo}>
+          Undo
+        </Button>
+      </>
+    );
+  return (
+    <>
+      {action.options.map((option) => (
+        <Button
+          key={option}
+          size="sm"
+          data-kind="secondary"
+          variant="outline"
+          disabled={answer.busy}
+          onClick={() => answer.choose(option)}
+        >
+          {option}
+          {option === action.recommended ? " ★" : ""}
+        </Button>
+      ))}
+      {action.threadId && (
+        <Button size="sm" data-kind="text" variant="ghost" onClick={onOpen}>
+          Open
+        </Button>
+      )}
+    </>
   );
 }
 /** One lead's rows, newest first; the heading folds the group (no count: the tile owns it). */

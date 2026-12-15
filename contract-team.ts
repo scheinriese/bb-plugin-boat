@@ -212,6 +212,13 @@ export const yourMoveItemSchema = z.object({
   detail: z.string().max(600).nullable().default(null),
   /** Rows without a button of their own open their thread, task or the sign-in page. */
   open: z.enum(["thread", "task", "sign-in"]).nullable().default(null),
+  /**
+   * A decision's own options, recommended first: each is a Decide button that
+   * answers it the way the overview does (answerDecision). Empty: it opens.
+   */
+  options: z.array(z.string().max(200)).max(8).default([]),
+  /** The option the orchestrator recommends (a tap accepts its recommendation). */
+  recommended: z.string().max(200).nullable().default(null),
 });
 export type YourMoveItem = z.infer<typeof yourMoveItemSchema>;
 export const beforeTeamTaskSchema = z.object({

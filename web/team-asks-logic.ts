@@ -317,6 +317,8 @@ export function yourMoveGroups(
       prUrl: null,
       detail: null,
       open: null,
+      options: [],
+      recommended: null,
     }));
   const chief = chiefOf(state);
   const leadName = (row: YourMoveItem) =>
@@ -379,11 +381,20 @@ export function yourMoveMeta(row: YourMoveItem, now: number) {
 }
 /**
  * What a row's button does, by kind. Every one is a path that already exists:
- * asks answer through answerAsk and its confirm step; Ship and Merge open the
- * owner's confirmation in the task's chat; the rest only open a page.
+ * asks answer through answerAsk and its confirm step; a decision's options
+ * answer it like the overview's card (answerDecision, after Undo's 4 seconds);
+ * Ship and Merge open the owner's confirmation in the task's chat; the rest
+ * only open a page.
  */
 export type YourMoveAction =
   | { kind: "answer"; askId: string }
+  | {
+      kind: "decide";
+      decisionId: string;
+      options: string[];
+      recommended: string | null;
+      threadId: string | null;
+    }
   | { kind: "ship"; taskId: string; label: string }
   | { kind: "merge"; taskId: string; label: string }
   | { kind: "open-thread"; threadId: string }
@@ -391,6 +402,14 @@ export type YourMoveAction =
   | { kind: "open-sign-in" };
 export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
   if (row.kind === "ask" && row.askId) return { kind: "answer", askId: row.askId };
+  if (row.kind === "decision" && row.decisionId && row.options.length)
+    return {
+      kind: "decide",
+      decisionId: row.decisionId,
+      options: row.options,
+      recommended: row.recommended,
+      threadId: row.threadId,
+    };
   if (row.kind === "ship" && row.taskId)
     return { kind: "ship", taskId: row.taskId, label: `Ship to ${row.baseBranch ?? "main"}` };
   if (row.kind === "merge" && row.taskId) {

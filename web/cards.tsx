@@ -21,7 +21,6 @@ import { HandoffDirective } from "./relay-cards";
 export { HandoffDirective } from "./relay-cards";
 import { mergeRpcContract } from "../contract-merge";
 import { modelName, prLabel, clockTime } from "./format";
-import { toast } from "sonner";
 import {
   rpcContract,
   type DecisionDto,
@@ -52,9 +51,9 @@ import {
   cardStatus,
   contextCounts,
   markerId,
-  queueDelivery,
-  recommendedOption,
 } from "./cards-logic";
+import { decisionRecommended } from "../decision-choice";
+import { useDecisionAnswer } from "./owner-actions";
 
 function Notice({ children }: { children: ReactNode }) {
   return (
@@ -320,16 +319,7 @@ export function DecisionCard({
   threadId: string;
   compact?:boolean;
 }) {
-  const [queued, setQueued] = useState<null | {
-    cancel: () => boolean;
-    answer: string;
-  }>(null);
-  const [outcome, setOutcome] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const send = experimental_useRpcMutation({
-    contract: rpcContract,
-    method: "answerDecision",
-  });
   const fill = useFillComposer(threadId);
   const options = [
     ...new Set(
@@ -338,47 +328,17 @@ export function DecisionCard({
   ].filter(Boolean);
   const richer = decision;
   const details: DecisionOption[] = decision.optionDetails?.length ? decision.optionDetails : options.map(label => ({label}));
-  const recommended = details.find(option => option.recommended)?.label ?? recommendedOption(options, decision.recommendation);
+  const recommended = decisionRecommended(decision);
+  // The same answer path as the chat tray and Team's Your move.
+  const { queued, outcome, pending, busy, choose, undo } = useDecisionAnswer(decision.id, recommended);
   const columns = [...new Set(details.flatMap(option => Object.keys(option.facts ?? {})))];
   const asked = useTask(richer.askedByTaskId ?? decision.taskIds[0] ?? null).data?.task;
   const ageMinutes = Math.max(0, Math.floor((Date.now() - Date.parse(decision.createdAt)) / 60000));
-  const busy = queued !== null || send.isPending;
-  const choose = (answer: string) => {
-    if (busy) return;
-    const cancel = queueDelivery(async () => {
-      setQueued(null);
-      try {
-        const result = await send.mutate({
-          id: decision.id,
-          accept: answer === recommended,
-          answer: answer === recommended ? null : answer,
-        });
-        setOutcome(
-          result.delivered
-            ? `You chose ${answer}`
-            : "Answer saved. The chat is no longer available for delivery.",
-        );
-      } catch (error) {
-        showError(error);
-      }
-    });
-    setQueued({ cancel, answer });
-    toast("Answer queued", {
-      duration: 4000,
-      description: answer,
-      action: {
-        label: "Undo",
-        onClick: () => {
-          if (cancel()) setQueued(null);
-        },
-      },
-    });
-  };
   const closed = decision.status !== "open" || outcome !== null;
   if(compact)return <section className="border-t border-border bg-[#F0B135]/[0.03] px-3.5 py-3 dark:bg-[#1C1813]">
     <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] leading-4"><span className="inline-flex items-center gap-1.5 font-medium text-[#F0B135]"><span className="size-1.5 rounded-full bg-current"/>Needs you</span><span className="text-muted-foreground dark:text-[#6E6E6E]">{asked?.title??''} · asked {clockTime(decision.createdAt).replace(/^0/,'').toLowerCase()}</span></div>
     <p className="ml-3.5 text-[13px] leading-5 dark:text-[#EDEDED]">{decision.question}{decision.context?' '+decision.context:''}</p>
-    <div className="ml-3.5 mt-2 flex flex-wrap items-center gap-2">{closed?<span className="text-[12px] text-muted-foreground">{outcome??decision.answer}</span>:queued?<><span className="text-[12px]">Queued: {queued.answer}</span><Button size="sm" variant="outline" onClick={()=>{if(queued.cancel())setQueued(null)}}>Undo</Button></>:options.map(option=><Button key={option} size="sm" variant={option===recommended?'default':'outline'} disabled={busy} className={cn("h-7 px-3 text-[12px] leading-4",option===recommended?"h-[26px] font-medium":"font-normal dark:text-[#D0D0D0]")} onClick={()=>choose(option)}>Go with {option}</Button>)}{recommended&&!closed&&<span className="text-[12px] text-muted-foreground">Recommended: {recommended}</span>}</div>
+    <div className="ml-3.5 mt-2 flex flex-wrap items-center gap-2">{closed?<span className="text-[12px] text-muted-foreground">{outcome??decision.answer}</span>:queued?<><span className="text-[12px]">Queued: {queued.answer}</span><Button size="sm" variant="outline" onClick={undo}>Undo</Button></>:options.map(option=><Button key={option} size="sm" variant={option===recommended?'default':'outline'} disabled={busy} className={cn("h-7 px-3 text-[12px] leading-4",option===recommended?"h-[26px] font-medium":"font-normal dark:text-[#D0D0D0]")} onClick={()=>choose(option)}>Go with {option}</Button>)}{recommended&&!closed&&<span className="text-[12px] text-muted-foreground">Recommended: {recommended}</span>}</div>
   </section>;
   if (closed && !expanded)
     return (
@@ -421,13 +381,7 @@ export function DecisionCard({
         {queued ? (
           <div role="status" className="flex items-center gap-3 text-[12px] sm:pt-[14px]">
             <span className="min-w-0 flex-1">Queued: {queued.answer}</span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (queued.cancel()) setQueued(null);
-              }}
-            >
+            <Button size="sm" variant="outline" onClick={undo}>
               Undo
             </Button>
           </div>
@@ -438,7 +392,7 @@ export function DecisionCard({
               {fill && (
                 <button
                   className="w-full pt-[2px] text-center text-[14px] leading-5 text-muted-foreground hover:text-foreground sm:ml-auto sm:w-auto sm:py-1 sm:text-left sm:text-[12px]"
-                  disabled={send.isPending}
+                  disabled={pending}
                   onClick={() => fill(`${decision.question}\n\n`)}
                 >
                   Answer in your own words

@@ -703,6 +703,12 @@
   line-height: 16px;
   color: var(--tt-meta);
 }
+.team-page .team-ask[data-move] .team-queued {
+  align-self: center;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tt-meta);
+}
 @media (prefers-reduced-motion: reduce) {
   .team-move-chevron {
     transition: none;

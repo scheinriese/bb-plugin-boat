@@ -1,8 +1,9 @@
 // Today's Your move from the real components, with every mutation recorded:
-// Ship, Merge and answers go through the owner's existing requests and the
-// ask's own answer path, and Open only opens a page.
+// Ship, Merge and answers go through the owner's existing requests, the ask's
+// own answer path and the overview's decision answer, and Open only opens a
+// page.
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,6 +42,9 @@ await build({
         builder.onResolve({ filter: /^@\/components\/ui\/button$/ }, () => ({
           path: resolve("test/fixtures/team-button.tsx"),
         }));
+        builder.onResolve({ filter: /^sonner$/ }, () => ({
+          path: resolve("test/fixtures/team-toast.ts"),
+        }));
       },
     },
   ],
@@ -58,6 +62,7 @@ const render = (await import(
   press(label: string, index?: number): Promise<void>;
   mutations: { method: string; input: { id?: string; askId?: string } }[];
   navigations: string[];
+  toasts: { title: unknown; action?: { label: string; onClick: () => void } }[];
 };
 
 /** What the plugin answers: Ship and Merge open the task's chat, answers come back. */
@@ -71,8 +76,13 @@ function reply(state: TeamState) {
       return { message: "Answered", ask: { ...ask, state: "answered" } };
     }
     if (method === "cancelAskConfirm") return {};
+    if (method === "answerDecision") return { ok: true, delivered: true };
     throw new Error(`Your move never calls ${method}`);
   };
+}
+/** Let queued sends and their replies run (setImmediate: setTimeout may be mocked). */
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 }
 function scene() {
   const s = yourMoveScene();
@@ -159,7 +169,8 @@ test("asks answer through the ask's own path; Open only opens a page", async () 
       surface: "today",
     },
   });
-  // Open: the sign-in page, the expired task's chat, the decision's chat.
+  // Open: the sign-in page, the expired task's chat, the decision's chat
+  // (to answer it in your own words).
   assert.equal(render.count("Open"), 3);
   for (let i = 0; i < 3; i++) await render.press("Open", i);
   assert.deepEqual(render.navigations, [
@@ -168,6 +179,47 @@ test("asks answer through the ask's own path; Open only opens a page", async () 
     `thread:${member("Web app lead").homeThreadId}`,
   ]);
   assert.equal(render.mutations.length, 2, "Open never mutates");
+});
+
+test("a decision row answers with one tap, like the overview's card: queued with Undo, then answerDecision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { html, state, member } = scene();
+  const row = state.yourMove.find((r) => r.decisionId === "d_web_copy")!;
+  // Its own options, the recommended one first and starred, then Open.
+  const article = html.slice(html.indexOf('data-kind="decision"'));
+  const buttons = [...article.slice(0, article.indexOf("</article>")).matchAll(/<button[^>]*>(.*?)<\/button>/g)]
+    .map((m) => m[1].replace(/<[^>]+>/g, ""));
+  assert.deepEqual(buttons, ["Short headline ★", "Name every plan", "Open"]);
+  assert.match(article, /★ Web app lead recommends Short headline/);
+  // The recommended option accepts the recommendation, after Undo's 4 seconds.
+  await render.press("Short headline ★");
+  assert.deepEqual(render.mutations, [], "nothing is sent before Undo runs out");
+  assert.deepEqual(render.toasts.map((x) => [x.title, x.action?.label]), [["Answer queued", "Undo"]]);
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.deepEqual(render.mutations, [
+    { method: "answerDecision", input: { id: row.decisionId, accept: true, answer: null } },
+  ]);
+  // Another option is the answer itself.
+  render.renderToday(state, Date.parse(state.now), reply(state));
+  await render.press("Name every plan");
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.deepEqual(render.mutations, [
+    { method: "answerDecision", input: { id: row.decisionId, accept: false, answer: "Name every plan" } },
+  ]);
+  // Open (the third: after sign-in and the expired task) goes to the lead's
+  // chat to answer in your own words; it never answers.
+  await render.press("Open", 2);
+  assert.deepEqual(render.navigations, [`thread:${member("Web app lead").homeThreadId}`]);
+  assert.equal(render.mutations.length, 1);
+  // Undo in time: nothing is sent.
+  render.renderToday(state, Date.parse(state.now), reply(state));
+  await render.press("Short headline ★");
+  render.toasts[0].action!.onClick();
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.deepEqual(render.mutations, []);
 });
 
 test("a confirming ask in Your move keeps the restated confirmation: Confirm waits for its token, Cancel goes back", async () => {

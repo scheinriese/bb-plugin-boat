@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
+import { registerTools, TOOL_NAMES } from "../src/tools.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { SetupStatus } from "../src/providers/boat/setup.ts";
 import type { TeamState } from "../contract-team.ts";
@@ -258,4 +259,69 @@ test("an agent can't reach Your move's actions: no new tool, and answers need a 
     threadId: "home-chief",
   });
   assert.ok(!JSON.stringify(board).includes("confirmToken"));
+});
+
+test("no agent path answers a decision row: no tool takes the owner's choice, and none reaches the lead", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  const sent: unknown[] = [];
+  harness.sdk.stub(
+    "threads.spawn",
+    strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })),
+  );
+  harness.sdk.stub("threads.send", async (input) => {
+    sent.push(input);
+    return { delivery: "sent" };
+  });
+  harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {},
+  }));
+  const runtime = { bb, service: env.service, changed() {} } as unknown as Runtime;
+  runtime.team = createTeamRuntime(runtime);
+  registerTools(runtime);
+  const decision = env.store.addDecision({
+    orchestratorThreadId: "home-web",
+    question: "Which pricing headline should ship?",
+    recommendation: "Short headline",
+    options: ["Short headline", "Name every plan"],
+    taskIds: [],
+  });
+  // Every agent tool is one Harbormaster or Team already had.
+  const tools = harness.registrations.agentTools;
+  assert.deepEqual(
+    tools.map((tool) => tool.name).sort(),
+    [...TOOL_NAMES, ...TEAM_TOOLS].sort(),
+  );
+  // None takes your choice: the two that name a decision are boat_resolve
+  // (the lead closing its own question once you answered) and
+  // team_create_ask (asking you about it as a Team ask). No accept anywhere.
+  const fields = (tool: (typeof tools)[number]) =>
+    Object.keys(
+      (tool.inputSchema as { properties?: object } | undefined)?.properties ?? {},
+    );
+  assert.deepEqual(
+    tools
+      .filter((tool) => fields(tool).some((f) => /decision/i.test(f)))
+      .map((tool) => tool.name)
+      .sort(),
+    ["boat_resolve", "team_create_ask"],
+  );
+  assert.ok(!tools.some((tool) => fields(tool).includes("accept")));
+  // Team's answer tool can't take it: a decision isn't an ask.
+  const viaTeam = await harness.callAgentTool(
+    "team_answer_card",
+    {
+      askId: decision.id,
+      revision: 1,
+      option: "0",
+      text: "Short headline",
+      quote: "Short headline",
+    },
+    { threadId: "home-web" },
+  );
+  assert.ok(typeof viaTeam !== "string" && viaTeam.isError);
+  // Still open, and nothing reached the lead's chat.
+  assert.equal(env.store.decision(decision.id)?.status, "open");
+  assert.equal(sent.length, 0);
 });
