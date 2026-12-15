@@ -1,6 +1,7 @@
 // Pure rules for the ask surfaces beside a chat's composer (HANDOFF §3.4–3.6,
 // §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
 import type { Ask, Member, TeamState, YourMoveItem } from "../contract-team";
+import { needsReconfirm } from "../contract-consent.ts";
 
 /** The tray shows the first three rows; Show all goes to Today. */
 export const TRAY_VISIBLE = 3;
@@ -98,8 +99,10 @@ export interface TrayModel {
   held: { ask: Ask; seconds: number }[];
 }
 export function trayModel(state: TeamState, now: number): TrayModel | null {
-  const live = sortAsks(state.asks.filter(isLiveAsk), now);
-  const receipts = state.asks.filter((a) => showsReceipt(a, now));
+  // An older approval to confirm again stays a row until it's done.
+  const again = (a: Ask) => needsReconfirm(a, state.grants);
+  const live = sortAsks(state.asks.filter((a) => isLiveAsk(a) || again(a)), now);
+  const receipts = state.asks.filter((a) => showsReceipt(a, now) && !again(a));
   const held = state.asks
     .map((ask) => ({ ask, seconds: heldSeconds(ask, now) }))
     .filter((h) => isHeldSend(h.ask));
@@ -124,7 +127,10 @@ export function stripModel(state: TeamState, threadId: string, now: number) {
     state.asks.filter(
       (a) =>
         a.threadId === threadId &&
-        (isLiveAsk(a) || showsReceipt(a, now) || isHeldSend(a)),
+        (isLiveAsk(a) ||
+          needsReconfirm(a, state.grants) ||
+          showsReceipt(a, now) ||
+          isHeldSend(a)),
     ),
     now,
   );
@@ -298,7 +304,9 @@ export function yourMoveGroups(
   );
   const settled: YourMoveItem[] = state.asks
     .filter(
-      (a) => !listed.has(a.id) && (isHeldSend(a) || showsReceipt(a, now)),
+      (a) =>
+        !listed.has(a.id) &&
+        (isHeldSend(a) || showsReceipt(a, now) || needsReconfirm(a, state.grants)),
     )
     .map((ask) => ({
       key: `ask:${ask.id}`,

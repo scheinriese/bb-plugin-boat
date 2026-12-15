@@ -7,6 +7,7 @@ import {
   closedAskCopy,
 } from "../lib/team-copy";
 import { mergeRpcContract } from "../contract-merge";
+import { answerSource, needsReconfirm } from "../contract-consent.ts";
 import { teamAvatars } from "./team-avatars";
 import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
 import {
@@ -158,6 +159,10 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     contract: teamRpcContract,
     method: "confirmAsk",
   });
+  const reconfirm = experimental_useRpcMutation({
+    contract: teamRpcContract,
+    method: "reconfirmAsk",
+  });
   const [token, setToken] = useState<{
     confirmToken: string;
     expiresAt: string;
@@ -258,6 +263,10 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
       run(() => cancelSend.mutate({ askId: ask.id, revision: ask.revision })),
     cancellingSend: cancelSend.isPending,
     revokeNow: () => run(() => revoke.mutate({ askId: ask.id })),
+    // Opens the usual confirm again for the same answer (the ask turns confirming).
+    reconfirmNow: () =>
+      run(() => reconfirm.mutate({ askId: ask.id, revision: ask.revision })),
+    reconfirming: reconfirm.isPending,
     answering: answer.isPending || merge.isPending,
     confirming: open.isPending || confirm.isPending,
   };
@@ -373,9 +382,24 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
           Cancel
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">
-        A tap is recorded as unverified.
-      </p>
+    </div>
+  );
+}
+/**
+ * The one step for an older approval whose grant has no consent record from
+ * bb's UI (docs/team/SPEC.md §5.11): confirm it again here.
+ */
+function Reconfirm({ actions }: { actions: AskActions }) {
+  return (
+    <div className="team-actions team-reconfirm">
+      <Button
+        size="sm"
+        data-kind="primary"
+        disabled={actions.reconfirming}
+        onClick={() => void actions.reconfirmNow()}
+      >
+        Confirm again in bb
+      </Button>
     </div>
   );
 }
@@ -418,11 +442,13 @@ function AskReceipt({
   member,
   actions,
   now,
+  reconfirm = false,
 }: {
   ask: Ask;
   member?: Member;
   actions: AskActions;
   now: number;
+  reconfirm?: boolean;
 }) {
   const label = ask.options.find((o) => o.id === ask.answer?.option)?.label;
   const verb =
@@ -434,54 +460,60 @@ function AskReceipt({
       : "Answered");
   const held = isHeldSend(ask);
   const seconds = heldSeconds(ask, now);
+  const source = answerSource(ask.answer);
   return (
-    <div className="team-receipt team-receipt-row" data-held={held ? "" : undefined}>
-      <Icon
-        name={held ? "Clock" : "Check"}
-        className="team-receipt-icon size-3.5"
-      />
-      <div className="team-receipt-text">
-        <p className="team-receipt-title">{ask.title}</p>
-        <p>
-          {verb} {ask.answer ? time(ask.answer.at) : ""} ·{" "}
-          {ask.after.ranAt ? (
-            ask.taskId
-              ? `merged ${time(ask.after.ranAt)} · can't be undone`
-              : isSendAsk(ask)
-              ? `sent ${time(ask.after.ranAt)} · can't be unsent`
-              : `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
-          ) : held ? (
-            <>
-              <span className="team-receipt-held" role="timer" aria-live="off">
-                Sending in {seconds} s
-              </span>
-              {" · "}
-              <CancelSend actions={actions} />
-            </>
-          ) : (
-            "waiting to run"
-          )}
-          {ask.after.revocable && !held && (
-            <>
-              {" · "}
-              <button
-                type="button"
-                className="team-link"
-                onClick={() => void actions.revokeNow()}
-              >
-                Wasn't me? Pause and revoke
-              </button>
-            </>
-          )}
-        </p>
+    <>
+      <div className="team-receipt team-receipt-row" data-held={held ? "" : undefined}>
+        <Icon
+          name={held ? "Clock" : "Check"}
+          className="team-receipt-icon size-3.5"
+        />
+        <div className="team-receipt-text">
+          <p className="team-receipt-title">{ask.title}</p>
+          <p>
+            {verb} {ask.answer ? time(ask.answer.at) : ""} ·{" "}
+            {ask.after.ranAt ? (
+              ask.taskId
+                ? `merged ${time(ask.after.ranAt)} · can't be undone`
+                : isSendAsk(ask)
+                ? `sent ${time(ask.after.ranAt)} · can't be unsent`
+                : `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
+            ) : held ? (
+              <>
+                <span className="team-receipt-held" role="timer" aria-live="off">
+                  Sending in {seconds} s
+                </span>
+                {" · "}
+                <CancelSend actions={actions} />
+              </>
+            ) : (
+              "waiting to run"
+            )}
+            {ask.after.revocable && !held && (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  className="team-link"
+                  onClick={() => void actions.revokeNow()}
+                >
+                  Wasn't me? Pause and revoke
+                </button>
+              </>
+            )}
+          </p>
+        </div>
+        {source && (
+          <span
+            className="team-provenance"
+            title={`Answered in ${answerSurface(ask.answer?.surface ?? "")}`}
+          >
+            {source}
+          </span>
+        )}
       </div>
-      <span
-        className="team-provenance"
-        title={`Answered in ${answerSurface(ask.answer?.surface ?? "")}`}
-      >
-        {ask.answer?.provenance}
-      </span>
-    </div>
+      {reconfirm && <Reconfirm actions={actions} />}
+    </>
   );
 }
 export function AskView({
@@ -502,11 +534,12 @@ export function AskView({
   const member = state.members.find((m) => m.id === ask.memberId);
   const now = useTeamTick(state);
   const answered = ask.state === "answered";
+  const reconfirm = needsReconfirm(ask, state.grants);
   const dueText = answered ? null : dueLabel(ask, now);
   if (answered && (surface === "tray" || surface === "today"))
     return (
       <article className="team-ask" data-state="answered" aria-label={askFullText(ask)}>
-        <AskReceipt ask={ask} member={member} actions={actions} now={now} />
+        <AskReceipt ask={ask} member={member} actions={actions} now={now} reconfirm={reconfirm} />
         {actions.notice && (
           <p role="status" className="team-notice">
             {actions.notice}
@@ -549,9 +582,12 @@ export function AskView({
       {ask.state === "confirming" ? (
         <AskConfirm ask={ask} actions={actions} />
       ) : ask.state === "verifying" ? (
-        <p className="team-receipt">Checking the effect…</p>
+        <>
+          <p className="team-receipt">Checking the effect…</p>
+          {reconfirm && <Reconfirm actions={actions} />}
+        </>
       ) : answered ? (
-        <AskReceipt ask={ask} member={member} actions={actions} now={now} />
+        <AskReceipt ask={ask} member={member} actions={actions} now={now} reconfirm={reconfirm} />
       ) : ask.state === "open" ? (
         <AskButtons ask={ask} member={member} actions={actions} />
       ) : (
@@ -575,6 +611,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
   const now = teamClock();
   const dueText = dueLabel(ask, now);
   const meta = [member?.name ?? "Team", dueText].filter(Boolean).join(" · ");
+  const reconfirm = needsReconfirm(ask, state.grants);
   if (ask.state !== "open")
     return (
       <div className="team-strip-box" data-state={ask.state}>
@@ -586,11 +623,14 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             <AskConfirm ask={ask} actions={actions} />
           </>
         ) : ask.state === "answered" ? (
-          <AskReceipt ask={ask} member={member} actions={actions} now={now} />
+          <AskReceipt ask={ask} member={member} actions={actions} now={now} reconfirm={reconfirm} />
         ) : ask.state === "verifying" ? (
-          <p className="team-strip-context">
-            {ask.title} · checking the effect…
-          </p>
+          <>
+            <p className="team-strip-context">
+              {ask.title} · checking the effect…
+            </p>
+            {reconfirm && <Reconfirm actions={actions} />}
+          </>
         ) : (
           <p className="team-strip-context">{closedAskCopy[ask.state]}</p>
         )}

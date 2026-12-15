@@ -396,6 +396,10 @@
   font-size: 12px;
   line-height: 18px;
 }
+/* An older approval with no consent record: one step, under its receipt. */
+.team-reconfirm {
+  margin-top: 6px;
+}
 
 /* §3.9 Next line: 32 high, hairlines, gap 6. */
 .team-ask-tray .team-next,

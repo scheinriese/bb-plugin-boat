@@ -10,6 +10,7 @@ import { build } from "esbuild";
 import { memoryStore } from "./fakes.ts";
 import { TeamEngine } from "../src/team/engine.ts";
 import { replayDay } from "./fixtures/team-day.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import type { TeamState } from "../contract-team.ts";
 import {
   askerAvatar,
@@ -439,7 +440,8 @@ test("a receipt stays 10 s in place while the other rows remain answerable, foll
   const html = render.renderTray(state, now);
   assert.match(html, /data-state="answered"/);
   assert.match(html, /Pick a pricing page layout/);
-  assert.match(html, /owner tap/);
+  assert.match(html, /Tapped in bb/, "where the answer came from, in plain words");
+  assert.doesNotMatch(html, /unverified/i);
   const open = html.split('<article class="team-ask"').filter((r) => r.includes('data-state="open"'));
   assert.ok(open.length >= 1, "other asks keep their rows");
   for (const row of open) assert.match(row, /<button/, "and their buttons");
@@ -474,7 +476,8 @@ test("held sends count down with a real Cancel for the full hold, then keep the 
   for (const elapsed of [0, 9_999]) {
     const html = render.renderTray(sent, sentAt + elapsed);
     assert.match(html, /sent 13:11 · can&#x27;t be unsent/);
-    assert.match(html, /owner tap/);
+    assert.match(html, /Confirmed in bb/, "the send was confirmed in bb");
+    assert.doesNotMatch(html, /unverified/i);
     assert.doesNotMatch(html, /team-send-cancel/);
     assert.match(html, /data-state="open"/, "other rows stay interactive");
   }
@@ -529,7 +532,46 @@ test("strip: one 36 px row with the ask's verbs as small buttons; confirming ope
   const confirm = render.renderStrip(confirming, k1.threadId!, at("09:00"));
   assert.match(confirm, /team-confirm/);
   assert.match(confirm, /Cancel/);
-  assert.match(confirm, /A tap is recorded as unverified\./, "provenance note kept");
+  assert.doesNotMatch(confirm, /unverified/i, "no unverified-tap label");
+});
+
+test("an older approval without a consent record shows one step, Confirm again in bb, in the tray and the strip", () => {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-api-lead", projectId: "api", bbProjectId: "proj_api", projectName: "API" });
+  const ask = engine.createAsk({
+    memberId: lead.id,
+    verb: "Approve",
+    title: "Ship the rate limiter",
+    unblocks: "Shipping the rate limiter",
+    secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_1a2b3c4d"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+    confirmLabel: "Ship to main",
+  });
+  const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve" }).ask;
+  tapConfirm(engine, chosen.id, chosen.revision, engine.openConfirm(chosen.id, chosen.revision).confirmToken);
+  // As an older version stored it: no consent record on the grant, no label.
+  const grant = engine.store.list("grant")[0];
+  engine.store.put("grant", { ...grant, consent: null }, grant.revision);
+  const answered = engine.store.get("ask", ask.id);
+  engine.store.put("ask", { ...answered, answer: { ...answered.answer!, provenance: "unverified tap", surface: "tool", consent: null } }, answered.revision);
+  now = new Date("2026-11-26T11:00:00Z");
+  const state = engine.state();
+  for (const html of [render.renderTray(state, now.getTime()), render.renderStrip(state, "home-api-lead", now.getTime())]) {
+    assert.equal(once(html, ">Confirm again in bb</button>"), 1, "one plain step, long after the receipt");
+    assert.match(html, /Ship the rate limiter/);
+    assert.doesNotMatch(html, /unverified/i);
+  }
+  // With its consent record, the same receipt has no step.
+  engine.store.put("grant", { ...engine.store.list("grant")[0], consent: grant.consent }, engine.store.list("grant")[0].revision);
+  assert.doesNotMatch(render.renderStrip(engine.state(), "home-api-lead", Date.parse("2026-11-26T09:00:05Z")), /Confirm again in bb/);
+});
+
+test("no surface shows the words unverified tap", () => {
+  for (const file of ["web/team.tsx", "web/team-asks-logic.ts", "lib/team-copy.ts", "contract-consent.ts"])
+    assert.doesNotMatch(readFileSync(file, "utf8"), /unverified tap|recorded as unverified/i, file);
 });
 
 test("tray and strip redlines match the handoff tokens in dark and light", () => {
