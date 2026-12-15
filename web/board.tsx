@@ -7,6 +7,7 @@ import { experimental_useRpcMutation, useBbNavigate } from "@get-bb/plugin-sdk/a
 import { rpcContract, type DecisionDto, type TaskDto } from "../contract";
 import { DecisionCard } from "./cards";
 import { shipRpcContract } from "../contract-ship";
+import { useShipRequest } from "./owner-actions";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -244,14 +245,9 @@ function BoardTaskRow({ task, showOrchestrator }: { task: TaskDto; showOrchestra
  * closes the task. Your click is the approval.
  */
 export function ShipButton({ task, className }: { task: TaskDto; className?: string }) {
-  const request = experimental_useRpcMutation({ contract: shipRpcContract, method: "requestShip" });
-  const navigate = useBbNavigate();
-  const run = async () => {
-    try { const result = await request.mutate({ id: task.id, from: "page" }); navigate.toThread(result.threadId); }
-    catch (error) { showError(error); }
-  };
-  return <Button variant="outline" size="sm" className={cn("relative z-10 h-7", className)} disabled={request.isPending} onClick={() => void run()}>
-    {request.isPending ? "Opening…" : `Ship to ${task.baseBranch ?? "main"}`}
+  const ship = useShipRequest();
+  return <Button variant="outline" size="sm" className={cn("relative z-10 h-7", className)} disabled={ship.pending} onClick={() => void ship.run(task.id)}>
+    {ship.pending ? "Opening…" : `Ship to ${task.baseBranch ?? "main"}`}
   </Button>;
 }
 
