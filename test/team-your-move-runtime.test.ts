@@ -9,6 +9,7 @@ import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
 import { registerTools, TOOL_NAMES } from "../src/tools.ts";
 import { holdDecision } from "../src/decision-answers.ts";
+import { showsReceipt } from "../web/team-asks-logic.ts";
 import { readFileSync } from "node:fs";
 import {
   buildChecks,
@@ -651,6 +652,14 @@ test("the Team mirror never relays a second answer while one is being delivered"
   release();
   await team.settle();
   assert.ok(!sent.some((s) => s.includes("Which pricing headline")));
+  // Today's answer never reached the lead, so it shows no receipt: the ask is
+  // replaced, never "answered", and the ledger says why.
+  const after = team.engine.store.list("ask").find((a) => a.id === ask.id)!;
+  assert.equal(after.state, "superseded");
+  assert.equal(showsReceipt(after, Date.now()), false);
+  assert.ok(!team.engine.store.list("receipt").some((r) => r.id === `r_decision_${ask.id}`));
+  const events = team.engine.store.db().prepare("SELECT kind, body FROM team_events WHERE assignment_id=?").all(ask.id) as { kind: string; body: string }[];
+  assert.ok(events.some((e) => e.kind === "answer-not-sent" && JSON.parse(e.body).decisionId === decision.id), JSON.stringify(events));
   const free = holdDecision(decision.id);
   assert.ok(free, "let go");
   free();

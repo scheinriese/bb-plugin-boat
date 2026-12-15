@@ -70,6 +70,12 @@ export class TeamStore {
     }
     return records;
   }
+  /**
+   * A Harbormaster decision closed outside Team (Today, the overview, a chat,
+   * boat_resolve) takes its adopted asks with it. That includes one answered
+   * in the tray whose answer was never relayed, because the other answer got
+   * there first: nothing of it reached the lead, so it keeps no receipt.
+   */
   supersedeDecision(id: string) {
     const rows = this.db()
       .prepare(
@@ -79,20 +85,32 @@ export class TeamStore {
     for (const row of rows)
       try {
         const ask = askSchema.parse(JSON.parse(row.body));
-        if (!["open", "confirming", "verifying"].includes(ask.state)) continue;
+        const unsent =
+          ask.state === "answered" &&
+          this.db()
+            .prepare("SELECT 1 FROM team_records WHERE kind='receipt' AND id=?")
+            .get(`r_decision_${ask.id}`) === undefined;
+        if (!unsent && !["open", "confirming", "verifying"].includes(ask.state))
+          continue;
+        const at = new Date().toISOString();
         this.put(
           "ask",
           {
             ...ask,
             state: "superseded",
             revision: ask.revision + 1,
-            updatedAt: new Date().toISOString(),
+            updatedAt: at,
           },
           ask.revision,
         );
         this.db()
           .prepare("DELETE FROM team_confirm_tokens WHERE ask_id=?")
           .run(ask.id);
+        if (unsent)
+          this.event(ask.id, "answer-not-sent", "team", at, {
+            decisionId: id,
+            reason: "The decision was answered elsewhere first.",
+          });
       } catch (error) {
         this.onInvalid?.("ask", row.id, error);
       }
