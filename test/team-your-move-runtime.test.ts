@@ -1,0 +1,249 @@
+// Your move through the real runtime: Harbormaster's store across two
+// projects feeds teamState and the sidebar's count, reading only. Nothing an
+// agent can call reaches Ship, Merge or an answer.
+import { strictTeamSpawn } from "./team-spawn.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { makeService } from "./fakes.ts";
+import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
+import type { Runtime } from "../src/runtime.ts";
+import type { SetupStatus } from "../src/providers/boat/setup.ts";
+import type { TeamState } from "../contract-team.ts";
+
+test("teamState's Your move reads every project's ready work, decisions and sign-in blockers once; the sidebar counts the same rows", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub(
+    "threads.spawn",
+    strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })),
+  );
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {},
+  }));
+  harness.sdk.stub("threads.get", async ({ threadId }) => ({
+    id: threadId,
+    projectId: threadId === "home-chief" ? "proj_personal" : `proj_${threadId}`,
+  }));
+  let setup: SetupStatus | null = null;
+  const runtime = {
+    bb,
+    service: env.service,
+    changed() {},
+    setup: { last: () => setup },
+  } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  const before = new Date(Date.now() - 3_600_000).toISOString();
+
+  // A pull request that was ready before Team was on: no Team ask covers it.
+  env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
+  env.store.addOrchestrator("home-docs", { id: "docs", name: "Docs site" });
+  const launch = async (title: string, orchestratorThreadId: string, repo: string) => {
+    const { task } = await env.service.launchTask(
+      { title, role: "implement", brief: title, repo, orchestratorThreadId },
+      5000,
+    );
+    env.boat.finish(task.conversationId!, "Tests passed");
+    await env.service.sweep();
+    return task;
+  };
+  const merge = await launch("Improve checkout validation", "home-web", "acme/web");
+  env.store.update(merge.id, {
+    status: "idle",
+    readyAt: before,
+    delivery: "pr",
+    prUrl: "https://github.com/acme/web/pull/126",
+    threadId: "chat-merge",
+    baseBranch: "main",
+  });
+  await harness.behavior.callRpc("teamSave", { enabled: true, name: "Nora" });
+  await team.prepare();
+  for (const [threadId, projectId, projectName] of [
+    ["home-web", "web", "Web app"],
+    ["home-docs", "docs", "Docs site"],
+  ])
+    team.engine.syncLead({
+      threadId,
+      projectId,
+      bbProjectId: `proj_${threadId}`,
+      projectName,
+    });
+
+  // Ready to ship (push), stopped on an expired sign-in, and a project
+  // decision the mirror adopts into a Team ask.
+  const ship = await launch("Update the getting started guide", "home-docs", "acme/docs");
+  env.store.update(ship.id, {
+    status: "idle",
+    readyAt: new Date().toISOString(),
+    delivery: "push",
+    unshipped: 2,
+    threadId: "chat-ship",
+    baseBranch: "main",
+  });
+  const expired = await launch("Check the docs links", "home-docs", "acme/docs");
+  env.store.update(expired.id, {
+    status: "failed",
+    error: "OAuth token has expired. Please run /login",
+    threadId: "chat-links",
+  });
+  const asked = await launch("Fix the docs search index", "home-docs", "acme/docs");
+  const decision = env.store.addDecision({
+    orchestratorThreadId: "home-docs",
+    question: "Rebuild the docs search index tonight?",
+    recommendation: "Rebuild tonight",
+    options: [{ label: "Rebuild tonight" }, { label: "Wait for the release" }],
+    taskIds: [asked.id],
+    askedByTaskId: asked.id,
+  });
+  setup = {
+    ok: false,
+    checkedAt: new Date().toISOString(),
+    summary: "Sign in to boat.dev",
+    checks: [
+      {
+        id: "signed-in",
+        label: "Signed in to boat.dev",
+        state: "missing",
+        required: true,
+        detail: "Your boat.dev sign-in expired.",
+      },
+      {
+        id: "docker",
+        label: "Docker",
+        state: "missing",
+        required: false,
+        detail: "Not a sign-in.",
+      },
+    ],
+  } as unknown as SetupStatus;
+
+  const state = (await harness.behavior.callRpc("teamState", null)) as TeamState;
+  const rows = state.yourMove.map((r) => `${r.kind} ${r.asker} ${r.project ?? "-"}: ${r.title}`);
+  const adopted = team.engine.store
+    .list("ask")
+    .find((a) => a.legacyDecisionId === decision.id)!;
+  assert.ok(adopted, "the mirror adopted the decision");
+  assert.equal(rows[0], "blocker Harbormaster -: Sign in to boat.dev");
+  assert.deepEqual(rows.slice(1, 4).sort(), [
+    `ask Docs site lead Docs site: ${adopted.title}`,
+    "blocker Docs site lead Docs site: Sign-in expired: Check the docs links",
+    "ship Docs site lead Docs site: Update the getting started guide",
+  ]);
+  assert.equal(rows[4], "merge Web app lead Web app: Improve checkout validation");
+  // One row per thing: the decision is its ask, its task has no row of its own.
+  assert.equal(rows.filter((r) => r.includes("docs search")).length, 1);
+  assert.ok(!state.yourMove.some((r) => r.decisionId === decision.id));
+  assert.ok(!state.yourMove.some((r) => r.taskId === asked.id && r.kind !== "ask"));
+  assert.deepEqual(
+    state.yourMove.map((r) => r.kind).sort(),
+    ["ask", "blocker", "blocker", "merge", "ship"],
+  );
+  assert.deepEqual(
+    [...new Set(state.yourMove.map((r) => r.project).filter(Boolean))].sort(),
+    ["Docs site", "Web app"],
+  );
+  // The chief's group first, then the project leads by name.
+  const chief = team.engine.chief()!;
+  assert.equal(state.yourMove[0].leadId, chief.id);
+  assert.deepEqual(
+    [...new Set(state.yourMove.map((r) => r.leadId))].map(
+      (id) => team.engine.store.get("member", id!).name,
+    ),
+    ["Nora", "Docs site lead", "Web app lead"],
+  );
+  const docs = state.yourMove.slice(1, 4).map((r) => Date.parse(r.at));
+  assert.deepEqual(docs, [...docs].sort((a, b) => b - a), "newest first");
+  // The sidebar's Nora tile counts the same rows.
+  assert.equal(team.sidebar()!.yourMove.count, state.yourMove.length);
+  // Reading Your move changed nothing: no confirmation opened, nothing shipped
+  // or merged, the ask is still open.
+  assert.equal(harness.inspection.pendingInteractions.length, 0);
+  assert.equal(env.store.get(ship.id)?.status, "idle");
+  assert.equal(env.store.get(ship.id)?.unshipped, 2);
+  assert.equal(env.store.get(merge.id)?.status, "idle");
+  assert.equal(team.engine.store.get("ask", adopted.id).state, "open");
+  // A sign-in that comes back takes its row away.
+  setup = { ...setup!, checks: [] };
+  const after = (await harness.behavior.callRpc("teamState", null)) as TeamState;
+  assert.equal(after.yourMove.length, state.yourMove.length - 1);
+  assert.equal(team.sidebar()!.yourMove.count, after.yourMove.length);
+});
+
+test("an agent can't reach Your move's actions: no new tool, and answers need a user-started turn", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub(
+    "threads.spawn",
+    strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })),
+  );
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {},
+  }));
+  const runtime = {
+    bb,
+    service: env.service,
+    changed() {},
+  } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  await harness.behavior.callRpc("teamSave", { enabled: true, name: "Nora" });
+  await team.prepare();
+  // The Team's agent tools are the same twelve; none ships, merges or confirms.
+  assert.deepEqual(
+    harness.registrations.agentTools.map((tool) => tool.name).sort(),
+    [...TEAM_TOOLS].sort(),
+  );
+  assert.ok(
+    !harness.registrations.agentTools.some((tool) =>
+      /move|ship|merge|confirm/i.test(tool.name),
+    ),
+  );
+  const chief = team.engine.chief()!;
+  const ask = team.engine.createAsk({
+    memberId: chief.id,
+    threadId: "home-chief",
+    verb: "Approve",
+    title: "Send the release notes",
+    unblocks: "Sending the release notes",
+    options: [
+      {
+        id: "send",
+        label: "Approve",
+        effect: "Send the notes. They can't be unsent.",
+        tier: "confirm",
+      },
+    ],
+    secondary: "Deny",
+  });
+  // A turn an agent started can't answer it, even naming it exactly.
+  team.dispatch({
+    thread: { id: "home-chief" },
+    attempt: "start-turn",
+    initiator: "agent",
+    input: { text: "Approve" },
+  } as unknown as Parameters<typeof team.dispatch>[0]);
+  const answer = await harness.callAgentTool(
+    "team_answer_card",
+    {
+      askId: ask.id,
+      revision: ask.revision,
+      option: "send",
+      text: "Approve",
+      quote: "Approve",
+    },
+    { threadId: "home-chief" },
+  );
+  assert.ok(typeof answer !== "string" && answer.isError);
+  assert.match(JSON.stringify(answer), /user-started turn/);
+  assert.equal(team.engine.store.get("ask", ask.id).state, "open");
+  // The Team list an agent reads (team_board) carries no confirm token.
+  const board = await harness.callAgentTool("team_board", {}, {
+    threadId: "home-chief",
+  });
+  assert.ok(!JSON.stringify(board).includes("confirmToken"));
+});

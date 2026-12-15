@@ -900,6 +900,8 @@ export interface Setup {
   status(options?: { force?: boolean }): Promise<SetupStatus>;
   /** The newest reading, without waiting (null: none yet); a stale one is refreshed in the background. */
   peek(): SetupStatusLite | null;
+  /** The checklist `status` last returned, without reading anything (null: none yet). */
+  last?(): SetupStatus | null;
   /** boat's facts (cached about a minute). */
   reading(options?: { force?: boolean }): Promise<BoatFacts>;
   /** Agents boat has for this environment (null: unknown). Waits only for the very first reading. */
@@ -1037,10 +1039,16 @@ export function createSetup(deps: SetupDeps): Setup {
     return { settings, connect, repoAccess: deps.repoAccess?.() ?? null, gh, reloadNeeded: deps.startedWithoutCli?.() ?? false };
   }
 
+  let lastStatus: SetupStatus | null = null;
   return {
     async status(options = {}) {
       const [reading, settings] = await Promise.all([facts(options.force === true), deps.settings()]);
-      return buildStatus(reading, await context(settings, options.force === true));
+      lastStatus = buildStatus(reading, await context(settings, options.force === true));
+      return lastStatus;
+    },
+
+    last() {
+      return lastStatus;
     },
 
     peek() {

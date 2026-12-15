@@ -182,6 +182,38 @@ export const receiptSchema = z.object({
   updatedAt: z.string(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;
+/**
+ * One row of Today's "Your move": something waiting on the owner, after
+ * dedupe. Collected on the server from the existing ledgers (src/team/your-move.ts);
+ * the Nora tile and the nav badge count these rows.
+ */
+export const yourMoveItemSchema = z.object({
+  /** Stable per thing waiting: `ask:<id>`, `ship:<task>`, `merge:<task>`, `decision:<id>`, `blocker:…`. */
+  key: z.string().max(300),
+  kind: z.enum(["ask", "ship", "merge", "decision", "blocker"]),
+  /** The full title; surfaces truncate it to one line and keep it in the tooltip. */
+  title: z.string().max(400),
+  /** Who is waiting on you: a member's name, or Harbormaster for its own setup. */
+  asker: z.string().max(100),
+  memberId: z.string().nullable(),
+  /** The group it belongs to: the chief or a project lead (member id). */
+  leadId: z.string().nullable(),
+  project: z.string().max(200).nullable(),
+  /** When it started waiting: the age, and newest first within a group. */
+  at: z.string(),
+  askId: z.string().nullable().default(null),
+  taskId: z.string().nullable().default(null),
+  decisionId: z.string().nullable().default(null),
+  /** Where Open goes for a thread. */
+  threadId: z.string().nullable().default(null),
+  baseBranch: z.string().nullable().default(null),
+  prUrl: z.string().nullable().default(null),
+  /** Why it waits, for the tooltip. Never an id. */
+  detail: z.string().max(600).nullable().default(null),
+  /** Rows without a button of their own open their thread, task or the sign-in page. */
+  open: z.enum(["thread", "task", "sign-in"]).nullable().default(null),
+});
+export type YourMoveItem = z.infer<typeof yourMoveItemSchema>;
 export const beforeTeamTaskSchema = z.object({
   taskId: z.string(),
   title: z.string().max(200),
@@ -202,6 +234,8 @@ export const teamStateSchema = z.object({
   grants: z.array(grantSchema),
   legacyDecisionIds: z.array(z.string()),
   workbench: z.boolean(),
+  /** Everything waiting on the owner, grouped by lead and newest first (§5.9). */
+  yourMove: z.array(yourMoveItemSchema).max(2000).default([]),
 });
 export type TeamState = z.infer<typeof teamStateSchema>;
 export const TEAM_SIDEBAR_LIMITS = {
@@ -272,7 +306,8 @@ export const teamRpcContract = defineRpcContract({
   teamState: {
     input: z.null(),
     output: teamStateSchema,
-    tags: () => ["boat:team"],
+    // Your move also reads the overview and the setup reading (TAGS in contract.ts).
+    tags: () => ["boat:team", "boat:tasks", "boat:setup"],
   },
   teamSave: {
     input: z.object({

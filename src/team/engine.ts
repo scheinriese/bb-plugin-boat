@@ -14,8 +14,10 @@ import {
   type Receipt,
   type TeamState,
   type TeamSidebar,
+  type YourMoveItem,
 } from "../../contract-team.ts";
 import { TeamStore } from "./store.ts";
+import { collectYourMove } from "./your-move.ts";
 import { core, CONSENT } from "./instructions.ts";
 const id = (prefix: string) => prefix + randomBytes(8).toString("hex");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -208,7 +210,18 @@ export class TeamEngine {
       updatedAt: at,
     });
   }
-  state(workbench = false): TeamState {
+  /**
+   * Your move from Team's own ledger: every open, confirming and verifying ask.
+   * The runtime adds Harbormaster's decisions, ready work and blockers.
+   */
+  yourMove(): YourMoveItem[] {
+    return collectYourMove({
+      members: this.store.list("member"),
+      asks: this.store.list("ask"),
+      assignments: this.store.list("assignment"),
+    });
+  }
+  state(workbench = false, yourMove?: YourMoveItem[]): TeamState {
     this.expireConfirmations();
     return {
       enabledAt: this.store.setting<string | null>("enabledAt", null),
@@ -226,9 +239,11 @@ export class TeamEngine {
         .list("ask")
         .flatMap((a) => (a.legacyDecisionId ? [a.legacyDecisionId] : [])),
       workbench,
+      yourMove: yourMove ?? this.yourMove(),
     };
   }
-  sidebar(): TeamSidebar | undefined {
+  /** `yourMove`: the rows Today draws, so the chief's tile counts exactly those. */
+  sidebar(yourMove?: YourMoveItem[]): TeamSidebar | undefined {
     if (!this.enabled()) return undefined;
     const allMembers = this.store
       .list("member")
@@ -331,11 +346,19 @@ export class TeamEngine {
     const body = {
       version: 1 as const,
       enabled: true as const,
-      yourMove: {
-        count: open.length,
-        overdue: open.filter((a) => a.due && a.due < this.at()).length,
-        confirm: open.filter((a) => a.tier === "confirm").length,
-      },
+      yourMove: (() => {
+        const rows = yourMove ?? this.yourMove();
+        const listed = new Set(rows.flatMap((r) => (r.askId ? [r.askId] : [])));
+        const asks = open.filter((a) => listed.has(a.id));
+        return {
+          count: rows.length,
+          overdue: asks.filter((a) => a.due && a.due < this.at()).length,
+          // Shipping and merging are Confirm actions (§5.9).
+          confirm:
+            asks.filter((a) => a.tier === "confirm").length +
+            rows.filter((r) => r.kind === "ship" || r.kind === "merge").length,
+        };
+      })(),
       projects: leads.slice(0, TEAM_SIDEBAR_LIMITS.projects).map((m) => ({
         bbProjectId: m.projectId,
         orchestratorProjectId: m.orchestratorProjectId,

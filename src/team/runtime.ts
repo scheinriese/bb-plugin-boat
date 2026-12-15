@@ -13,6 +13,7 @@ import {
   type Ask,
 } from "../../contract-team.ts";
 import { TeamEngine } from "./engine.ts";
+import { readYourMove } from "./your-move-sources.ts";
 import {
   core,
   memberInstructions,
@@ -335,7 +336,10 @@ export function createTeamRuntime(runtime: Runtime) {
   bb.rpc.register(teamRpcContract, {
     teamState: async () => {
       await prepare();
-      return engine.state(workbench);
+      return engine.state(
+        workbench,
+        engine.enabled() ? readYourMove(runtime, engine) : undefined,
+      );
     },
     teamSave: (input) =>
       saveSerially(async () => {
@@ -740,6 +744,12 @@ export function createTeamRuntime(runtime: Runtime) {
     settle,
     get workbench() {
       return workbench;
+    },
+    /** The chief tile's block, counting the same Your move rows Today draws. */
+    sidebar() {
+      return engine.enabled()
+        ? engine.sidebar(readYourMove(runtime, engine))
+        : undefined;
     },
     configure(
       threadId: string,

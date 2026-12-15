@@ -1,0 +1,325 @@
+// Your move (SPEC §5.9, §10.2): one list of everything waiting on the owner.
+//
+// Pure: it reads plain records and never acts. The Team runtime feeds it the
+// ledgers that already exist (Team asks, Harbormaster's open decisions, the
+// overview's ready and needs-you tasks across every orchestrator, and the last
+// setup reading); Today draws the rows, and the chief's tile and the nav badge
+// count them. Nothing here keeps state of its own.
+import type {
+  Ask,
+  Assignment,
+  Member,
+  YourMoveItem,
+} from "../../contract-team.ts";
+
+/** An open task as the overview board sees it (src/board.ts, toTaskDto). */
+export interface YourMoveTask {
+  id: string;
+  title: string;
+  role: string;
+  threadId: string | null;
+  orchestratorThreadId: string | null;
+  /** The orchestrator project the task runs for (Task.boatProject). */
+  projectId: string | null;
+  prUrl: string | null;
+  baseBranch: string | null;
+  /** In the overview's Ready to review group. */
+  ready: boolean;
+  /** Unshipped work after its turn finished: the Ship button shows. */
+  canShip: boolean;
+  /** Harbormaster's public status says it needs the owner (publicStatus.needsYou). */
+  needsYou: boolean;
+  /** The public status label and reason, for the row and its tooltip. */
+  label: string;
+  reason: string | null;
+  /** Broken or failed: the error, read for an expired sign-in. */
+  broken: boolean;
+  error: string | null;
+  /** When it started waiting: readyAt, else finishedAt, else updatedAt. */
+  at: string;
+}
+/** An open Harbormaster decision (boat_needs_you, wake retries, retention warnings). */
+export interface YourMoveDecision {
+  id: string;
+  orchestratorThreadId: string | null;
+  question: string;
+  shortLabel?: string | null;
+  taskIds: string[];
+  askedByTaskId?: string | null;
+  createdAt: string;
+}
+/** A blocker outside any task, such as a missing sign-in in Harbormaster's setup. */
+export interface YourMoveBlocker {
+  key: string;
+  title: string;
+  detail: string | null;
+  at: string;
+  open: "sign-in" | "thread";
+  threadId: string | null;
+}
+/** A real orchestrator: its chat and the project it leads. */
+export interface YourMoveProject {
+  threadId: string;
+  projectId: string | null;
+  projectName: string | null;
+}
+export interface YourMoveSources {
+  members: Member[];
+  asks: Ask[];
+  assignments?: Assignment[];
+  decisions?: YourMoveDecision[];
+  tasks?: YourMoveTask[];
+  blockers?: YourMoveBlocker[];
+  projects?: YourMoveProject[];
+}
+
+const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
+/** Setup checks that are a sign-in or a credential the owner has to fix. */
+export const SIGN_IN_CHECKS = new Set([
+  "signed-in",
+  "agents",
+  "boat-credentials",
+  "github",
+  "gh",
+]);
+
+/**
+ * A task that stopped because a sign-in ran out: the owner signs in again,
+ * nobody else can. Null for any other failure. Words only, never the error
+ * itself (errors can carry ids and paths).
+ */
+export function expiredSignIn(error: string | null): string | null {
+  if (!error) return null;
+  if (
+    /github/i.test(error) &&
+    /expired|not (logged|signed) in|gh auth login/i.test(error)
+  )
+    return "GitHub sign-in expired";
+  if (
+    /not (logged|signed) in|please (run )?\/login|oauth token (has )?expired|sign(ed)?[- ]?in (has )?expired|login (has )?expired|authentication (failed|error)|invalid api key|\b401\b|unauthori[sz]ed/i.test(
+      error,
+    )
+  )
+    return "Sign-in expired";
+  return null;
+}
+
+/**
+ * Everything waiting on the owner, one row per thing:
+ *
+ * - every open, confirming or verifying Team ask (all verbs, all members);
+ * - an open Harbormaster decision that no Team ask adopted;
+ * - a task Ready to review with work to ship (Ship) or a pull request (Merge);
+ * - a task whose status needs the owner (a provider key, logins left behind,
+ *   a rental choice) or that stopped on an expired sign-in;
+ * - setup blockers passed in (a missing sign-in).
+ *
+ * Dedupe: a decision any Team ask adopted (legacyDecisionId) shows as that ask.
+ * A task with a live Team ask, or named by an open decision, shows as that ask
+ * or decision. Each task gives at most one row: Ship or Merge when it's ready,
+ * else its problem.
+ *
+ * Order: the chief's group first, then each project lead's (by name); newest
+ * first within a group.
+ */
+export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
+  const members = sources.members.filter((m) => m.status !== "archived");
+  const memberById = new Map(sources.members.map((m) => [m.id, m]));
+  const chief = members.find((m) => m.kind === "lead") ?? null;
+  const leads = members.filter((m) => m.kind === "project-lead");
+  const leadByThread = new Map(
+    leads.flatMap((m) => (m.homeThreadId ? [[m.homeThreadId, m] as const] : [])),
+  );
+  const leadByProject = new Map(
+    leads.flatMap((m) =>
+      m.orchestratorProjectId ? [[m.orchestratorProjectId, m] as const] : [],
+    ),
+  );
+  const projects = sources.projects ?? [];
+  const projectOfThread = new Map(projects.map((p) => [p.threadId, p.projectId]));
+  const projectName = new Map(
+    projects.flatMap((p) =>
+      p.projectId && p.projectName ? [[p.projectId, p.projectName] as const] : [],
+    ),
+  );
+  const assignmentById = new Map(
+    (sources.assignments ?? []).map((a) => [a.id, a]),
+  );
+  const leadFor = (threadId: string | null, projectId: string | null = null) =>
+    leadByThread.get(threadId ?? "") ??
+    leadByProject.get(projectOfThread.get(threadId ?? "") ?? projectId ?? "") ??
+    chief;
+  const projectOf = (lead: Member | null) =>
+    lead?.kind === "project-lead" && lead.orchestratorProjectId
+      ? (projectName.get(lead.orchestratorProjectId) ?? null)
+      : null;
+  /** A specialist's ask sits with the lead that asked for the work, else the chief. */
+  const leadForAsk = (ask: Ask, asker: Member | undefined) => {
+    if (asker?.kind === "lead" || asker?.kind === "project-lead") return asker;
+    const requester = memberById.get(
+      assignmentById.get(ask.assignmentId ?? "")?.requester ?? "",
+    );
+    return requester?.kind === "project-lead" ? requester : chief;
+  };
+  const items: YourMoveItem[] = [];
+  const base = {
+    askId: null,
+    taskId: null,
+    decisionId: null,
+    threadId: null,
+    baseBranch: null,
+    prUrl: null,
+    detail: null,
+    open: null,
+  } as const;
+
+  const live = sources.asks.filter((a) => LIVE.has(a.state));
+  for (const ask of live) {
+    const asker = memberById.get(ask.memberId);
+    const lead = leadForAsk(ask, asker);
+    items.push({
+      ...base,
+      key: `ask:${ask.id}`,
+      kind: "ask",
+      title: ask.title,
+      asker: asker?.name ?? "Team",
+      memberId: ask.memberId,
+      leadId: lead?.id ?? null,
+      project: projectOf(lead),
+      at: ask.createdAt,
+      askId: ask.id,
+      taskId: ask.taskId,
+      threadId: ask.threadId,
+    });
+  }
+
+  // An adopted decision is its Team ask, whatever state that ask is in.
+  const adopted = new Set(
+    sources.asks.flatMap((a) => (a.legacyDecisionId ? [a.legacyDecisionId] : [])),
+  );
+  const decisions = (sources.decisions ?? []).filter((d) => !adopted.has(d.id));
+  const linked = new Set<string>([
+    ...live.flatMap((a) => (a.taskId ? [a.taskId] : [])),
+    ...(sources.decisions ?? []).flatMap((d) => [
+      ...d.taskIds,
+      ...(d.askedByTaskId ? [d.askedByTaskId] : []),
+    ]),
+  ]);
+  for (const decision of decisions) {
+    const lead = leadFor(decision.orchestratorThreadId);
+    items.push({
+      ...base,
+      key: `decision:${decision.id}`,
+      kind: "decision",
+      title: decision.question.trim() || decision.shortLabel || "Answer a project question",
+      asker: lead?.name ?? "Harbormaster",
+      memberId: lead?.id ?? null,
+      leadId: lead?.id ?? null,
+      project: projectOf(lead),
+      at: decision.createdAt,
+      decisionId: decision.id,
+      threadId: decision.orchestratorThreadId,
+      detail: decision.shortLabel ?? null,
+      open: decision.orchestratorThreadId ? "thread" : null,
+    });
+  }
+
+  for (const task of sources.tasks ?? []) {
+    if (task.role === "review" || linked.has(task.id)) continue;
+    const lead = leadFor(task.orchestratorThreadId, task.projectId);
+    const row = {
+      ...base,
+      asker: lead?.name ?? "Harbormaster",
+      memberId: lead?.id ?? null,
+      leadId: lead?.id ?? null,
+      project: projectOf(lead),
+      at: task.at,
+      taskId: task.id,
+      threadId: task.threadId,
+      baseBranch: task.baseBranch,
+      prUrl: task.prUrl,
+    };
+    if (task.ready && task.canShip) {
+      items.push({
+        ...row,
+        key: `ship:${task.id}`,
+        kind: "ship",
+        title: task.title,
+        detail: `Ready to ship to ${task.baseBranch ?? "main"}`,
+      });
+      continue;
+    }
+    if (task.ready && task.prUrl) {
+      items.push({
+        ...row,
+        key: `merge:${task.id}`,
+        kind: "merge",
+        title: task.title,
+        detail: "Ready to merge",
+      });
+      continue;
+    }
+    const signIn = task.broken ? expiredSignIn(task.error) : null;
+    if (task.needsYou || signIn) {
+      items.push({
+        ...row,
+        key: `blocker:task:${task.id}`,
+        kind: "blocker",
+        title: `${signIn ?? task.label}: ${task.title}`,
+        detail: signIn
+          ? "Sign in again, then continue the task."
+          : (task.reason ?? null),
+        open: task.threadId ? "thread" : "task",
+      });
+    }
+  }
+
+  for (const blocker of sources.blockers ?? []) {
+    const lead = blocker.threadId ? leadFor(blocker.threadId) : chief;
+    const system = blocker.open === "sign-in";
+    items.push({
+      ...base,
+      key: blocker.key,
+      kind: "blocker",
+      title: blocker.title,
+      asker: system ? "Harbormaster" : (lead?.name ?? "Harbormaster"),
+      memberId: system ? null : (lead?.id ?? null),
+      leadId: lead?.id ?? null,
+      project: system ? null : projectOf(lead),
+      at: blocker.at,
+      threadId: blocker.threadId,
+      detail: blocker.detail,
+      open: blocker.open,
+    });
+  }
+
+  // One row per key, in case a source repeats itself; text fits the contract.
+  const clip = (text: string | null, max: number) =>
+    text === null || text.length <= max ? text : text.slice(0, max - 1) + "…";
+  const unique = [
+    ...new Map(
+      items.map((item) => [
+        item.key,
+        {
+          ...item,
+          title: clip(item.title.replace(/\s+/g, " ").trim(), 400)!,
+          asker: clip(item.asker, 100)!,
+          project: clip(item.project, 200),
+          detail: clip(item.detail, 600),
+        },
+      ]),
+    ).values(),
+  ];
+  const rank = (item: YourMoveItem) =>
+    item.leadId !== null && item.leadId === chief?.id ? 0 : item.leadId ? 1 : 2;
+  const leadName = (item: YourMoveItem) =>
+    memberById.get(item.leadId ?? "")?.name ?? "";
+  return unique.sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      leadName(a).localeCompare(leadName(b)) ||
+      (a.leadId ?? "").localeCompare(b.leadId ?? "") ||
+      Date.parse(b.at) - Date.parse(a.at) ||
+      a.key.localeCompare(b.key),
+  );
+}
