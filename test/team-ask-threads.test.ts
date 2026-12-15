@@ -104,3 +104,40 @@ test("Team runs the backfill when it prepares, so an old ask shows in its lead's
   assert.equal(team.engine.store.get("ask", created.id).threadId, "home-web");
   assert.equal(team.engine.store.setting("migrated:askThreads", false), true);
 });
+
+test("an ask shows only in its member's chats: its home, its open work, its live task chats", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: { "sidebar.threadListProvider": { value: "builtin", revision: 1 } } }));
+  harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })));
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("threads.get", async ({ threadId }) => makeThreadResponse({ id: threadId, projectId: threadId === "home-chief" ? "proj_personal" : "proj_web" }));
+  const runtime = { bb, service: env.service, changed() {} } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
+  env.store.addOrchestrator("home-api", { id: "api", name: "API" });
+  await harness.behavior.callRpc("teamSave", { enabled: true });
+  const members = team.engine.store.list("member");
+  const web = members.find((m) => m.homeThreadId === "home-web")!;
+  // The web lead's live task chat, and a finished one.
+  const task = (await env.service.launchTask({ title: "Sticky header", role: "implement", brief: "Do it." }, 5_000)).task;
+  env.store.insert({ ...task, id: "t_live", status: "idle", threadId: "chat-web-task", orchestratorThreadId: "home-web", error: null });
+  env.store.insert({ ...task, id: "t_done", status: "done", threadId: "chat-web-old", orchestratorThreadId: "home-web", error: null });
+  const ask = (threadId: string | null, memberId = web.id) => ({
+    memberId, threadId, verb: "Approve", title: "Ship the sticky header", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+  });
+  const call = async (input: unknown, threadId: string) => {
+    const result = (await harness.behavior.callAgentTool("team_create_ask", input, { threadId })) as { content: { text: string }[] };
+    return result.content[0].text;
+  };
+  for (const ok of ["home-web", "chat-web-task"])
+    assert.equal((JSON.parse(await call(ask(ok), "home-web")) as { ask: Ask }).ask.threadId, ok, ok);
+  for (const other of ["home-api", "home-chief", "chat-web-old", "chat-somewhere"])
+    assert.match(await call(ask(other), "home-web"), /home chat or a chat you own work in/, other);
+  // The chief asking for the lead: the lead's chats, never the chief's own.
+  assert.equal((JSON.parse(await call(ask("chat-web-task"), "home-chief")) as { ask: Ask }).ask.threadId, "chat-web-task");
+  assert.match(await call(ask("home-chief"), "home-chief"), /that lead's home chat or a chat it owns work in/);
+});

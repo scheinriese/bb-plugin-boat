@@ -80,6 +80,17 @@ export class TeamEngine {
           )
       : undefined;
   }
+  /** The chats a member owns work in: its home and its open assignments' chats. */
+  workThreads(memberId: string): Set<string> {
+    const member = this.store.get("member", memberId);
+    return new Set([
+      ...(member.homeThreadId ? [member.homeThreadId] : []),
+      ...this.store
+        .list("assignment")
+        .filter((a) => a.assignee === memberId && a.status !== "closed" && a.threadId)
+        .map((a) => a.threadId!),
+    ]);
+  }
   chief() {
     return this.store.list("member").find((m) => m.kind === "lead");
   }

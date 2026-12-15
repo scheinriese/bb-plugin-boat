@@ -498,6 +498,15 @@ export function createTeamRuntime(runtime: Runtime) {
       return { ok: true as const };
     },
   });
+  /** Where a member's ask may show: Team's work chats plus its live task chats. */
+  const askThreads = (memberId: string) => {
+    const threads = engine.workThreads(memberId);
+    const home = engine.store.get("member", memberId).homeThreadId;
+    if (home)
+      for (const task of service.store.list({ orchestratorThreadId: home, statuses: ["starting", "running", "idle", "failed"], limit: 1000 }))
+        if (task.threadId) threads.add(task.threadId);
+    return threads;
+  };
   const actor = (threadId: string) => {
     const member = engine.memberForThread(threadId);
     if (!member || member.status !== "active")
@@ -596,7 +605,7 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat. For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
+    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
     askInputSchema,
     (v, t) => {
       const m = actor(t);
@@ -604,6 +613,11 @@ export function createTeamRuntime(runtime: Runtime) {
       const asker = v.memberId === m.id ? m : m.kind === "lead" ? engine.store.list("member").find((x) => x.id === v.memberId && x.kind === "project-lead" && x.status === "active") : undefined;
       if (!asker) throw new Error("Ask as yourself (the chief may also ask for an active project lead)");
       if (v.assignmentId) engine.owned(v.assignmentId, asker.id);
+      // An ask shows only where its member works: its home, an open assignment's
+      // chat, or a live task chat it orchestrates from its home. Never a chat it
+      // merely names, so an agent can't put its ask in front of another one's work.
+      if (v.threadId !== null && !askThreads(asker.id).has(v.threadId))
+        throw new Error(`An ask shows in ${asker === m ? "your" : "that lead's"} home chat or a chat ${asker === m ? "you own" : "it owns"} work in, and ${v.threadId} is neither. Leave threadId out to use the home chat.`);
       const result = engine.createAsk(v);
       if (asker !== m) engine.store.event(result.id, "asked-for", m.id, engine.at(), { memberId: asker.id });
       return { ask: result, link: `ask/${result.id}` };
