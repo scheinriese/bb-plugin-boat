@@ -103,7 +103,7 @@ for (const asChat of [false, true]) {
     await finish();
     quotas.get("claude")!.usedPercent = 95;
     const sent = asChat ? env.chat.sends.length : env.boat.prompts.length;
-    await assert.rejects(env.service.followup(task.id, "Continue with included usage only."), /near its usage limit/);
+    await assert.rejects(env.service.followup(task.id, "Continue with included usage only."), /of its weekly limit.*wait for the reset/);
     assert.equal(env.store.get(task.id)!.provider, "claude");
     assert.equal(asChat ? env.chat.sends.length : env.boat.prompts.length, sent);
     const switched = await env.service.followup(task.id, "Use Codex for the next turn.", { provider: "codex" });

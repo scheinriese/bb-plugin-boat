@@ -266,6 +266,15 @@ export function tasksAtOnceLine(tasksBeforeAsking: number): string {
 }
 
 /** The message posted into an orchestrator thread when its workers finish a turn. */
+/**
+ * A handover's history entry without the provider's own error text (it ends
+ * the entry in parentheses, after the sentence that says which window ran out).
+ */
+function handoverText(text: string): string {
+  const end = text.indexOf(". (");
+  return end === -1 ? text : text.slice(0, end + 1);
+}
+
 /** Kinds that start a turn; a failover after them means this turn was handed over. */
 const TURN_STARTS = new Set(["dispatched", "followup", "followup-switch", "failover", "moved-to-chat"]);
 
@@ -325,7 +334,7 @@ export function notificationText(
           : `\nThis task moved into the task chat @thread:${task.threadId} (from the CLI): its headless conversation stopped, and your follow-ups go into that chat.`
         : "";
     const failover =
-      lastStart?.kind === "failover" ? `\nHanded over on a usage limit: ${lastStart.text.split(" (")[0]}. Consider sending new dispatches to the other agent too.` : "";
+      lastStart?.kind === "failover" ? `\nHanded over: ${handoverText(lastStart.text)}` : "";
     // The turn was the plugin's automatic retry after a provider error that followed a steer.
     const retried =
       eventsFor(task.id)

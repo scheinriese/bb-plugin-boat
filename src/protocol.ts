@@ -127,8 +127,8 @@ export function agentsText(settings?: Omit<ProtocolSettings, "workerMode" | "evi
   if (settings === undefined) {
     return [
       "- A dispatch without `agent` uses the default agent from the plugin settings (with Claude ↔ Codex switching on, an agent with room). Name an agent only when the work needs that one.",
-      "- If a dispatch fails with `agents_at_limit`, the agents are near their usage limits. Tell me and wait for a reset (`bb boat relay status` shows when); don't name an agent to get around it unless I said paid extra usage is fine.",
-      "- A task that hits its limit mid-turn may be handed to the other agent automatically, with the same model preset (the task history says so). Don't restart the task elsewhere.",
+      "- If a dispatch fails with `agents_at_limit`, the agents are near their usage limits. Tell me and wait for a reset (`bb boat relay status` shows when); don't name an agent to get around it unless I said paid extra usage is fine. The error says which window ran out and when it resets: a short one (5 hours) leaves the weekly limit alone, so it doesn't mean the agent is out.",
+      "- A task that hits its limit mid-turn may be handed to the other agent automatically, with the same model preset (the task history says so, and which window ran out). Don't restart the task elsewhere.",
       "- With Claude ↔ Codex switching on, you can be moved too: a `[boat relay]` message asks for your handoff note. Write it as your final message (decisions in force, open questions waiting on me, what's running, what's next) and do nothing else.",
     ].join("\n");
   }
@@ -138,7 +138,7 @@ export function agentsText(settings?: Omit<ProtocolSettings, "workerMode" | "evi
     settings.relay.paidClaudeFallback
       ? "- Use included allowances first. The saved automatic Claude fallback policy may authorize extra usage for eligible bb chats after all connected agents reach the cutoff. Claude controls billing; Harbormaster cannot read the money cap. If work still queues, preserve its receipt and wait; do not bypass the guard."
       : settings.avoidExtraUsage
-      ? `- If a dispatch fails with \`agents_at_limit\`, ${who}. Tell me and wait for a reset (\`bb boat relay status\` shows when); don't name an agent to get around it unless I said paid extra usage is fine.`
+      ? `- If a dispatch fails with \`agents_at_limit\`, ${who}. Tell me and wait for a reset (\`bb boat relay status\` shows when); don't name an agent to get around it unless I said paid extra usage is fine. The error says which window ran out and when it resets: a short one (5 hours) leaves the weekly limit alone, so it doesn't mean the agent is out.`
       : "- Paid extra usage is allowed in the plugin settings, so new work starts even near a usage limit.";
   if (only !== null) {
     const name = AGENT_NAME[only];

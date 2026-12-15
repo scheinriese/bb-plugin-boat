@@ -49,7 +49,7 @@ test("a follow-up moves to the other agent when the task's agent is at its switc
   const prompt = env.boat.prompts.at(-1)!;
   assert.equal(prompt.provider, "codex");
   assert.equal(next.conversationId, task.conversationId);
-  assert.deepEqual(notes(env, task.id), ["Claude is at 95% of its limit; continued with Codex"]);
+  assert.deepEqual(notes(env, task.id), ["Claude is at 95% of its weekly limit; continued with Codex"]);
 });
 
 test("below the switch point, or with the other agent full too, the follow-up stays", async () => {
@@ -120,7 +120,7 @@ test("a task chat continues in a new chat on the other agent, in the same worksp
   assert.equal(spawn.provider, "codex");
   assert.deepEqual(spawn.where, { kind: "environment", environmentId: env.chat.spawns[0]!.environmentId });
   assert.notEqual(moved.threadId, task.threadId);
-  assert.deepEqual(notes(env, task.id), ["Claude is at 97% of its limit; continued with Codex"]);
+  assert.deepEqual(notes(env, task.id), ["Claude is at 97% of its weekly limit; continued with Codex"]);
 });
 
 test("a review goes to the agent with room (even with the relay off)", async () => {
@@ -129,7 +129,7 @@ test("a review goes to the agent with room (even with the relay off)", async () 
   meter.set(10, 95);
   const { task: review } = await env.service.launchTask(await env.service.reviewInput(task.id), 5_000);
   assert.equal(review.provider, "claude");
-  assert.ok(env.store.events(review.id, 20).some((event) => event.text === "Codex is at 95% of its limit; Claude runs this review"));
+  assert.ok(env.store.events(review.id, 20).some((event) => event.text === "Codex is at 95% of its weekly limit; Claude runs this review"));
 
   // Asked for by name: it stays.
   const named = await env.service.launchTask(await env.service.reviewInput(task.id, { provider: "codex" }), 5_000);

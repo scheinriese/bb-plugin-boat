@@ -192,7 +192,7 @@ test("a usage-limit handover keeps the tier on the other agent", async () => {
   assert.equal(switched.model, "gpt-6.1-sol");
   assert.equal(switched.reasoningEffort, "high");
   assert.equal(env.boat.prompts.at(-1)!.effort, "high");
-  assert.match(env.store.events(task.id).at(-1)!.text, /continued with codex · Review · gpt-6\.1-sol · high/);
+  assert.match(env.store.events(task.id).at(-1)!.text, /continued on Codex · Review · gpt-6\.1-sol · high/);
 });
 
 // --------------------------------------------------------------- protocol
@@ -438,7 +438,7 @@ test("a [boat] notice says when a turn was handed over on a usage limit", async 
   await env.service.sweep();
   const { notificationText } = await import("../src/format.ts");
   const text = notificationText([env.store.get(task.id)!], (id) => env.store.events(id, 30));
-  assert.match(text, /Handed over on a usage limit: claude hit a usage limit; continued with codex/);
+  assert.match(text, /Handed over: Claude hit a usage limit \(window unknown\); continued on Codex/);
   assert.match(text, /`bb boat task list --mine`/);
 });
 

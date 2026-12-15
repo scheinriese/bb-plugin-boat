@@ -120,9 +120,9 @@ test("design preference is explicit and uses Claude without granting paid consen
   assert.equal(design.claudePaidContinuation, false);
   await finish(env, design);
   usage.get("claude")!.usedPercent = 95;
-  await assert.rejects(env.service.followup(design.id, "Polish the layout"), /near its usage limit/);
+  await assert.rejects(env.service.followup(design.id, "Polish the layout"), /at 95% of its weekly limit.*wait for the reset/);
   assert.equal(env.store.get(design.id)!.provider, "claude");
-  await assert.rejects(env.service.startTask({ title: "Another design", role: "custom", purpose: "design", brief: "Design the header", repo: "acme/web" }), /near its usage limit/);
+  await assert.rejects(env.service.startTask({ title: "Another design", role: "custom", purpose: "design", brief: "Design the header", repo: "acme/web" }), /at 95% of its weekly limit.*wait for the reset/);
   const ordinary = await env.service.startTask({ title: "Fix a design test", role: "implement", brief: "Fix a test about design", repo: "acme/web" });
   assert.equal(ordinary.provider, "codex");
   assert.equal(ordinary.designClaudePreference, false);

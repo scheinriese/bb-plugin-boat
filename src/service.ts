@@ -1,3 +1,4 @@
+import { UNKNOWN_WINDOW, classifyWindow, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -83,7 +84,7 @@ import {
 import { CHAT_PROVIDER, PERSONAL_PROJECT, type ChatRunner, type ChatSpawn, type ChatWhere, type ComposerRequest } from "./chat.ts";
 import { NO_PROJECT_SOURCE, type OwnProjectSource } from "./project-sources.ts";
 import type { WorkspaceInfo } from "./briefs.ts";
-import type { QuotaReader } from "./quota.ts";
+import type { AgentQuota, QuotaReader } from "./quota.ts";
 import { AGENT_NAME, agentForWork, checksSubscription, effectiveRelay, onlyAgent, otherAgent, startAgent, subscriptionRoom, type AgentChoice, type RelaySettings } from "./relay.ts";
 import type { ConnectCheck } from "./connect.ts";
 import { renderBoatTranscript, transcriptDir, transcriptPath } from "./transcript.ts";
@@ -1350,7 +1351,7 @@ export class BoatService {
     // The decision itself is shared with the usage view's next step (relay.ts).
     const room = subscriptionRoom(provider, quotas, settings, { runner: options.runner, ...(current ? { current } : {}) });
     if (room === "unconfirmed") throw new TaskError("Current usage or the saved fallback policy could not be confirmed. This work will wait.", "agents_at_limit");
-    if (room === "wait") throw new TaskError(`${AGENT_NAME[provider]} is near its usage limit. This work will wait for a reset.`, "agents_at_limit");
+    if (room === "wait") throw new TaskError(`${this.limitStatus(provider, quotas)}. This work will wait for the reset.`, "agents_at_limit");
     if (room === "paid" && governingProject(this.hooks.projects?.() ?? [], options.projectId ?? null, options.repo ?? null)?.neverPaidClaude) {
       throw new TaskError("This project does not permit automatic paid Claude. Wait for included allowance to reset.", "agents_at_limit");
     }
@@ -1436,12 +1437,12 @@ export class BoatService {
       if (pick === null && settings.avoidExtraUsage) {
         throw only !== null
           ? new TaskError(
-              `${AGENT_NAME[only]} is near its usage limit.`,
+              `${this.limitStatus(only, quotas)}.`,
               "agents_at_limit",
               `Wait for a reset (\`bb boat relay status\` shows when), or name the agent explicitly (agent ${only}) to use paid extra usage.`,
             )
           : new TaskError(
-              "Claude and Codex are both near their usage limits.",
+              `${this.limitStatus("claude", quotas)}; ${this.limitStatus("codex", quotas)}.`,
               "agents_at_limit",
               "Wait for a reset (`bb boat relay status` shows when), or name an agent explicitly to use paid extra usage.",
             );
@@ -1450,8 +1451,8 @@ export class BoatService {
         const used = quotas.get(provider)?.usedPercent;
         relayNote =
           input.role === "review" && used !== undefined
-            ? `${AGENT_NAME[provider]} is at ${Math.round(used)}% of its limit; ${AGENT_NAME[pick]} runs this review`
-            : `${AGENT_NAME[provider]} is near its usage limit, so ${AGENT_NAME[pick]} runs this task`;
+            ? `${this.limitStatus(provider, quotas)}; ${AGENT_NAME[pick]} runs this review`
+            : `${this.limitStatus(provider, quotas)}, so ${AGENT_NAME[pick]} runs this task`;
         provider = pick;
       }
     }
@@ -3516,7 +3517,7 @@ export class BoatService {
     if (agentForWork(task.provider, quotas, settings.relay, settings.agents) !== other) return null;
     return {
       provider: other,
-      note: `${AGENT_NAME[task.provider]} is at ${Math.round(own.usedPercent)}% of its limit; continued with ${AGENT_NAME[other]}`,
+      note: `${this.limitStatus(task.provider, quotas)}; continued with ${AGENT_NAME[other]}`,
     };
   }
 
@@ -6305,6 +6306,19 @@ export class BoatService {
     return true;
   }
 
+  /** "Claude is at 97% of its 5-hour limit (resets 18:40 UTC)": where an agent stands, from a usage reading (window unknown when it names none). */
+  private limitStatus(provider: Provider, quotas: ReadonlyMap<Provider, AgentQuota>): string {
+    const reading = quotas.get(provider);
+    return reading === undefined ? `${AGENT_NAME[provider]} is near a usage limit (window unknown)` : readingText(provider, reading);
+  }
+
+  /** Which window an agent ran out: the failure's own text first, then what bb's failure events and the usage readings say. */
+  private async limitWindowOf(provider: Provider, reason: string): Promise<LimitWindow> {
+    const reading = (await this.hooks.quotas?.read().catch(() => undefined))?.get(provider);
+    const known = reading !== undefined && (reading.blockedUntil !== undefined || reading.usedPercent >= 100) ? readingWindow(reading) : UNKNOWN_WINDOW;
+    return mergeWindows(classifyWindow(reason.slice(0, 1000)), known);
+  }
+
   /** A worker chat hit a usage limit: the other agent continues in a new chat in the same workspace. */
   private async chatFailover(task: Task, reason: string): Promise<boolean> {
     if (!this.canAutomaticallyFailover(task)) return false;
@@ -6313,6 +6327,7 @@ export class BoatService {
     if (!settings.autoFailover || onlyAgent(settings.agents) !== null) return false;
     if (this.store.events(task.id, 1).at(-1)?.kind === "failover") return false;
     const next: Provider = task.provider === "claude" ? "codex" : "claude";
+    const window = await this.limitWindowOf(task.provider, reason);
     if (settings.relay.paidClaudeFallback) {
       try { await this.assertSubscriptionRoom(next, { settings, runner: "chat", projectId: task.boatProject, repo: task.repo }); } catch { return false; }
     }
@@ -6344,7 +6359,7 @@ export class BoatService {
       this.store.addEvent(
         task.id,
         "failover",
-        `${task.provider} hit a usage limit; continued with ${next} · ${modelLine(tier, model, reasoningEffort, null)} in @thread:${threadId}. (${clip(reason.split("\n")[0] ?? "", 200)})`,
+        `${limitHitText(task.provider, window)}; continued on ${AGENT_NAME[next]} · ${modelLine(tier, model, reasoningEffort, null)} in @thread:${threadId}. ${limitAdvice(task.provider, window)} (${clip(reason.split("\n")[0] ?? "", 200)})`,
       );
       return true;
     } catch (error) {
@@ -6472,6 +6487,7 @@ export class BoatService {
     const last = this.store.events(task.id, 1).at(-1);
     if (last?.kind === "failover") return null;
     const next: Provider = task.provider === "claude" ? "codex" : "claude";
+    const window = await this.limitWindowOf(task.provider, reason);
     if (settings.relay.paidClaudeFallback) {
       try { await this.assertSubscriptionRoom(next, { settings, runner: "boat", projectId: task.boatProject, repo: task.repo }); } catch { return null; }
     }
@@ -6507,7 +6523,7 @@ export class BoatService {
       this.store.addEvent(
         task.id,
         "failover",
-        `${task.provider} hit a usage limit; continued with ${next} · ${modelLine(tier, dispatch.model ?? model, reasoningEffort, null)}. (${clip(reason.split("\n")[0] ?? "", 200)})`,
+        `${limitHitText(task.provider, window)}; continued on ${AGENT_NAME[next]} · ${modelLine(tier, dispatch.model ?? model, reasoningEffort, null)}. ${limitAdvice(task.provider, window)} (${clip(reason.split("\n")[0] ?? "", 200)})`,
       );
       return updated;
     } catch (error) {

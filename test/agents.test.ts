@@ -67,7 +67,7 @@ test("with one agent near its limit, new work waits (no switch to the missing ag
   const env = makeService({ quotas: quotas(95, 10), settings: { agents: "claude" } });
   await assert.rejects(
     env.service.launchTask(brief, 5_000),
-    (error: unknown) => error instanceof TaskError && error.code === "agents_at_limit" && /^Claude is near its usage limit\.$/.test(error.message),
+    (error: unknown) => error instanceof TaskError && error.code === "agents_at_limit" && /^Claude is at 95% of its weekly limit\.$/.test(error.message),
   );
   // Naming the agent is the orchestrator's call (paid extra usage).
   const named = await env.service.launchTask({ ...brief, provider: "claude" }, 5_000);

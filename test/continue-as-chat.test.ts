@@ -232,7 +232,7 @@ test("a usage limit on the read-up turn: the other agent reads up instead, not a
   await made.service.sweep();
   const text = notificationText(made.notifications.at(-1)!.tasks, (id) => made.store.events(id, 30));
   assert.match(text, /The user moved this task into the task chat/);
-  assert.match(text, /Handed over on a usage limit/);
+  assert.match(text, /Handed over: Claude hit a usage limit \(window unknown\); continued on Codex/);
 
   // A follow-up's turn that hits a limit hands over that follow-up.
   await made.service.followup(task.id, "Now add the test.");
