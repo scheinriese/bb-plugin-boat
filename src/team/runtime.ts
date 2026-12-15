@@ -214,6 +214,11 @@ export function createTeamRuntime(runtime: Runtime) {
       if (enabling) engine.store.saveSetting("enabled", true);
       engine.ensureEnabledAt(chief);
       await mirror.sync(chief, members);
+      try {
+        engine.attachAskThreads();
+      } catch (error) {
+        mirror.problem("ask chat", "backfill", error);
+      }
     })()
       .catch((error) => {
         if (!engine.chief()?.homeThreadId) {
@@ -548,7 +553,7 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it.",
+    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat.",
     askInputSchema,
     (v, t) => {
       const m = actor(t);

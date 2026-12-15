@@ -744,7 +744,13 @@ export class TeamEngine {
   createAsk(input: unknown): Ask {
     this.requireEnabled();
     const value = askInputSchema.parse(input);
-    this.store.get("member", value.memberId);
+    const member = this.store.get("member", value.memberId);
+    // Every ask shows in a chat's strip: its member's home unless it names one.
+    value.threadId ??= member.homeThreadId;
+    if (!value.threadId)
+      throw new Error(
+        "This ask can't be shown in any chat: name a threadId or give its member a home chat",
+      );
     if (
       value.options.filter((o) => o.recommended).length > 1 ||
       new Set(value.options.map((o) => o.id)).size !== value.options.length
@@ -815,6 +821,33 @@ export class TeamEngine {
       }
       this.changed();
       return ask;
+    });
+  }
+  /**
+   * One-time backfill from before every ask had a chat: waiting asks without
+   * one move to their member's home, so they show in its strip. Idempotent;
+   * it stays due until no waiting ask is left without a chat it can take.
+   */
+  attachAskThreads() {
+    if (!this.enabled() || this.store.setting("migrated:askThreads", false))
+      return 0;
+    return this.store.transaction(() => {
+      const homes = new Map(
+        this.store.list("member").map((m) => [m.id, m.homeThreadId]),
+      );
+      let attached = 0,
+        left = 0;
+      for (const ask of waitingAsks(this.store.list("ask"), this.at())) {
+        if (ask.threadId) continue;
+        const home = homes.get(ask.memberId);
+        if (!home) left++;
+        else {
+          this.putAsk(ask, { threadId: home });
+          attached++;
+        }
+      }
+      if (!left) this.store.saveSetting("migrated:askThreads", true);
+      return attached;
     });
   }
   putAsk(ask: Ask, patch: Partial<Ask>) {

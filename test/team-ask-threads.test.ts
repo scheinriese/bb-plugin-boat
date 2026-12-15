@@ -1,0 +1,93 @@
+// Every Team ask is attached to a chat, so it shows in that chat's strip
+// (on the phone too): the asking member's home unless the ask names one.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { makeService, memoryStore } from "./fakes.ts";
+import { strictTeamSpawn } from "./team-spawn.ts";
+import { TeamEngine } from "../src/team/engine.ts";
+import { createTeamRuntime } from "../src/team/runtime.ts";
+import type { Runtime } from "../src/runtime.ts";
+import type { Ask, Member } from "../contract-team.ts";
+
+function setup() {
+  const store = memoryStore();
+  const engine = new TeamEngine(store.team, () => {}, () => new Date("2026-12-15T09:00:00Z"));
+  const chief = engine.home(engine.enable(), "home-chief");
+  const web = engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" });
+  const docs = engine.syncLead({ threadId: "home-docs", projectId: "docs", bbProjectId: "proj_docs", projectName: "Docs" });
+  return { engine, chief, web, docs };
+}
+
+function grantAsk(engine: TeamEngine, member: Member, patch: Record<string, unknown> = {}): Ask {
+  return engine.createAsk({
+    memberId: member.id,
+    verb: "Approve",
+    title: "Let the video pipeline publish drafts",
+    unblocks: "Publishing drafts without asking each time",
+    secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Publish drafts for a week", tier: "confirm" }],
+    scope: { actionClass: "external-send", targets: ["video-drafts"], members: [member.id], uses: 3, expiresAt: "2026-12-20T09:00:00Z" },
+    ...patch,
+  });
+}
+
+test("every ask is attached to a chat: the member's home by default, refused when there's none", () => {
+  const { engine, web, chief } = setup();
+  assert.equal(grantAsk(engine, web).threadId, "home-web");
+  assert.equal(grantAsk(engine, web, { title: "Publish from the task chat", threadId: "task-chat" }).threadId, "task-chat");
+  // The engine's own asks attach to their member too (here: the chief's tray).
+  const sweep = engine.createAsk({ memberId: chief.id, verb: "Decide", title: "Keep going?", unblocks: "Continuing", secondary: "Not now", options: [{ id: "go", label: "Continue", effect: "Continue", tier: "contained" }] });
+  assert.equal(sweep.threadId, "home-chief");
+  const homeless = engine.saveMember(engine.store.get("member", web.id), { homeThreadId: null });
+  assert.throws(() => grantAsk(engine, homeless, { title: "Publish without a chat" }), /can't be shown in any chat/);
+});
+
+test("the backfill attaches waiting asks without a chat once, and is idempotent", () => {
+  const { engine, web, docs } = setup();
+  const detach = (ask: Ask) => engine.store.put("ask", { ...ask, threadId: null }, ask.revision);
+  const waiting = detach(grantAsk(engine, web));
+  const answered = detach(engine.answer({ askId: grantAsk(engine, web, { title: "Answered before" }).id, revision: 0, option: "secondary", text: "", surface: "tray" }).ask);
+  assert.equal(answered.state, "answered");
+  // The docs lead lost its home for now: its ask waits for a later run.
+  const docsAsk = detach(grantAsk(engine, docs, { title: "Publish the docs drafts", scope: { actionClass: "external-send", targets: ["docs-drafts"], members: [docs.id], uses: 1, expiresAt: "2026-12-16T09:00:00Z" } }));
+  const docsHome = engine.saveMember(engine.store.get("member", docs.id), { homeThreadId: null });
+  assert.equal(engine.attachAskThreads(), 1);
+  assert.equal(engine.store.get("ask", waiting.id).threadId, "home-web");
+  assert.equal(engine.store.get("ask", answered.id).threadId, null);
+  assert.equal(engine.store.get("ask", docsAsk.id).threadId, null);
+  assert.equal(engine.store.setting("migrated:askThreads", false), false);
+  // Again: nothing changes for what's attached; the rest attaches once it can.
+  const revision = engine.store.get("ask", waiting.id).revision;
+  assert.equal(engine.attachAskThreads(), 0);
+  engine.saveMember(docsHome, { homeThreadId: "home-docs" });
+  assert.equal(engine.attachAskThreads(), 1);
+  assert.equal(engine.store.get("ask", docsAsk.id).threadId, "home-docs");
+  assert.equal(engine.store.setting("migrated:askThreads", false), true);
+  // Done: later runs touch nothing.
+  assert.equal(engine.attachAskThreads(), 0);
+  assert.equal(engine.store.get("ask", waiting.id).revision, revision);
+});
+
+test("Team runs the backfill when it prepares, so an old ask shows in its lead's strip", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: { "sidebar.threadListProvider": { value: "builtin", revision: 1 } } }));
+  harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })));
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("threads.get", async ({ threadId }) => makeThreadResponse({ id: threadId, projectId: threadId === "home-chief" ? "proj_personal" : "proj_web" }));
+  const runtime = { bb, service: env.service, changed() {} } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
+  await harness.behavior.callRpc("teamSave", { enabled: true });
+  const lead = team.engine.store.list("member").find((m) => m.homeThreadId === "home-web")!;
+  // An ask from before every ask had a chat, as an older version stored it.
+  const created = grantAsk(team.engine, lead);
+  team.engine.store.put("ask", { ...created, threadId: null }, created.revision);
+  team.engine.store.saveSetting("migrated:askThreads", false);
+  await team.prepare();
+  assert.equal(team.engine.store.get("ask", created.id).threadId, "home-web");
+  assert.equal(team.engine.store.setting("migrated:askThreads", false), true);
+});
