@@ -39,6 +39,7 @@ import {
   stripModel,
   teamClock,
   trayModel,
+  type DesignedFace,
   type NextLine,
 } from "./team-asks-logic";
 import { PANEL_PATH } from "./format";
@@ -86,12 +87,21 @@ export function useTeamBadge(): ExperimentalBadge | null {
 export function TeamAvatar({
   name,
   member,
+  fallback,
 }: {
   /** The asker's display name; the face itself comes from the member record. */
   name: string;
   member?: Member;
+  /**
+   * The face for a surface addressed to a known role before Team has its
+   * record, such as Ask Nora's composer. Never for an asker.
+   */
+  fallback?: DesignedFace;
 }) {
-  const avatar = askerAvatar(member);
+  const avatar =
+    !member && fallback
+      ? ({ kind: "face", face: fallback } as const)
+      : askerAvatar(member);
   if (avatar.kind === "face")
     return (
       <span className="team-avatar" data-face={avatar.face} aria-hidden="true">

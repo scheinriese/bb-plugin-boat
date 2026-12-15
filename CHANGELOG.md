@@ -57,7 +57,8 @@
   lead keeps its glyph through its project; leads of projects without a
   designed glyph get the box with the sidebar's folder glyph. The Web app and
   Docs boxes now use their idle art rather than the 55 % "quiet" dim. Only an
-  asker Team doesn't know gets a neutral disc, never Nora's face.
+  asker Team doesn't know gets a neutral disc, never Nora's face. Ask Nora's
+  composer always shows Nora, also before Team has a chief record.
 - The tray's Fold/Unfold, Show all, Next line and row buttons show a focus
   ring only for keyboard focus (`:focus-visible`, as in the task panel and
   Ship form), so a mouse click no longer leaves a square outline. Fold's ring

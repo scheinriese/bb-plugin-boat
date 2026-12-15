@@ -180,7 +180,7 @@ export function AskNoraDialog({
             className="team-quick-ask-composer"
             aria-busy={send.isPending}
           >
-            <TeamAvatar name={chief?.name ?? "Nora"} member={chief} />
+            <TeamAvatar name={chief?.name ?? "Nora"} member={chief} fallback="nora" />
             <input
               ref={input}
               aria-label="Ask Nora anything"

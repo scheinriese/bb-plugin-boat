@@ -353,6 +353,29 @@ test("an adopted decision shows its concise title and its asker's face, with the
     view.dispose();
   }
 });
+test("the composer always wears Nora's face, also before Team has a chief record", async () => {
+  const data = state();
+  const cases: [string, typeof data][] = [
+    ["with the chief", data],
+    ["before Team is first turned on", { ...data, enabled: false, members: [], asks: [] }],
+  ];
+  for (const [label, next] of cases) {
+    const view = ui.mount(next);
+    try {
+      open();
+      await tick();
+      assert.equal(
+        document
+          .querySelector(".team-quick-ask-composer [data-face]")
+          ?.getAttribute("data-face"),
+        "nora",
+        label,
+      );
+    } finally {
+      view.dispose();
+    }
+  }
+});
 test("shortcut hint follows rebinds and disappears when unbound on newer hosts", () => {
   const data = state();
   ui.shortcutBinding({
