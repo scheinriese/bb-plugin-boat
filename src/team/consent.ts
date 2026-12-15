@@ -3,13 +3,16 @@
 // orchestrator chat since the work was reported (runtime.chatApproval), or a
 // Team grant the owner confirmed in the tray. Another member's message, a
 // relayed or quoted "the owner said …", and an agent's answer to its own ask
-// are never consent: none of them can create a confirmed grant.
+// are never consent: none of them can create a confirmed grant. The grant
+// carries the owner's consent record (contract-consent.ts), which only the
+// tray's UI handler makes; team_grant_use reads the same record.
 import type { Ask, Grant, Member } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
 import type { Task } from "../store.ts";
 import type { TeamEngine } from "./engine.ts";
 import { CONSENT } from "./instructions.ts";
+import { grantConsented } from "../../contract-consent.ts";
 
 /** The §5.2 risk class that covers pushing to a base branch. */
 export const SHIP_ACTION = "ship";
@@ -48,7 +51,8 @@ export function findGuardGrant(
     }
     const ask = asks.get(grant.askId);
     const option = ask?.options.find((o) => o.id === ask.answer?.option);
-    // Only a Confirm-tier answer, applied through the owner's confirm step, makes a grant count.
+    // Only a Confirm-tier answer the owner confirmed in bb makes a grant count:
+    // the grant carries that confirm's consent record, for this ask and option.
     if (
       !ask ||
       !WAITING.includes(ask.state) ||
@@ -58,6 +62,10 @@ export function findGuardGrant(
       option.action !== "answer"
     ) {
       reason = "the Team grant for it wasn't confirmed by the owner";
+      continue;
+    }
+    if (!grantConsented(grant) || (grant.consent?.subject.kind === "ask" && grant.consent.subject.option !== option.id)) {
+      reason = "the owner's Team grant for it was approved before taps were checked in bb; the owner can confirm it again in bb with one tap";
       continue;
     }
     if (input.reportedAt === null) {
@@ -117,7 +125,7 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
   const { grant, ask } = found;
   return {
     ok: true,
-    approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, confirmed in the tray)`,
+    approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, confirmed in the tray: ${grant.consent!.id})`,
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
       const again = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, reportedAt: reportedAt(current) });

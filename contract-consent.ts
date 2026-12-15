@@ -1,0 +1,59 @@
+import { z } from "zod";
+
+/**
+ * The owner's OK to one guarded action (docs/team/SPEC.md §5.11). One record
+ * type for every path: the overview's Ship and Merge, and a Team ask's tap
+ * and confirm. The ship and merge guards and team_grant_use all read it.
+ *
+ * The plugin makes one only inside a UI RPC handler (src/owner-consent.ts),
+ * the channel bb's app calls when the owner taps or clicks, on the desktop or
+ * the phone. Agent tools never get one. It names exactly what the owner chose:
+ * an ask at one revision and option, or one task's ship or merge request.
+ */
+export const ownerConsentSchema = z.object({
+  id: z.string(),
+  channel: z.literal("bb-ui"),
+  /** The UI RPC method that made it. */
+  via: z.string(),
+  subject: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("ask"), askId: z.string(), revision: z.number().int(), option: z.string() }),
+    z.object({ kind: z.literal("task"), taskId: z.string(), action: z.enum(["ship", "merge"]), requestId: z.string() }),
+  ]),
+  at: z.string(),
+});
+export type OwnerConsent = z.infer<typeof ownerConsentSchema>;
+export type ConsentSubject = OwnerConsent["subject"];
+
+/** A grant counts only with the owner's consent from bb's UI, for its own ask. */
+export function grantConsented(grant: { askId: string; consent?: OwnerConsent | null }): boolean {
+  const consent = grant.consent;
+  return consent?.channel === "bb-ui" && consent.subject.kind === "ask" && consent.subject.askId === grant.askId;
+}
+
+/**
+ * An answered ask whose live grant has no consent record: made before taps
+ * were tied to bb's UI handler, and not provably from it. The row offers one
+ * step, "Confirm again in bb", which opens the usual confirm.
+ */
+export function needsReconfirm(
+  ask: { id: string; state: string; scope: unknown },
+  grants: readonly { askId: string; status: string; consent?: OwnerConsent | null }[],
+): boolean {
+  return (
+    ask.scope !== null &&
+    ["answered", "verifying"].includes(ask.state) &&
+    grants.some((grant) => grant.askId === ask.id && grant.status === "active" && !grantConsented(grant))
+  );
+}
+
+/** How an answer reached Team, in the owner's words; null for an older tap (no label). */
+export function answerSource(answer: { provenance: string; consent?: OwnerConsent | null } | null | undefined): string | null {
+  if (!answer) return null;
+  const consent = answer.consent;
+  // A confirm step: the tray's confirm, or Harbormaster's Ship or Merge form.
+  if (consent?.channel === "bb-ui" && (/confirm/i.test(consent.via) || consent.subject.kind === "task"))
+    return answer.provenance === "typed reply" ? "Typed reply, confirmed in bb" : "Confirmed in bb";
+  if (answer.provenance === "owner tap") return "Tapped in bb";
+  if (answer.provenance === "typed reply") return "Typed reply";
+  return null;
+}

@@ -5,6 +5,7 @@ import { createMergeInteractions, mergeGeneration } from "./merge-interaction.ts
 import { TaskError } from "./service.ts";
 import { refuse } from "./rpc.ts";
 import type { Runtime } from "./runtime.ts";
+import { registerOwnerRpc } from "./owner-consent.ts";
 
 export function registerMergeRpc(runtime: Runtime): void {
   const { bb, service } = runtime;
@@ -45,8 +46,11 @@ export function registerMergeRpc(runtime: Runtime): void {
     report: (threadId, text) => runtime.tellOrchestrator(threadId, text),
   });
   bb.onDispose(() => interactions.dispose());
-  bb.rpc.register(mergeRpcContract, {
-    requestMerge: (input) => refuse(async () => {
+  // A UI handler: the overview's Merge and the tray's Merge, the one channel
+  // for the owner's consent (src/owner-consent.ts).
+  registerOwnerRpc(bb, mergeRpcContract, {
+    requestMerge: (input, owner) => refuse(async () => {
+      const approve = (taskId: string, requestId: string) => owner.consent({ kind: "task", taskId, action: "merge", requestId });
       const team = runtime.team;
       if (input.teamAsk && !team?.engine.enabled())
         throw new TaskError("Team is disabled. Review the merge again.", "merge_approval_stale");
@@ -59,7 +63,7 @@ export function registerMergeRpc(runtime: Runtime): void {
         if (input.teamAsk && (!ask || ask.taskId !== input.id || ask.revision !== input.teamAsk.revision || !["open", "confirming"].includes(ask.state)))
           throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
         if (ask) {
-          if (ask.state === "open") ask = engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: input.from === "chat" ? "strip" : "today" }).ask;
+          if (ask.state === "open") ask = engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: input.from === "chat" ? "strip" : "today" }, owner.consent({ kind: "ask", askId: ask.id, revision: ask.revision, option: "merge" })).ask;
           const approval = ask;
           const previousMerge = service.store.latestEvent(input.id, "merged");
           let approved = false;
@@ -70,11 +74,11 @@ export function registerMergeRpc(runtime: Runtime): void {
               throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
           };
           try {
-            return { ...interactions.request(input, {
+            return { ...interactions.request(input, approve, {
               approvalKey: JSON.stringify([approval.id, approval.revision]),
               guard,
-              approved() {
-                engine.acceptMergeConfirmation(approval.id, approval.revision);
+              approved(consent) {
+                engine.acceptMergeConfirmation(approval.id, approval.revision, consent);
                 approved = true;
               },
               finished() {
@@ -96,7 +100,7 @@ export function registerMergeRpc(runtime: Runtime): void {
           }
         }
       }
-      return interactions.request(input);
+      return interactions.request(input, approve);
     }),
     pullRequestFacts: (input) => refuse(async () => {
       const task = service.mustGet(input.id);

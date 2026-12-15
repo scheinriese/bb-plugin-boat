@@ -8,6 +8,7 @@ import { TeamEngine } from "../src/team/engine.ts";
 import { findGuardGrant, reportedAt, scopedAskHint, SHIP_ACTION } from "../src/team/consent.ts";
 import { CONSENT } from "../src/team/instructions.ts";
 import type { Ask, Grant, Member } from "../contract-team.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 
 function setup() {
   const store = memoryStore();
@@ -47,10 +48,10 @@ function shipAsk(engine: TeamEngine, member: Member, patch: Record<string, unkno
 
 /** The owner's tray path: choose, open the confirm step, confirm with its token. */
 function confirmInTray(engine: TeamEngine, ask: Ask): Ask {
-  const chosen = engine.answer({ askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
+  const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
   assert.equal(chosen.state, "confirming");
   const { confirmToken } = engine.openConfirm(chosen.id, chosen.revision);
-  return engine.confirm(chosen.id, chosen.revision, confirmToken);
+  return tapConfirm(engine, chosen.id, chosen.revision, confirmToken);
 }
 
 const guard = (engine: TeamEngine, memberId: string, patch: Partial<Parameters<typeof findGuardGrant>[1]> = {}) =>
@@ -141,7 +142,7 @@ test("nothing an agent can do confirms a grant: a choice waiting for confirm, a 
   const at = engine.at();
   engine.store.put("grant", {
     actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], expiresAt: "2026-12-16T09:00:00.000Z", uses: 1,
-    id: "g_forged", askId: open.id, status: "active", usesLeft: 1, notBefore: at, revision: 0, createdAt: at, updatedAt: at,
+    id: "g_forged", askId: open.id, status: "active", usesLeft: 1, notBefore: at, consent: null, revision: 0, createdAt: at, updatedAt: at,
   });
   assert.match(JSON.stringify(guard(engine, web.id)), /wasn't confirmed by the owner/);
 });

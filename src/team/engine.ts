@@ -19,6 +19,10 @@ import {
 import { TeamStore } from "./store.ts";
 import { collectYourMove } from "./your-move.ts";
 import { core, CONSENT } from "./instructions.ts";
+import { assertOwnerConsent, NOT_OWNER } from "../owner-consent.ts";
+import { answerSource, grantConsented, type OwnerConsent } from "../../contract-consent.ts";
+/** Answers relabelled from "unverified tap" when the code path proves the UI handler. */
+const UI_SURFACES = ["today", "tray", "strip", "board", "confirm-view"];
 const id = (prefix: string) => prefix + randomBytes(8).toString("hex");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 export const waitingAsks = (asks: Ask[], now = new Date().toISOString()) =>
@@ -514,7 +518,7 @@ export class TeamEngine {
       threadId,
       nonce,
       kind: "answer",
-      text: `[team · decision answer · ${ask.id} · ${nonce}]\n${CONSENT}. This is a labelled answer relay, not an independent user request.\nQuestion: ${safe(question)}\nAnswer: ${safe(answer)}\nProvenance: ${ask.answer?.provenance ?? "unverified tap"}.\n[/team]`,
+      text: `[team · decision answer · ${ask.id} · ${nonce}]\n${CONSENT}. This is a labelled answer relay, not an independent user request.\nQuestion: ${safe(question)}\nAnswer: ${safe(answer)}\nProvenance: ${answerSource(ask.answer) ?? "an older tap in bb"}.\n[/team]`,
       state: "pending",
       delivery: null,
       createdAt: at,
@@ -851,6 +855,40 @@ export class TeamEngine {
       return attached;
     });
   }
+  /**
+   * One-time relabel of answers stored as "unverified tap". In every version
+   * of this plugin, only the answerAsk and requestMerge UI handlers recorded
+   * that value (team_answer_card recorded "typed reply"), so one with a
+   * surface the app sends came through a UI handler: it's an "owner tap".
+   * One with a surface no app sends ("tool", "cli") isn't provably from the
+   * app and stays. Labels only: a grant still needs its consent record, and
+   * one without gets the "Confirm again in bb" step. The revision is kept, so
+   * a confirm the owner has open still works.
+   */
+  relabelOlderTaps() {
+    if (!this.enabled() || this.store.setting("migrated:tapProvenance", false))
+      return 0;
+    return this.store.transaction(() => {
+      let relabelled = 0;
+      for (const ask of this.store.list("ask")) {
+        const answer = ask.answer;
+        if (
+          answer?.provenance !== "unverified tap" ||
+          !UI_SURFACES.includes(answer.surface)
+        )
+          continue;
+        this.store.put(
+          "ask",
+          { ...ask, answer: { ...answer, provenance: "owner tap" } },
+          ask.revision,
+        );
+        relabelled++;
+      }
+      this.store.saveSetting("migrated:tapProvenance", true);
+      if (relabelled) this.changed();
+      return relabelled;
+    });
+  }
   putAsk(ask: Ask, patch: Partial<Ask>) {
     const next = this.store.put(
       "ask",
@@ -871,12 +909,23 @@ export class TeamEngine {
         : "This ask changed; check it again";
     return null;
   }
-  answer(
-    input: AnswerInput,
-    provenance: "typed reply" | "unverified tap" = "unverified tap",
-  ) {
+  /**
+   * Record an answer. `origin` is the owner's consent, minted by the UI RPC
+   * handler for exactly this ask, revision and option (src/owner-consent.ts),
+   * or "typed reply" from team_answer_card. There's no default: a caller
+   * without the owner's consent can only record a typed reply.
+   */
+  answer(input: AnswerInput, origin: OwnerConsent | "typed reply") {
     this.requireEnabled();
     this.expireConfirmations();
+    const owner = origin !== "typed reply";
+    if (owner)
+      assertOwnerConsent(origin, {
+        kind: "ask",
+        askId: input.askId,
+        revision: input.revision,
+        option: input.option,
+      });
     return this.store.transaction(() => {
       const a = this.store.get("ask", input.askId);
       const stale = this.stale(a, input.revision);
@@ -908,9 +957,15 @@ export class TeamEngine {
         text: input.text,
         at: this.at(),
         surface: input.surface,
-        provenance,
+        provenance: owner ? ("owner tap" as const) : ("typed reply" as const),
+        consent: owner ? origin : null,
       };
-      if (option.tier === "confirm")
+      // A typed reply is the owner's words relayed by an agent: it never makes
+      // a grant by itself. Anything that would, waits for the owner's confirm.
+      if (
+        option.tier === "confirm" ||
+        (!owner && a.scope && option.action === "answer")
+      )
         return {
           ask: this.putAsk(a, { state: "confirming", answer }),
           message: "Waiting for the user's confirm",
@@ -938,11 +993,23 @@ export class TeamEngine {
       return { ask, confirmToken: token, expiresAt };
     });
   }
-  confirm(askId: string, revision: number, token: string) {
+  /** The owner's confirm: the token from openConfirm, and the confirm tap's own consent. */
+  confirm(
+    askId: string,
+    revision: number,
+    token: string,
+    consent: OwnerConsent,
+  ) {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
       if (a.taskId) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
+      assertOwnerConsent(consent, {
+        kind: "ask",
+        askId,
+        revision,
+        option: a.answer?.option ?? "",
+      });
       const row = this.store
         .db()
         .prepare("SELECT * FROM team_confirm_tokens WHERE ask_id=? AND hash=?")
@@ -965,17 +1032,66 @@ export class TeamEngine {
         .db()
         .prepare("DELETE FROM team_confirm_tokens WHERE ask_id=?")
         .run(askId);
-      return this.apply(a, { ...a.answer!, at: this.at() });
+      return this.apply(a, { ...a.answer!, at: this.at(), consent });
+    });
+  }
+  /**
+   * The one step for an older approval whose grant has no consent record:
+   * revoke that grant and open the usual confirm again for the same answer.
+   */
+  reconfirm(askId: string, revision: number, consent: OwnerConsent) {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      assertOwnerConsent(consent, {
+        kind: "ask",
+        askId,
+        revision,
+        option: a.answer?.option ?? "",
+      });
+      const old = this.store
+        .list("grant")
+        .filter(
+          (g) => g.askId === a.id && g.status === "active" && !grantConsented(g),
+        );
+      if (
+        a.revision !== revision ||
+        !a.scope ||
+        !a.answer ||
+        !["answered", "verifying"].includes(a.state) ||
+        old.length === 0
+      )
+        throw new Error("This ask changed; check it again");
+      const at = this.at();
+      for (const g of old)
+        this.store.put(
+          "grant",
+          { ...g, status: "revoked", usesLeft: 0, revision: g.revision + 1, updatedAt: at },
+          g.revision,
+        );
+      this.store.event(a.id, "reconfirm", "user", at, {
+        grants: old.map((g) => g.id),
+      });
+      return this.putAsk(a, {
+        state: "confirming",
+        answer: { ...a.answer, at, provenance: "owner tap", consent },
+      });
     });
   }
   /** Called only by the shared merge controller after its matching explicit choice. */
-  acceptMergeConfirmation(askId: string, revision: number) {
+  /**
+   * The owner chose Merge in Harbormaster's form. `consent` is that form's
+   * record, minted by the Merge UI handler for this task's request.
+   */
+  acceptMergeConfirmation(askId: string, revision: number, consent: OwnerConsent) {
     this.requireEnabled();
     return this.store.transaction(() => {
       const ask = this.store.get("ask", askId);
       if (!ask.taskId || ask.state !== "confirming" || ask.revision !== revision || ask.answer?.option !== "merge")
         throw new Error("This ask changed; review the merge again");
-      return this.apply(ask, { ...ask.answer, at: this.at() });
+      const requestId = consent.subject.kind === "task" ? consent.subject.requestId : "";
+      assertOwnerConsent(consent, { kind: "task", taskId: ask.taskId, action: "merge", requestId });
+      return this.apply(ask, { ...ask.answer, at: this.at(), consent });
     });
   }
   cancelConfirm(askId: string, revision: number) {
@@ -1045,6 +1161,7 @@ export class TeamEngine {
     const option = a.options.find((o) => o.id === answer.option)!;
     const allowed = option.action === "answer";
     if (a.scope && allowed) {
+      if (!answer.consent) throw new Error(NOT_OWNER);
       if (a.scope.expiresAt <= this.at())
         throw new Error(
           "This approval scope expired. Ask again with a fresh scope",
@@ -1062,6 +1179,7 @@ export class TeamEngine {
         status: "active",
         usesLeft: a.scope.uses,
         notBefore: held ?? at,
+        consent: answer.consent,
         revision: 0,
         createdAt: at,
         updatedAt: at,
@@ -1117,7 +1235,7 @@ export class TeamEngine {
             resumed,
             "answer",
             work.threadId,
-            `Answer to ${safe(a.title)}: ${safe(option.label)}. Provenance: ${answer.provenance}. Check team_board; risky actions still require team_grant_use.`,
+            `Answer to ${safe(a.title)}: ${safe(option.label)}. Provenance: ${answerSource(answer) ?? "an older tap in bb"}. Check team_board; risky actions still require team_grant_use.`,
           );
       }
     }
@@ -1143,6 +1261,11 @@ export class TeamEngine {
         this.store.get("member", memberId).status !== "active"
       )
         throw new Error("No active grant covers this action");
+      // The same record the ship guard reads: the owner's confirm in bb.
+      if (!grantConsented(g))
+        throw new Error(
+          "The owner hasn't confirmed this grant in bb. Their ask shows \"Confirm again in bb\"; wait for it",
+        );
       const next = this.store.put(
         "grant",
         {

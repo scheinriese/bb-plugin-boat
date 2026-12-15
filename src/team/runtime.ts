@@ -21,6 +21,7 @@ import {
   TEAM_TOOL_RULES,
 } from "./instructions.ts";
 import { parseOrchestratorProject } from "../projects.ts";
+import { registerOwnerRpc } from "../owner-consent.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
   const messages: string[] = [],
@@ -219,6 +220,11 @@ export function createTeamRuntime(runtime: Runtime) {
       } catch (error) {
         mirror.problem("ask chat", "backfill", error);
       }
+      try {
+        engine.relabelOlderTaps();
+      } catch (error) {
+        mirror.problem("ask answer", "relabel", error);
+      }
     })()
       .catch((error) => {
         if (!engine.chief()?.homeThreadId) {
@@ -342,7 +348,9 @@ export function createTeamRuntime(runtime: Runtime) {
     engine.sweep();
     await flush();
   }
-  bb.rpc.register(teamRpcContract, {
+  // The tray's UI handlers: the only place the owner's consent is made for an
+  // ask (src/owner-consent.ts). The agent tools below never get `owner`.
+  registerOwnerRpc(bb, teamRpcContract, {
     teamState: async () => {
       await prepare();
       const state = engine.state(
@@ -418,8 +426,16 @@ export function createTeamRuntime(runtime: Runtime) {
           queued: sent.delivery === "queued",
         };
       }),
-    answerAsk: async (input) => {
-      const result = engine.answer(input);
+    answerAsk: async (input, owner) => {
+      const result = engine.answer(
+        input,
+        owner.consent({
+          kind: "ask",
+          askId: input.askId,
+          revision: input.revision,
+          option: input.option,
+        }),
+      );
       if (
         result.ask.taskId &&
         result.ask.state === "answered" &&
@@ -433,8 +449,20 @@ export function createTeamRuntime(runtime: Runtime) {
       return result;
     },
     openAskConfirm: (input) => engine.openConfirm(input.askId, input.revision),
-    confirmAsk: async (input) => {
-      const result = engine.confirm(input.askId, input.revision, input.confirmToken);
+    confirmAsk: async (input, owner) => {
+      const ask = engine.store.get("ask", input.askId);
+      // Bound to the exact revision and the option the confirm restates.
+      const result = engine.confirm(
+        input.askId,
+        input.revision,
+        input.confirmToken,
+        owner.consent({
+          kind: "ask",
+          askId: input.askId,
+          revision: input.revision,
+          option: ask.answer?.option ?? "",
+        }),
+      );
       await settle();
       return result;
     },
@@ -442,6 +470,21 @@ export function createTeamRuntime(runtime: Runtime) {
       engine.cancelConfirm(input.askId, input.revision),
     cancelHeldSend: (input) =>
       engine.cancelHeldSend(input.askId, input.revision),
+    reconfirmAsk: async (input, owner) => {
+      const ask = engine.store.get("ask", input.askId);
+      const result = engine.reconfirm(
+        input.askId,
+        input.revision,
+        owner.consent({
+          kind: "ask",
+          askId: input.askId,
+          revision: input.revision,
+          option: ask.answer?.option ?? "",
+        }),
+      );
+      await settle();
+      return result;
+    },
     resumeTeamMember: (input) => {
       engine.requireEnabled();
       engine.saveMember(engine.store.get("member", input.memberId), {

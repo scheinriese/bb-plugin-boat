@@ -5,6 +5,7 @@ import {
   type Ask,
   type Member,
 } from "../../contract-team.ts";
+import { tapAnswer, tapConfirm } from "../owner-tap.ts";
 export function replayDay(
   engine: TeamEngine,
   clock: (at: string) => void,
@@ -265,7 +266,7 @@ export function replayDay(
   };
   const answer = (key: string) => {
     let a = asks[key];
-    a = engine.answer({
+    a = tapAnswer(engine, {
       askId: a.id,
       revision: a.revision,
       option: "primary",
@@ -274,7 +275,7 @@ export function replayDay(
     }).ask;
     if (a.state === "confirming") {
       const t = engine.openConfirm(a.id, a.revision);
-      a = engine.confirm(a.id, a.revision, t.confirmToken);
+      a = tapConfirm(engine, a.id, a.revision, t.confirmToken);
     }
     asks[key] = a;
   };

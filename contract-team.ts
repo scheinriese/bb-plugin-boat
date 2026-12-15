@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ownerConsentSchema } from "./contract-consent.ts";
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 const defineRpcContract = ((contract: unknown) =>
   contract) as typeof DefineRpcContract;
@@ -124,7 +125,15 @@ export const answerSchema = z.object({
   text: z.string(),
   at: z.string(),
   surface: z.string(),
-  provenance: z.enum(["unverified tap", "typed reply"]),
+  /**
+   * From the handler that recorded it, never from the input: "owner tap" came
+   * through a UI RPC handler, "typed reply" through team_answer_card.
+   * "unverified tap" is only on answers stored before taps were tied to that
+   * handler and not provably from it; nothing writes it now.
+   */
+  provenance: z.enum(["owner tap", "typed reply", "unverified tap"]),
+  /** The owner's consent that made this answer take effect (its tap, or its confirm). */
+  consent: ownerConsentSchema.nullable().default(null),
 });
 export const askSchema = askInputSchema.extend({
   id: z.string(),
@@ -157,6 +166,8 @@ export const grantSchema = scopeSchema.extend({
   status: z.enum(["active", "used", "revoked", "expired"]),
   usesLeft: z.number(),
   notBefore: z.string(),
+  /** The owner's confirm that made it; a grant without one counts for nothing. */
+  consent: ownerConsentSchema.nullable().default(null),
   revision: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -305,8 +316,9 @@ const answerInput = z.object({
   revision: z.number().int(),
   option: text(60),
   text: z.string().max(4000).default(""),
+  // Where the owner tapped, for the receipt only. Provenance never comes from it.
   surface: z
-    .enum(["today", "tray", "strip", "board", "confirm-view", "tool", "cli"])
+    .enum(["today", "tray", "strip", "board", "confirm-view"])
     .default("today"),
 });
 export const teamRpcContract = defineRpcContract({
@@ -358,6 +370,11 @@ export const teamRpcContract = defineRpcContract({
     input: z.object({ askId: text(100), revision: z.number().int() }),
     output: askSchema,
   },
+  /** An older approval with no consent record: confirm it again in bb. */
+  reconfirmAsk: {
+    input: z.object({ askId: text(100), revision: z.number().int() }),
+    output: askSchema,
+  },
   resumeTeamMember: {
     input: z.object({ memberId: text(100) }),
     output: z.object({ ok: z.literal(true) }),
@@ -367,4 +384,6 @@ export const teamRpcContract = defineRpcContract({
     output: z.object({ ok: z.literal(true) }),
   },
 });
-export type AnswerInput = z.infer<typeof answerInput>;
+export type AnswerInput = Omit<z.infer<typeof answerInput>, "surface"> & {
+  surface: z.infer<typeof answerInput>["surface"] | "tool";
+};

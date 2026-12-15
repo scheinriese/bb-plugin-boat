@@ -11,6 +11,7 @@ import { build } from "esbuild";
 import type { TeamState } from "../contract-team.ts";
 import { LONG_OPTIONS, yourMoveScene } from "./fixtures/team-your-move.ts";
 import { collectYourMove } from "../src/team/your-move.ts";
+import { tapAnswer } from "./owner-tap.ts";
 import {
   askFullText,
   yourMoveCount,
@@ -343,7 +344,7 @@ test("an answered ask keeps its place in its lead's group for its receipt, then 
   const writer = s.engine.store
     .list("ask")
     .find((a) => a.title === "Review the Docs 2.4 release notes")!;
-  s.engine.answer({
+  tapAnswer(s.engine, {
     askId: writer.id,
     revision: writer.revision,
     option: writer.options[0].id,

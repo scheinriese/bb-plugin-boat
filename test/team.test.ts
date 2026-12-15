@@ -19,6 +19,7 @@ import {
 import { orchestratorInstructions } from "../src/orchestrator.ts";
 import { projectReviewInstructions } from "../src/review-policy.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 function setup() {
   const taskStore = memoryStore();
   let now = new Date("2026-11-26T09:00:00Z");
@@ -180,7 +181,7 @@ test("one automatic continue, then paused with one incident and a resumable ask"
     1,
   );
   const k = engine.store.list("ask")[0];
-  engine.answer({ ...answer(k), option: "continue" });
+  tapAnswer(engine, { ...answer(k), option: "continue" });
   assert.equal(engine.store.get("assignment", a.id).status, "delivered");
 });
 test("Contained first answer wins, unrelated chat does not close it; Not now keeps it open", () => {
@@ -188,15 +189,15 @@ test("Contained first answer wins, unrelated chat does not close it; Not now kee
   const k = ask(engine, lead);
   engine.idle("home-web");
   assert.equal(engine.store.get("ask", k.id).state, "open");
-  const deferred = engine.answer({ ...answer(k), option: "defer" }).ask;
+  const deferred = tapAnswer(engine, { ...answer(k), option: "defer" }).ask;
   assert.equal(deferred.state, "open");
-  const next = engine.answer(answer(deferred));
-  const stale = engine.answer(answer(deferred));
+  const next = tapAnswer(engine, answer(deferred));
+  const stale = tapAnswer(engine, answer(deferred));
   assert.equal(next.ask.state, "answered");
   assert.match(stale.message, /Already answered/);
   assert.equal(stale.ask.revision, next.ask.revision);
 });
-test("no bypass: all tap, typed, Board and RPC/CLI answers to Confirm wait; no grant before token", () => {
+test("no bypass: all tap, typed and Board answers to Confirm wait; no grant before token", () => {
   for (const surface of [
     "today",
     "tray",
@@ -204,7 +205,6 @@ test("no bypass: all tap, typed, Board and RPC/CLI answers to Confirm wait; no g
     "board",
     "confirm-view",
     "tool",
-    "cli",
   ] as const) {
     const { engine, lead } = setup();
     const k = ask(engine, lead, {
@@ -224,10 +224,10 @@ test("no bypass: all tap, typed, Board and RPC/CLI answers to Confirm wait; no g
       },
       confirmLabel: "Send the application",
     });
-    const result = engine.answer(
-      { ...answer(k), surface },
-      surface === "tool" ? "typed reply" : "unverified tap",
-    );
+    const result =
+      surface === "tool"
+        ? engine.answer({ ...answer(k), surface }, "typed reply")
+        : tapAnswer(engine, { ...answer(k), surface });
     assert.equal(result.ask.state, "confirming");
     assert.equal(engine.store.list("grant").length, 0);
     assert.ok(!JSON.stringify(result).includes("confirmToken"));
@@ -246,17 +246,25 @@ test("single-use revision-bound tokens, two-minute timeout, scope expiry and hel
       expiresAt: "2026-11-27T09:00:00Z",
     },
   });
-  k = engine.answer(answer(k)).ask;
+  k = tapAnswer(engine, answer(k)).ask;
   const token = engine.openConfirm(k.id, k.revision);
   assert.throws(
-    () => engine.confirm(k.id, k.revision + 1, token.confirmToken),
+    () => tapConfirm(engine, k.id, k.revision + 1, token.confirmToken),
     /changed/,
   );
-  const applied = engine.confirm(k.id, k.revision, token.confirmToken);
+  const applied = tapConfirm(engine, k.id, k.revision, token.confirmToken);
   assert.equal(applied.state, "answered");
-  assert.equal(applied.answer?.provenance, "unverified tap");
+  assert.equal(applied.answer?.provenance, "owner tap");
+  // The confirm's own consent, bound to the revision and option it restated.
+  assert.equal(applied.answer?.consent?.via, "confirmAsk");
+  assert.deepEqual(applied.answer?.consent?.subject, {
+    kind: "ask",
+    askId: k.id,
+    revision: k.revision,
+    option: "approve",
+  });
   assert.throws(
-    () => engine.confirm(k.id, k.revision, token.confirmToken),
+    () => tapConfirm(engine, k.id, k.revision, token.confirmToken),
     /changed/,
   );
   const grant = engine.store.list("grant")[0];
@@ -281,18 +289,18 @@ test("single-use revision-bound tokens, two-minute timeout, scope expiry and hel
 test("expired and changed tokens cannot apply; Deny applies without confirm", () => {
   const { engine, lead, clock } = setup();
   let k = ask(engine, lead, { options: [{ ...option, tier: "confirm" }] });
-  k = engine.answer(answer(k)).ask;
+  k = tapAnswer(engine, answer(k)).ask;
   const token = engine.openConfirm(k.id, k.revision);
   clock("2026-11-26T09:02:01Z");
   assert.throws(
-    () => engine.confirm(k.id, k.revision, token.confirmToken),
+    () => tapConfirm(engine, k.id, k.revision, token.confirmToken),
     /timed out/,
   );
   engine.expireConfirmations();
   k = engine.store.get("ask", k.id);
   assert.equal(k.state, "open");
   assert.equal(
-    engine.answer({ ...answer(k), option: "secondary" }).ask.state,
+    tapAnswer(engine, { ...answer(k), option: "secondary" }).ask.state,
     "answered",
   );
   assert.equal(engine.store.list("grant").length, 0);
@@ -333,7 +341,7 @@ test("Do waits for effect verification; revocation pauses work and unused grants
     title: "Reconnect the machine",
     secondary: "Not now",
   });
-  k = engine.answer(answer(k)).ask;
+  k = tapAnswer(engine, answer(k)).ask;
   assert.equal(k.state, "verifying");
   assert.equal(waitingAsks(engine.store.list("ask")).length, 1);
   assert.equal(
@@ -349,7 +357,7 @@ test("Do waits for effect verification; revocation pauses work and unused grants
       expiresAt: "2026-11-27T09:00:00Z",
     },
   });
-  engine.answer(answer(k));
+  tapAnswer(engine, answer(k));
   engine.revoke(k.id);
   assert.equal(engine.store.list("grant")[0].status, "revoked");
   assert.equal(engine.store.get("member", lead.id).status, "paused");
@@ -483,7 +491,7 @@ test("scripted example day: 09:00, 14:30 and 18:00 counts, locks, incidents, res
     assert.ok(
       state.asks
         .filter((a) => a.state === "answered")
-        .every((a) => a.answer?.provenance === "unverified tap"),
+        .every((a) => a.answer?.provenance === "owner tap"),
     );
   }
 });
@@ -530,7 +538,7 @@ test("wall timeout expires with an incident and wake; declared wait resumes; tre
   assert.equal(engine.store.get("assignment", a.id).status, "paused");
   const k = engine.store.list("ask")[0];
   assert.equal(engine.store.list("ask").length, 1);
-  engine.answer({ ...answer(k), option: "extend" });
+  tapAnswer(engine, { ...answer(k), option: "extend" });
   assert.equal(engine.store.get("assignment", a.id).treeTurnLimit, 124);
   clock("2026-11-26T10:01:00Z");
   engine.sweep();
@@ -541,7 +549,7 @@ test("wall timeout expires with an incident and wake; declared wait resumes; tre
 
 function heldSend(
   fixture = setup(),
-  provenance: "typed reply" | "unverified tap" = "unverified tap",
+  provenance: "typed reply" | "owner tap" = "owner tap",
   text = "",
 ) {
   const { engine, lead, chief } = fixture;
@@ -555,9 +563,11 @@ function heldSend(
     scope: { actionClass: "external-send", targets: ["garage"],
       members: [lead.id], uses: 1, expiresAt: "2026-11-27T09:00:00Z" },
   });
-  k = engine.answer(answer(k, { text }), provenance).ask;
+  k = (provenance === "typed reply"
+    ? engine.answer(answer(k, { text }), "typed reply")
+    : tapAnswer(engine, answer(k, { text }))).ask;
   const token = engine.openConfirm(k.id, k.revision);
-  k = engine.confirm(k.id, k.revision, token.confirmToken);
+  k = tapConfirm(engine, k.id, k.revision, token.confirmToken);
   return { ...fixture, k, grant: engine.store.list("grant").at(-1)!, token };
 }
 
@@ -578,11 +588,11 @@ test("Cancel restores a held send without a send, member pause or incident; a fr
   clock("2026-11-26T09:00:31Z");
   assert.throws(() => engine.useGrant(grant.id, lead.id, "external-send", "garage"), /No active grant/);
   assert.throws(() => engine.effectRan(k.id, lead.id, "Not sent"), /grant|applied/);
-  assert.throws(() => engine.confirm(k.id, k.revision - 1, token.confirmToken), /changed/);
-  const again = engine.answer(answer(restored)).ask;
+  assert.throws(() => tapConfirm(engine, k.id, k.revision - 1, token.confirmToken), /changed/);
+  const again = tapAnswer(engine, answer(restored)).ask;
   assert.equal(again.state, "confirming");
   const fresh = engine.openConfirm(again.id, again.revision);
-  engine.confirm(again.id, again.revision, fresh.confirmToken);
+  tapConfirm(engine, again.id, again.revision, fresh.confirmToken);
   assert.throws(() => engine.effectRan(k.id, lead.id, "Not sent"), /grant/);
 });
 
@@ -636,9 +646,9 @@ test("revoking remaining uses after a send claim still permits its honest comple
     scope: { actionClass: "external-send", targets: ["garage"],
       members: [lead.id], uses: 2, expiresAt: "2026-11-27T09:00:00Z" },
   });
-  k = engine.answer(answer(k)).ask;
+  k = tapAnswer(engine, answer(k)).ask;
   const token = engine.openConfirm(k.id, k.revision);
-  engine.confirm(k.id, k.revision, token.confirmToken);
+  tapConfirm(engine, k.id, k.revision, token.confirmToken);
   const grant = engine.store.list("grant")[0];
   clock(grant.notBefore);
   engine.useGrant(grant.id, lead.id, "external-send", "garage");
@@ -647,7 +657,7 @@ test("revoking remaining uses after a send claim still permits its honest comple
 });
 
 test("cancelling a held send durably preserves its original answer and provenance", () => {
-  for (const provenance of ["typed reply", "unverified tap"] as const) {
+  for (const provenance of ["typed reply", "owner tap"] as const) {
     const { engine, k, clock } = heldSend(setup(), provenance, "Book the service at the quoted price");
     clock("2026-11-26T09:00:18Z");
     const restored = engine.cancelHeldSend(k.id, k.revision);
@@ -665,7 +675,7 @@ test("cancelling a held send durably preserves its original answer and provenanc
     assert.equal(saved.answer.provenance, provenance);
     assert.equal(restored.answer, null);
     const restarted = new TeamEngine(engine.store, () => {}, () => new Date("2026-11-26T09:00:19Z"));
-    restarted.answer(answer(restored));
+    tapAnswer(restarted, answer(restored));
     assert.deepEqual(readCancellation(), events, "re-answering after restart preserves the earlier record");
   }
 });

@@ -4,6 +4,8 @@ import { MERGE_RENDERER_ID, mergeChoiceSchema, type PullRequestFacts } from "../
 import { reviewState } from "./board.ts";
 import { TaskError } from "./service.ts";
 import type { Task } from "./store.ts";
+import { assertOwnerConsent } from "./owner-consent.ts";
+import type { OwnerConsent } from "../contract-consent.ts";
 
 export function mergeGeneration(task: Task): string {
   return JSON.stringify([task.id, task.status, task.turns, task.promptId, task.finishedAt, task.threadId, task.sandboxId,
@@ -34,14 +36,15 @@ export interface MergeInteractionObserver {
   /** Exact approval context; only requests with the same binding may deduplicate. */
   approvalKey: string;
   guard(): void;
-  approved(): void;
+  /** The owner chose Merge in the form; `consent` is that request's record. */
+  approved(consent: OwnerConsent): void;
   finished(): void;
 }
 export function createMergeInteractions(deps: MergeInteractionDeps) {
   const active = new Map<string, { requestId: string; threadId: string; approvalKey: string | null; invalidated: boolean; done: Promise<void> }>();
   const lifecycle = new AbortController();
   const stale = () => { throw new TaskError("The work or pull request changed while this confirmation was open. Check the latest changes and request merging again.", "merge_approval_stale"); };
-  async function run(task: Task, requestId: string, threadId: string, guardRequest: () => void, observer?: MergeInteractionObserver) {
+  async function run(task: Task, requestId: string, threadId: string, consent: OwnerConsent, guardRequest: () => void, observer?: MergeInteractionObserver) {
     const signal = lifecycle.signal;
     const generation = mergeGeneration(task);
     const review = deps.latestReview(task.id);
@@ -63,6 +66,8 @@ export function createMergeInteractions(deps: MergeInteractionDeps) {
     const parsed = mergeChoiceSchema.safeParse(answer.value);
     if (!parsed.success || parsed.data.requestId !== requestId) throw new TaskError("Merge choice was invalid. Request merging again.", "merge_choice_invalid");
     if (parsed.data.choice === "not-yet") { deps.record(task.id, "merge-deferred", `Not yet; no pull request merged${parsed.data.note ? `\nNote: ${parsed.data.note}` : ""}`); return; }
+    // The owner's click that opened this form, through the Merge UI handler, for this request only.
+    assertOwnerConsent(consent, { kind: "task", taskId: task.id, action: "merge", requestId });
     await deps.merge(task.id, facts, signal, async (current) => {
       if (signal.aborted) throw new TaskError("Merge confirmation was cancelled.", "merge_cancelled");
       assertMergeableTask(current);
@@ -74,12 +79,13 @@ export function createMergeInteractions(deps: MergeInteractionDeps) {
       if (signal.aborted) throw new TaskError("Merge confirmation was cancelled.", "merge_cancelled");
       guardRequest();
       observer?.guard();
-      observer?.approved();
+      observer?.approved(consent);
     });
     if (parsed.data.note) deps.record(task.id, "merge-note", parsed.data.note);
   }
   return {
-    request(input: { id: string; from?: "chat" | "page" }, observer?: MergeInteractionObserver) {
+    /** `approve` is the Merge UI handler's OwnerTap: the owner's consent to this one request. */
+    request(input: { id: string; from?: "chat" | "page" }, approve: (taskId: string, requestId: string) => OwnerConsent, observer?: MergeInteractionObserver) {
       if (lifecycle.signal.aborted) throw new TaskError("Merging is unavailable while the plugin reloads.", "merge_cancelled");
       const task = deps.getTask(input.id);
       const existing = active.get(task.id);
@@ -96,10 +102,11 @@ export function createMergeInteractions(deps: MergeInteractionDeps) {
       const threadId = task.threadId ?? task.orchestratorThreadId;
       if (!threadId) throw new TaskError("Open a task chat before requesting a merge.", "merge_thread_required");
       const requestId = randomUUID();
+      const consent = approve(task.id, requestId);
       const entry = { requestId, threadId, approvalKey: observer?.approvalKey ?? null, invalidated: false, done: Promise.resolve() };
       const guardRequest = () => { if (entry.invalidated) throw incompatible(); };
       active.set(task.id, entry);
-      entry.done = Promise.resolve().then(() => run(task, requestId, threadId, guardRequest, observer)).catch(async (error: unknown) => {
+      entry.done = Promise.resolve().then(() => run(task, requestId, threadId, consent, guardRequest, observer)).catch(async (error: unknown) => {
         if (lifecycle.signal.aborted) return;
         const message = error instanceof Error ? error.message : "Couldn't merge. Request merging again.";
         deps.record(task.id, "merge-request-failed", message);

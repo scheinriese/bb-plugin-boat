@@ -46,6 +46,7 @@ import { currentChanges } from "./ship-approval.ts";
 import { DECISION_SEND_MS, holdDecision } from "./decision-answers.ts";
 import { shipRpcContract } from "../contract-ship.ts";
 import { createShipInteractions, parseShipSnapshot, shipSnapshotScript } from "./ship-interaction.ts";
+import { registerOwnerRpc } from "./owner-consent.ts";
 
 /** Chats that are or were orchestrators (store.orchestratorThreadIds). */
 export interface OrchestratorSets {
@@ -272,7 +273,10 @@ export function registerShipRpc(runtime: Runtime): void {
     report: (threadId, text) => runtime.tellOrchestrator(threadId, text),
   });
   bb.onDispose(() => interactions.dispose());
-  bb.rpc.register(shipRpcContract, { requestShip: (input) => refuse(async () => interactions.request(input)) });
+  // A UI handler: the overview's Ship, the same channel as the tray's taps.
+  registerOwnerRpc(bb, shipRpcContract, {
+    requestShip: (input, owner) => refuse(async () => interactions.request(input, (taskId, requestId) => owner.consent({ kind: "task", taskId, action: "ship", requestId }))),
+  });
 }
 
 export function registerRpc(runtime: Runtime): void {

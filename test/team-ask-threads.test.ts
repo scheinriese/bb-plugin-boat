@@ -9,6 +9,7 @@ import { TeamEngine } from "../src/team/engine.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, Member } from "../contract-team.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 
 function setup() {
   const store = memoryStore();
@@ -47,7 +48,7 @@ test("the backfill attaches waiting asks without a chat once, and is idempotent"
   const { engine, web, docs } = setup();
   const detach = (ask: Ask) => engine.store.put("ask", { ...ask, threadId: null }, ask.revision);
   const waiting = detach(grantAsk(engine, web));
-  const answered = detach(engine.answer({ askId: grantAsk(engine, web, { title: "Answered before" }).id, revision: 0, option: "secondary", text: "", surface: "tray" }).ask);
+  const answered = detach(tapAnswer(engine, { askId: grantAsk(engine, web, { title: "Answered before" }).id, revision: 0, option: "secondary", text: "", surface: "tray" }).ask);
   assert.equal(answered.state, "answered");
   // The docs lead lost its home for now: its ask waits for a later run.
   const docsAsk = detach(grantAsk(engine, docs, { title: "Publish the docs drafts", scope: { actionClass: "external-send", targets: ["docs-drafts"], members: [docs.id], uses: 1, expiresAt: "2026-12-16T09:00:00Z" } }));
@@ -72,13 +73,13 @@ test("the backfill attaches waiting asks without a chat once, and is idempotent"
 test("the backfill leaves a confirm the owner has open alone and attaches it on a later run", () => {
   const { engine, web } = setup();
   const ask = grantAsk(engine, web);
-  const chosen = engine.answer({ askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
+  const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "approve", text: "", surface: "tray" }).ask;
   const confirming = engine.store.put("ask", { ...chosen, threadId: null }, chosen.revision);
   const { confirmToken } = engine.openConfirm(confirming.id, confirming.revision);
   assert.equal(engine.attachAskThreads(), 0);
   assert.equal(engine.store.setting("migrated:askThreads", false), false, "it runs again later");
   // The open confirm still works: the backfill didn't change its revision.
-  assert.equal(engine.confirm(confirming.id, confirming.revision, confirmToken).state, "answered");
+  assert.equal(tapConfirm(engine, confirming.id, confirming.revision, confirmToken).state, "answered");
 });
 
 test("Team runs the backfill when it prepares, so an old ask shows in its lead's strip", async (t) => {

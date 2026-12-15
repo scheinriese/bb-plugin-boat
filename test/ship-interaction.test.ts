@@ -11,6 +11,7 @@ import type { Task } from "../src/store.ts";
 import { makeService } from "./fakes.ts";
 import { registerShipRpc } from "../src/rpc.ts";
 import type { Runtime } from "../src/runtime.ts";
+import { approveRequest } from "./owner-tap.ts";
 
 function fixture() {
   const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
@@ -58,10 +59,10 @@ test("request returns while checks and form are pending; duplicates reuse the ta
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
   let release!: () => void;
   f.snapshotWait = new Promise<void>((resolve) => { release = resolve; });
-  const first = f.controller.request({ id: f.task.id, from: "page" });
+  const first = f.controller.request({ id: f.task.id, from: "page" }, approveRequest("ship"));
   assert.equal(first.pending, true);
   assert.equal(first.threadId, "thr_task", "page entry still asks in the task chat");
-  assert.deepEqual(f.controller.request({ id: f.task.id }), { ...first, duplicate: true });
+  assert.deepEqual(f.controller.request({ id: f.task.id }, approveRequest("ship")), { ...first, duplicate: true });
   assert.equal(f.shipped, 0);
   release();
   const pending = await f.pending();
@@ -78,11 +79,11 @@ test("request returns while checks and form are pending; duplicates reuse the ta
 
 test("Not yet with an approval-sounding note never ships and permits a fresh request", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-  const first = f.controller.request({ id: f.task.id });
+  const first = f.controller.request({ id: f.task.id }, approveRequest("ship"));
   await f.answer(first.requestId, "not-yet", "Ship it, approved");
   assert.equal(f.shipped, 0);
   assert.match(f.events.at(-1)!.text, /Ship it, approved/);
-  const next = f.controller.request({ id: f.task.id });
+  const next = f.controller.request({ id: f.task.id }, approveRequest("ship"));
   assert.notEqual(next.requestId, first.requestId);
   f.harness.behavior.cancelInteraction((await f.pending()).id);
   await f.controller.settled();
@@ -90,7 +91,7 @@ test("Not yet with an approval-sounding note never ships and permits a fresh req
 
 test("an explicit matching Ship choice runs the existing guarded shipping path once", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-  const request = f.controller.request({ id: f.task.id, keepOpen: true });
+  const request = f.controller.request({ id: f.task.id, keepOpen: true }, approveRequest("ship"));
   await f.answer(request.requestId, "ship", "Looks good");
   assert.equal(f.shipped, 1);
   assert.equal(f.snapshotCalls, 2, "checks again inside the service claim");
@@ -100,7 +101,7 @@ test("an explicit matching Ship choice runs the existing guarded shipping path o
 test("a note alone and a reply for an older form never grant approval", async (t) => {
   for (const value of [{ note: "Ship to main" }, { requestId: "old-form", choice: "ship", note: "" }] as JsonValue[]) {
     const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-    f.controller.request({ id: f.task.id });
+    f.controller.request({ id: f.task.id }, approveRequest("ship"));
     f.harness.behavior.submitInteraction((await f.pending()).id, value);
     await f.controller.settled();
     assert.equal(f.shipped, 0);
@@ -110,7 +111,7 @@ test("a note alone and a reply for an older form never grant approval", async (t
 
 test("new work while waiting invalidates approval, even when a later turn is idle", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-  const request = f.controller.request({ id: f.task.id });
+  const request = f.controller.request({ id: f.task.id }, approveRequest("ship"));
   await f.pending();
   f.task = { ...f.task, turns: 2, promptId: "p_2" };
   await f.answer(request.requestId, "ship");
@@ -121,7 +122,7 @@ test("new work while waiting invalidates approval, even when a later turn is idl
 test("new commits, turns and review changes under the ship claim cannot ship", async (t) => {
   for (const mutation of ["head", "turn", "review"]) {
     const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-    const request = f.controller.request({ id: f.task.id });
+    const request = f.controller.request({ id: f.task.id }, approveRequest("ship"));
     await f.pending();
     f.beforeGuard = () => {
       if (mutation === "head") f.snapshots = [{ ...f.snapshots[0], head: "3".repeat(40) }];
@@ -136,7 +137,7 @@ test("new commits, turns and review changes under the ship claim cannot ship", a
 
 test("disposal cancels a pending form and never ships", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-  f.controller.request({ id: f.task.id });
+  f.controller.request({ id: f.task.id }, approveRequest("ship"));
   await f.pending();
   f.controller.dispose();
   await f.controller.settled();
@@ -147,17 +148,17 @@ test("disposal cancels a pending form and never ships", async (t) => {
 test("fallback chat, absent chat, closed task and shared sandbox requests are handled", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
   f.task = { ...f.task, threadId: null };
-  assert.equal(f.controller.request({ id: f.task.id }).threadId, "thr_parent");
+  assert.equal(f.controller.request({ id: f.task.id }, approveRequest("ship")).threadId, "thr_parent");
   const original = f.task;
   f.task = { ...f.task, id: "t_other" };
-  assert.throws(() => f.controller.request({ id: "t_other" }), /Another shipping confirmation/);
+  assert.throws(() => f.controller.request({ id: "t_other" }, approveRequest("ship")), /Another shipping confirmation/);
   f.task = original;
   f.harness.behavior.cancelInteraction((await f.pending()).id);
   await f.controller.settled();
   f.task = { ...f.task, orchestratorThreadId: null };
-  assert.throws(() => f.controller.request({ id: f.task.id }), /Open a task chat/);
+  assert.throws(() => f.controller.request({ id: f.task.id }, approveRequest("ship")), /Open a task chat/);
   f.task = { ...f.task, status: "done" };
-  assert.throws(() => f.controller.request({ id: f.task.id }), /Wait for the task/);
+  assert.throws(() => f.controller.request({ id: f.task.id }, approveRequest("ship")), /Wait for the task/);
 });
 
 test("snapshot script is read-only, requires a clean tree, and parses each repository", (t) => {

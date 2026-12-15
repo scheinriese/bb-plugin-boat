@@ -9,6 +9,7 @@ import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
 import { registerTools, TOOL_NAMES } from "../src/tools.ts";
 import { holdDecision } from "../src/decision-answers.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import { showsReceipt } from "../web/team-asks-logic.ts";
 import { readFileSync } from "node:fs";
 import {
@@ -639,9 +640,9 @@ test("the Team mirror never relays a second answer while one is being delivered"
   const ask = team.engine.store.list("ask").find((a) => a.legacyDecisionId === decision.id)!;
   // The owner confirms the adopted ask on Today while the tray's answer is
   // being delivered (answerDecision holds the decision).
-  const chosen = team.engine.answer({ askId: ask.id, revision: ask.revision, option: "0", text: "", surface: "today" }).ask;
+  const chosen = tapAnswer(team.engine, { askId: ask.id, revision: ask.revision, option: "0", text: "", surface: "today" }).ask;
   const token = team.engine.openConfirm(chosen.id, chosen.revision);
-  team.engine.confirm(chosen.id, chosen.revision, token.confirmToken);
+  tapConfirm(team.engine, chosen.id, chosen.revision, token.confirmToken);
   const release = holdDecision(decision.id)!;
   sent.length = 0;
   await team.settle();

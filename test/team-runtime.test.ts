@@ -6,6 +6,7 @@ import { makeService } from "./fakes.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, TeamState } from "../contract-team.ts";
+import { tapAnswer } from "./owner-tap.ts";
 
 test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm and realtime tags", async (t) => {
   const env = makeService();
@@ -270,7 +271,7 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
         secondary: "Send back", confirmLabel: "Merge the pull request",
       });
     }
-    ask = team.engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: "tray" }).ask;
+    ask = tapAnswer(team.engine, { askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: "tray" }).ask;
     const conflict = harness.behavior.callRpc("requestMerge", {
       id: task.id, teamAsk: { id: ask.id, revision: ask.revision },
     });
@@ -330,7 +331,7 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   await until(() => harness.inspection.pendingInteractions.length === 1);
   ask = team.engine.store.get("ask", ask.id);
   assert.equal(ask.state, "confirming");
-  assert.equal(ask.answer?.provenance, "unverified tap");
+  assert.equal(ask.answer?.provenance, "owner tap");
   assert.equal(JSON.parse(readFileSync(state, "utf8")).merged, false);
   await assert.rejects(() => harness.behavior.callRpc("openAskConfirm", {
     askId: ask.id, revision: ask.revision,
@@ -396,5 +397,10 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   assert.ok(team.engine.store.get("ask", ask.id).after.ranAt);
   assert.ok(env.store.latestEvent(task.id, "merged"));
   assert.equal(team.engine.store.get("ask", ask.id).answer?.surface, "strip");
-  assert.equal(team.engine.store.get("ask", ask.id).answer?.provenance, "unverified tap");
+  assert.equal(team.engine.store.get("ask", ask.id).answer?.provenance, "owner tap");
+  // The merge guard read the form's consent record and kept it on the answer.
+  const consent = team.engine.store.get("ask", ask.id).answer?.consent;
+  assert.equal(consent?.channel, "bb-ui");
+  assert.equal(consent?.via, "requestMerge");
+  assert.deepEqual(consent?.subject, { kind: "task", taskId: task.id, action: "merge", requestId: (retry.payload as { requestId: string }).requestId });
 });

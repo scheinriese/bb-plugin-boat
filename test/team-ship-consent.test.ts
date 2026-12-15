@@ -179,7 +179,7 @@ test("Team on: one tray tap lets the lead's boat_ship ship once, spends the gran
   const after = (await e.state()).asks.find((a) => a.id === ask.id)!;
   assert.ok(after.after.ranAt, "the effect is recorded like team_effect_report");
   const detail = (await e.harness.runCli(["task", "show", e.task.id])).stdout;
-  assert.match(detail, /approved by the owner's Team grant g_[0-9a-f]+ \(ask k_[0-9a-f]+, confirmed in the tray\)/);
+  assert.match(detail, /approved by the owner's Team grant g_[0-9a-f]+ \(ask k_[0-9a-f]+, confirmed in the tray: oc_[0-9a-f]+\)/);
   // Used up: the next ship needs a new approval.
   assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /used, expired or revoked/);
 });

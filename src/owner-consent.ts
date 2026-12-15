@@ -1,0 +1,76 @@
+// The one source of the owner's consent (docs/team/SPEC.md §5.11).
+//
+// Trust comes from which handler runs, never from a field in the input. bb
+// calls a plugin's UI RPC handler (bb.rpc.register) when the owner taps or
+// clicks in its app, on the desktop or the phone through bb's remote access.
+// That's how the overview's Ship and Merge reach the plugin, and the tray's
+// taps use the same handlers. Agent tools are registered apart, with
+// bb.agents.registerTool: they never receive `owner`, and the engine accepts
+// only a record minted here during an RPC call, so no tool call can make one.
+//
+// What this can't tell apart: bb gives an RPC handler only "another plugin"
+// or "a client", and the bb app, the `bb` CLI and agents are all clients. A
+// shell with `bb plugin rpc call` reaches these handlers as the app does,
+// exactly as it reaches the overview's Ship (§5.6, check A).
+import { randomUUID } from "node:crypto";
+import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext, PluginRpcContract } from "@get-bb/plugin-sdk";
+import type { ConsentSubject, OwnerConsent } from "../contract-consent.ts";
+
+export const NOT_OWNER = "Only the owner's tap in bb can approve this";
+
+const minted = new WeakSet<object>();
+
+/** What a UI RPC handler gets: the owner's consent to one subject, made now. */
+export interface OwnerTap {
+  consent(subject: ConsentSubject): OwnerConsent;
+}
+
+type Context = { experimental_caller?: { kind: string } } | undefined;
+type WithContext<C extends PluginRpcContract> = ExperimentalPluginRpcHandlersWithContext<C>;
+/** The contract's handlers, with the OwnerTap where bb passes its context. */
+export type OwnerRpcHandlers<C extends PluginRpcContract> = {
+  [M in keyof C]: (input: Parameters<WithContext<C>[M]>[0], owner: OwnerTap) => ReturnType<WithContext<C>[M]>;
+};
+
+/**
+ * bb.rpc.register for UI methods that may carry the owner's consent. Each
+ * call gets its own OwnerTap, named after the method; another plugin calling
+ * through bb.sdk.plugins.callRpc gets one that refuses.
+ */
+export function registerOwnerRpc<C extends PluginRpcContract>(
+  bb: BbPluginApi,
+  contract: C,
+  handlers: OwnerRpcHandlers<C>,
+): void {
+  const wrapped: Record<string, (input: unknown, context: Context) => unknown> = {};
+  for (const [method, handler] of Object.entries(handlers) as [string, (input: unknown, owner: OwnerTap) => unknown][])
+    wrapped[method] = (input, context) => handler(input, tap(method, context));
+  bb.rpc.register(contract, wrapped as never);
+}
+
+function tap(via: string, context: Context): OwnerTap {
+  return {
+    consent(subject) {
+      if (context?.experimental_caller?.kind === "plugin") throw new Error(NOT_OWNER);
+      const record: OwnerConsent = {
+        id: `oc_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+        channel: "bb-ui",
+        via,
+        subject: { ...subject },
+        at: new Date().toISOString(),
+      };
+      minted.add(record);
+      return record;
+    },
+  };
+}
+
+/**
+ * Accept a consent only as minted above, for exactly this subject. A copy, a
+ * stored record, or anything built from a tool's input is refused.
+ */
+export function assertOwnerConsent(consent: unknown, subject: ConsentSubject): asserts consent is OwnerConsent {
+  if (typeof consent !== "object" || consent === null || !minted.has(consent)) throw new Error(NOT_OWNER);
+  const actual = (consent as OwnerConsent).subject;
+  if (JSON.stringify(actual) !== JSON.stringify(subject)) throw new Error("This approval was for something else. Review it again");
+}

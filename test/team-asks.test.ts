@@ -439,7 +439,7 @@ test("a receipt stays 10 s in place while the other rows remain answerable, foll
   const html = render.renderTray(state, now);
   assert.match(html, /data-state="answered"/);
   assert.match(html, /Pick a pricing page layout/);
-  assert.match(html, /unverified tap/);
+  assert.match(html, /owner tap/);
   const open = html.split('<article class="team-ask"').filter((r) => r.includes('data-state="open"'));
   assert.ok(open.length >= 1, "other asks keep their rows");
   for (const row of open) assert.match(row, /<button/, "and their buttons");
@@ -474,7 +474,7 @@ test("held sends count down with a real Cancel for the full hold, then keep the 
   for (const elapsed of [0, 9_999]) {
     const html = render.renderTray(sent, sentAt + elapsed);
     assert.match(html, /sent 13:11 · can&#x27;t be unsent/);
-    assert.match(html, /unverified tap/);
+    assert.match(html, /owner tap/);
     assert.doesNotMatch(html, /team-send-cancel/);
     assert.match(html, /data-state="open"/, "other rows stay interactive");
   }
@@ -489,7 +489,7 @@ test("a held send outside the three tray rows keeps Cancel from the first second
     ...original,
     state: "answered" as const,
     answer: { option: "approve", text: "Send the update", at: "2026-11-26T09:00:00Z",
-      surface: "tray", provenance: "unverified tap" as const },
+      surface: "tray", provenance: "owner tap" as const, consent: null },
     after: { ...original.after, heldUntil: "2026-11-26T09:00:30Z", revocable: true },
   };
   state.asks[3] = held;
@@ -524,7 +524,7 @@ test("strip: one 36 px row with the ask's verbs as small buttons; confirming ope
   assert.match(html, /Web app lead · due 09:30/);
   const confirming = {
     ...state,
-    asks: state.asks.map((a) => (a.id === k1.id ? { ...a, state: "confirming" as const, answer: { option: "primary", text: "", at: "2026-11-26T09:00:00.000Z", surface: "strip", provenance: "unverified tap" as const } } : a)),
+    asks: state.asks.map((a) => (a.id === k1.id ? { ...a, state: "confirming" as const, answer: { option: "primary", text: "", at: "2026-11-26T09:00:00.000Z", surface: "strip", provenance: "owner tap" as const, consent: null } } : a)),
   };
   const confirm = render.renderStrip(confirming, k1.threadId!, at("09:00"));
   assert.match(confirm, /team-confirm/);
@@ -571,7 +571,7 @@ test("a confirming Team merge hands off from tray and strip without rendering PR
   const merge = state.asks.find((a) => a.title === "Review and merge the checkout fix")!;
   const confirming = { ...state, asks: state.asks.map((a) => a.id === merge.id ? {
     ...a, taskId: "t_checkout", state: "confirming" as const,
-    answer: { option: "primary", text: "", at: "2026-11-26T14:30:00Z", surface: "tray", provenance: "unverified tap" as const },
+    answer: { option: "primary", text: "", at: "2026-11-26T14:30:00Z", surface: "tray", provenance: "owner tap" as const, consent: null },
   } : a) };
   for (const html of [render.renderTray(confirming, at("14:30")), render.renderStrip(confirming, merge.threadId!, at("14:30"))]) {
     assert.match(html, /Open merge confirmation/);

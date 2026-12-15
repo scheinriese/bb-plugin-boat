@@ -5,6 +5,7 @@ import { createMergeInteractions } from "../src/merge-interaction.ts";
 import type { Task } from "../src/store.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { makeService } from "./fakes.ts";
+import { approveRequest } from "./owner-tap.ts";
 
 export const factsFixture = (): PullRequestFacts => ({ repo: "demo/storefront", number: 482, url: "https://github.com/demo/storefront/pull/482", title: "Cart drawer",
   head: "1".repeat(40), base: "2".repeat(40), headBranch: "boat/cart", baseBranch: "main", additions: 214, deletions: 61, commits: 6,
@@ -35,9 +36,9 @@ function fixture() {
 test("merge RPC controller returns promptly, deduplicates and cancels without merging", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
   let release!: () => void; f.wait = new Promise((resolve) => { release = resolve; });
-  const request = f.controller.request({ id: "t_cart", from: "page" });
+  const request = f.controller.request({ id: "t_cart", from: "page" }, approveRequest("merge"));
   assert.equal(request.pending, true); assert.equal(request.threadId, "thr_task");
-  assert.deepEqual(f.controller.request({ id: "t_cart" }), { ...request, duplicate: true });
+  assert.deepEqual(f.controller.request({ id: "t_cart" }, approveRequest("merge")), { ...request, duplicate: true });
   assert.equal(f.merged, 0); release();
   const pending = await f.pending(); assert.equal(pending.rendererId, "merge-pull-request");
   f.harness.behavior.cancelInteraction(pending.id); await f.controller.settled();
@@ -50,16 +51,16 @@ test("duplicates only reuse the same Team approval binding; incompatible request
     const observer = (approvalKey: string | null) => approvalKey === null ? undefined : ({
       approvalKey, guard() {}, approved() { approved++; }, finished() {},
     });
-    const request = f.controller.request({ id: "t_cart" }, observer(originalKey));
+    const request = f.controller.request({ id: "t_cart" }, approveRequest("merge"), observer(originalKey));
     await f.pending();
-    assert.equal(f.controller.request({ id: "t_cart" }, observer(originalKey)).duplicate, true);
-    assert.throws(() => f.controller.request({ id: "t_cart" }, observer(nextKey)), /fresh confirmation/);
-    assert.throws(() => f.controller.request({ id: "t_cart" }, observer(originalKey)), /fresh confirmation/, "the original key cannot revive the invalidated form");
+    assert.equal(f.controller.request({ id: "t_cart" }, approveRequest("merge"), observer(originalKey)).duplicate, true);
+    assert.throws(() => f.controller.request({ id: "t_cart" }, approveRequest("merge"), observer(nextKey)), /fresh confirmation/);
+    assert.throws(() => f.controller.request({ id: "t_cart" }, approveRequest("merge"), observer(originalKey)), /fresh confirmation/, "the original key cannot revive the invalidated form");
     await f.answer({ requestId: request.requestId, choice: "merge", note: "" });
     assert.equal(f.merged, 0);
     assert.equal(approved, 0);
     assert.equal(f.events.at(-1)?.kind, "merge-request-failed");
-    const fresh = f.controller.request({ id: "t_cart" }, observer(nextKey));
+    const fresh = f.controller.request({ id: "t_cart" }, approveRequest("merge"), observer(nextKey));
     assert.equal(fresh.duplicate, false);
     assert.notEqual(fresh.requestId, request.requestId);
     await f.answer({ requestId: fresh.requestId, choice: "merge", note: "" });
@@ -69,7 +70,7 @@ test("duplicates only reuse the same Team approval binding; incompatible request
 });
 test("an incompatible request during the final GitHub read invalidates approval before merging", async (t) => {
   const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
-  const request = f.controller.request({ id: "t_cart" });
+  const request = f.controller.request({ id: "t_cart" }, approveRequest("merge"));
   const pending = await f.pending();
   let release!: () => void;
   f.wait = new Promise((resolve) => { release = resolve; });
@@ -78,7 +79,7 @@ test("an incompatible request during the final GitHub read invalidates approval 
   f.harness.behavior.submitInteraction(pending.id, { requestId: request.requestId, choice: "merge", note: "" });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(checking, true);
-  assert.throws(() => f.controller.request({ id: "t_cart" }, {
+  assert.throws(() => f.controller.request({ id: "t_cart" }, approveRequest("merge"), {
     approvalKey: "ask-a:1", guard() {}, approved() { assert.fail("unbound observer cannot approve"); }, finished() {},
   }), /fresh confirmation/);
   release();
@@ -88,7 +89,7 @@ test("an incompatible request during the final GitHub read invalidates approval 
 });
 test("only matching explicit merge choice grants approval, notes never do", async (t) => {
   for (const kind of ["merge", "not-yet", "note-only", "stale-id"]) {
-    const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); const request = f.controller.request({ id: "t_cart" });
+    const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); const request = f.controller.request({ id: "t_cart" }, approveRequest("merge"));
     await f.answer(kind === "note-only" ? { note: "merge approved" } : { requestId: kind === "stale-id" ? "old" : request.requestId, choice: kind === "not-yet" ? "not-yet" : "merge", note: "merge approved" });
     assert.equal(f.merged, kind === "merge" ? 1 : 0, kind);
   }
@@ -101,7 +102,7 @@ test("task, HEAD, base, branches, reviews and checks changed after confirmation 
     (f) => { f.facts = { ...f.facts, reviewDecision: "CHANGES_REQUESTED" }; }, (f) => { f.facts = { ...f.facts, checks: [{ name: "Tests", state: "FAILURE", url: null }] }; },
   ];
   for (const change of cases) {
-    const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); const request = f.controller.request({ id: "t_cart" });
+    const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); const request = f.controller.request({ id: "t_cart" }, approveRequest("merge"));
     await f.pending(); f.before = () => change(f);
     await f.answer({ requestId: request.requestId, choice: "merge", note: "" });
     assert.equal(f.merged, 0); assert.equal(f.events.at(-1)?.kind, "merge-request-failed");
@@ -110,12 +111,12 @@ test("task, HEAD, base, branches, reviews and checks changed after confirmation 
 test("blocked/draft/unknown/truncated checks cannot even open a confirmation", async (t) => {
   for (const patch of [{ draft: true }, { state: "MERGED" }, { mergeState: "BLOCKED" }, { mergeable: "UNKNOWN" }, { checksTruncated: true }, { mergeMethod: null }, { checks: [{ name: "Tests", state: "IN_PROGRESS", url: null }] }]) {
     const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); f.facts = { ...f.facts, ...patch } as PullRequestFacts;
-    f.controller.request({ id: "t_cart" }); await f.controller.settled(); assert.equal(f.harness.inspection.pendingInteractions.length, 0); assert.equal(f.merged, 0);
+    f.controller.request({ id: "t_cart" }, approveRequest("merge")); await f.controller.settled(); assert.equal(f.harness.inspection.pendingInteractions.length, 0); assert.equal(f.merged, 0);
   }
 });
 test("reload cancels pending merge, and later requests fail", async (t) => {
-  const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); f.controller.request({ id: "t_cart" }); await f.pending();
-  f.controller.dispose(); await f.controller.settled(); assert.equal(f.merged, 0); assert.throws(() => f.controller.request({ id: "t_cart" }), /reloads/);
+  const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); f.controller.request({ id: "t_cart" }, approveRequest("merge")); await f.pending();
+  f.controller.dispose(); await f.controller.settled(); assert.equal(f.merged, 0); assert.throws(() => f.controller.request({ id: "t_cart" }, approveRequest("merge")), /reloads/);
 });
 test("real service merge claim retains sandbox, rejects running work, releases on failure", async () => {
   const env = makeService();

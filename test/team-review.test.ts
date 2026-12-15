@@ -29,6 +29,7 @@ import {
   answerSurface,
   receiptState,
 } from "../lib/team-copy.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 
 function setup(t: { after(fn: () => unknown): void }) {
   const env = makeService();
@@ -203,7 +204,7 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
   const cut = legacy("Fix the checkout total rounding on every pricing layout", context);
   assert.match(cut.title, / bo$/, "the old row ends mid-word");
   const busy = legacy("Fix the docs search index on every page", null);
-  const confirming = e.team.engine.answer({
+  const confirming = tapAnswer(e.team.engine, {
     askId: busy.id,
     revision: busy.revision,
     option: "0",
@@ -232,7 +233,7 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
     "an ask mid-confirmation is never rewritten",
   );
   assert.equal(
-    e.team.engine.answer({
+    tapAnswer(e.team.engine, {
       askId: cut.id,
       revision: cut.revision,
       option: "0",
@@ -250,7 +251,7 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
   );
 
   // The answer goes back to the lead with its own question, not the tray title.
-  const chosen = e.team.engine.answer({
+  const chosen = tapAnswer(e.team.engine, {
     askId: ask.id,
     revision: ask.revision,
     option: "0",
@@ -258,7 +259,7 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
     surface: "tray",
   }).ask;
   const { confirmToken } = e.team.engine.openConfirm(ask.id, chosen.revision);
-  e.team.engine.confirm(ask.id, chosen.revision, confirmToken);
+  tapConfirm(e.team.engine, ask.id, chosen.revision, confirmToken);
   await e.team.prepare();
   await e.team.settle();
   const relay = e.sent.find((m) => m.input[0].text.includes(ask.id))!;
@@ -301,7 +302,9 @@ test("Team decision answers are durably queued once and relayed with provenance;
   assert.equal(e.sent.length, 1);
   assert.equal(e.sent[0].threadId, "lead-chat");
   assert.match(e.sent[0].input[0].text, /Go north/);
-  assert.match(e.sent[0].input[0].text, /Provenance: unverified tap/);
+  // Through the tray's UI handlers: the relay says so, in plain words.
+  assert.match(e.sent[0].input[0].text, /Provenance: Confirmed in bb/);
+  assert.doesNotMatch(e.sent[0].input[0].text, /unverified/);
   assert.ok(e.sent[0].input[0].text.includes(CONSENT));
   await e.team.settle();
   assert.equal(e.sent.length, 1);
@@ -327,7 +330,7 @@ test("Team decision answers are durably queued once and relayed with provenance;
     "typed reply",
   ).ask;
   const ct = e.team.engine.openConfirm(chosen.id, chosen.revision);
-  e.team.engine.confirm(chosen.id, chosen.revision, ct.confirmToken);
+  tapConfirm(e.team.engine, chosen.id, chosen.revision, ct.confirmToken);
   e.harness.sdk.stub("threads.send", async () => {
     throw new Error("connection lost");
   });
@@ -336,7 +339,7 @@ test("Team decision answers are durably queued once and relayed with provenance;
     .list("receipt")
     .find((r) => r.text.includes("South please"));
   assert.equal(receipt?.state, "uncertain");
-  assert.match(receipt!.text, /typed reply/);
+  assert.match(receipt!.text, /Provenance: Typed reply, confirmed in bb\./);
   assert.ok(e.team.engine.store.list("incident").length);
 });
 
@@ -358,7 +361,7 @@ test("native needs-you, resolve and CLI withdraw keep working with Team on and o
       .list("ask")
       .find((a) => a.legacyDecisionId === d.id);
     if (ask) {
-      const pending = e.team.engine.answer({
+      const pending = tapAnswer(e.team.engine, {
         askId: ask.id,
         revision: ask.revision,
         option: "0",
@@ -1022,7 +1025,7 @@ test("live history migration keeps eight real decisions counted, groups 49 old r
   const staleReview = e.team.engine.store
     .list("ask")
     .find((a) => a.taskId === "t_history0")!;
-  const confirming = e.team.engine.answer({
+  const confirming = tapAnswer(e.team.engine, {
     askId: staleReview.id,
     revision: staleReview.revision,
     option: "merge",
@@ -1044,7 +1047,7 @@ test("live history migration keeps eight real decisions counted, groups 49 old r
   assert.equal(state.beforeTeam[0].threadId, "task-chat-0");
   assert.equal(dto.yourMove.count, 8);
   assert.throws(
-    () => e.team.engine.confirm(confirming.id, confirming.revision, token),
+    () => tapConfirm(e.team.engine, confirming.id, confirming.revision, token),
     /merge confirmation/,
   );
   assert.equal(state.asks.filter((a) => a.state === "superseded").length, 49);

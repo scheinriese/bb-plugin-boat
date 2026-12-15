@@ -7,6 +7,8 @@ import { reviewState } from "./board.ts";
 import { currentChanges } from "./ship-approval.ts";
 import { TaskError } from "./service.ts";
 import type { Task } from "./store.ts";
+import { assertOwnerConsent } from "./owner-consent.ts";
+import type { OwnerConsent } from "../contract-consent.ts";
 
 export interface ShipTarget { path: string; baseBranch: string }
 export interface ShipSnapshot { head: string; base: string; branch: string; commits: number; additions?: number; deletions?: number; rebasesCleanly?: boolean; changes?: string }
@@ -94,7 +96,7 @@ export function createShipInteractions(deps: ShipInteractionDeps) {
   function stale(): never {
     throw new TaskError("The work changed while this confirmation was open. Check the latest changes and request shipping again.", "ship_approval_stale");
   }
-  async function run(task: Task, requestId: string, threadId: string, keepOpen: boolean) {
+  async function run(task: Task, requestId: string, threadId: string, keepOpen: boolean, consent: OwnerConsent) {
     const signal = lifecycle.signal;
     const generation = shipGeneration(task);
     const targets = taskShipTargets(task);
@@ -153,6 +155,8 @@ export function createShipInteractions(deps: ShipInteractionDeps) {
       return;
     }
     if (shipGeneration(deps.getTask(task.id)) !== generation || deps.latestReview(task.id) !== review) stale();
+    // The owner's click that opened this form, through the Ship UI handler, for this request only.
+    assertOwnerConsent(consent, { kind: "task", taskId: task.id, action: "ship", requestId });
     await deps.ship(task.id, {
       keepOpen, signal, approval: `by the user in the in-thread confirmation ${requestId}`,
       async beforeShip(current, actualTargets) {
@@ -165,7 +169,8 @@ export function createShipInteractions(deps: ShipInteractionDeps) {
     if (note) deps.record(task.id, "ship-note", note);
   }
   return {
-    request(input: { id: string; keepOpen?: boolean; from?: "page" | "chat" }) {
+    /** `approve` is the Ship UI handler's OwnerTap: the owner's consent to this one request. */
+    request(input: { id: string; keepOpen?: boolean; from?: "page" | "chat" }, approve: (taskId: string, requestId: string) => OwnerConsent) {
       if (lifecycle.signal.aborted) throw new TaskError("Shipping is unavailable while the plugin reloads.", "ship_cancelled");
       const task = deps.getTask(input.id);
       const key = task.sandboxId ?? task.id;
@@ -178,10 +183,11 @@ export function createShipInteractions(deps: ShipInteractionDeps) {
       const threadId = task.threadId ?? task.orchestratorThreadId;
       if (!threadId) throw new TaskError("Open a task chat before requesting shipping.", "ship_thread_required");
       const requestId = randomUUID();
+      const consent = approve(task.id, requestId);
       const entry = { taskId: task.id, requestId, threadId, done: Promise.resolve() };
       active.set(key, entry);
       // Detach from the RPC signal: completing the RPC must not dismiss the form.
-      entry.done = Promise.resolve().then(() => run(task, requestId, threadId, input.keepOpen === true)).catch(async (error: unknown) => {
+      entry.done = Promise.resolve().then(() => run(task, requestId, threadId, input.keepOpen === true, consent)).catch(async (error: unknown) => {
         if (lifecycle.signal.aborted) return;
         const message = error instanceof Error ? error.message : "Couldn't ship. Request shipping again.";
         deps.record(task.id, "ship-request-failed", message);
