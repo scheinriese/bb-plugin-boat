@@ -36,8 +36,8 @@ export interface MergeInteractionObserver {
   /** Exact approval context; only requests with the same binding may deduplicate. */
   approvalKey: string;
   guard(): void;
-  /** The owner chose Merge in the form; `consent` is that request's record. */
-  approved(consent: OwnerConsent): void;
+  /** The owner chose Merge in form `requestId`; `consent` is that request's record. */
+  approved(requestId: string, consent: OwnerConsent): void;
   finished(): void;
 }
 export function createMergeInteractions(deps: MergeInteractionDeps) {
@@ -79,7 +79,7 @@ export function createMergeInteractions(deps: MergeInteractionDeps) {
       if (signal.aborted) throw new TaskError("Merge confirmation was cancelled.", "merge_cancelled");
       guardRequest();
       observer?.guard();
-      observer?.approved(consent);
+      observer?.approved(requestId, consent);
     });
     if (parsed.data.note) deps.record(task.id, "merge-note", parsed.data.note);
   }

@@ -1083,13 +1083,13 @@ export class TeamEngine {
    * The owner chose Merge in Harbormaster's form. `consent` is that form's
    * record, minted by the Merge UI handler for this task's request.
    */
-  acceptMergeConfirmation(askId: string, revision: number, consent: OwnerConsent) {
+  /** `requestId` is the merge form's own request, which the consent must name. */
+  acceptMergeConfirmation(askId: string, revision: number, requestId: string, consent: OwnerConsent) {
     this.requireEnabled();
     return this.store.transaction(() => {
       const ask = this.store.get("ask", askId);
       if (!ask.taskId || ask.state !== "confirming" || ask.revision !== revision || ask.answer?.option !== "merge")
         throw new Error("This ask changed; review the merge again");
-      const requestId = consent.subject.kind === "task" ? consent.subject.requestId : "";
       assertOwnerConsent(consent, { kind: "task", taskId: ask.taskId, action: "merge", requestId });
       return this.apply(ask, { ...ask.answer, at: this.at(), consent });
     });

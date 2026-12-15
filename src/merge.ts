@@ -77,8 +77,8 @@ export function registerMergeRpc(runtime: Runtime): void {
             return { ...interactions.request(input, approve, {
               approvalKey: JSON.stringify([approval.id, approval.revision]),
               guard,
-              approved(consent) {
-                engine.acceptMergeConfirmation(approval.id, approval.revision, consent);
+              approved(requestId, consent) {
+                engine.acceptMergeConfirmation(approval.id, approval.revision, requestId, consent);
                 approved = true;
               },
               finished() {

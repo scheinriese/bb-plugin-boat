@@ -241,3 +241,21 @@ test("the Ship and Merge forms carry the same consent record, minted by their UI
   const { confirmToken } = engine.openConfirm(chosen.id, chosen.revision);
   assert.equal(tapConfirm(engine, chosen.id, chosen.revision, confirmToken).state, "answered");
 });
+
+test("a merge confirmation names its own request: a consent for another merge form is refused", async () => {
+  const { approveRequest } = await import("./owner-tap.ts");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => new Date("2026-12-15T09:00:00Z"));
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" });
+  const ask = engine.createAsk({
+    memberId: lead.id, taskId: "t_pr", verb: "Review", title: "Review and merge the fix", unblocks: "Merging the fix", secondary: "Not now",
+    options: [{ id: "merge", label: "Merge…", effect: "Merge the pull request", tier: "confirm" }],
+  });
+  const chosen = tapAnswer(engine, { askId: ask.id, revision: ask.revision, option: "merge" }).ask;
+  assert.equal(chosen.state, "confirming");
+  const form = approveRequest("merge");
+  assert.throws(() => engine.acceptMergeConfirmation(chosen.id, chosen.revision, "req-a", form("t_pr", "req-b")), /something else/);
+  assert.throws(() => engine.acceptMergeConfirmation(chosen.id, chosen.revision, "req-a", form("t_other", "req-a")), /something else/);
+  assert.equal(engine.store.get("ask", chosen.id).state, "confirming");
+  assert.equal(engine.acceptMergeConfirmation(chosen.id, chosen.revision, "req-a", form("t_pr", "req-a")).state, "answered");
+});
