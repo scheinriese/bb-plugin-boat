@@ -237,6 +237,24 @@ test("folded shows the header only, and the composer below stays reachable", () 
   assert.match(open, /aria-expanded="true"[^>]*>Fold</);
 });
 
+test("Fold, Show all and the row buttons show a focus ring for keyboard focus only, never after a click", () => {
+  const css = readFileSync("web/team-asks.css", "utf8");
+  assert.match(
+    css,
+    /\.team-ask-tray :is\(button, a, summary\):focus:not\(:focus-visible\),\n\.team-ask-strip :is\(button, a, summary\):focus:not\(:focus-visible\) \{\n  outline: none;\n\}/,
+    "a mouse click leaves no outline",
+  );
+  assert.match(
+    css,
+    /\.team-ask-tray :is\(button, a, summary\):focus-visible,\n\.team-ask-strip :is\(button, a, summary\):focus-visible \{\n  outline: 2px solid var\(--ring, #7aa7ff\);\n  outline-offset: 2px;\n\}/,
+    "the keyboard ring matches the task panel and Ship form",
+  );
+  const fold = css.slice(css.indexOf(".team-ask-tray .team-tray-fold {"));
+  assert.match(fold.slice(0, fold.indexOf("}")), /border-radius: 4px;/, "a rounded ring, not a square one");
+  const html = render.renderTray(withAsks(4), at("09:00"));
+  assert.match(html, /<button type="button" class="team-tray-fold" aria-expanded="true">Fold<\/button>/, "Fold stays a real, focusable button");
+});
+
 test("each row wears its asker's own face, a specific meta line and the full title", () => {
   const long = "Approve the migration of every customer invoice to the new ledger format";
   const state = withAsks(2, (i) => (i === 0 ? long : "Second check"));

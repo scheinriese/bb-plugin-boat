@@ -103,6 +103,7 @@
   padding: 0;
   background: none;
   border: 0;
+  border-radius: 4px;
   cursor: pointer;
 }
 .team-ask-tray .team-tray-fold:hover,
@@ -515,6 +516,21 @@
   border: 1px solid var(--tt-border);
   border-radius: 8px;
   background: var(--tt-surface);
+}
+
+/* Focus rings for the keyboard only, as in the task panel and Ship form:
+   never left behind by a click. Full-width rows keep theirs inside the tray. */
+.team-ask-tray :is(button, a, summary):focus:not(:focus-visible),
+.team-ask-strip :is(button, a, summary):focus:not(:focus-visible) {
+  outline: none;
+}
+.team-ask-tray :is(button, a, summary):focus-visible,
+.team-ask-strip :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--ring, #7aa7ff);
+  outline-offset: 2px;
+}
+.team-ask-tray :is(.team-tray-all, .team-next):focus-visible {
+  outline-offset: -2px;
 }
 
 /* Faces without a designed asset: the member's own initials. */
