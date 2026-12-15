@@ -42,8 +42,10 @@ import {
   trayModel,
   yourMoveAction,
   yourMoveCount,
+  yourMoveFullText,
   yourMoveGroups,
   yourMoveMeta,
+  yourMoveTooltip,
   type DesignedFace,
   type NextLine,
   type YourMoveAction,
@@ -830,12 +832,12 @@ function YourMoveRow({
       data-state="open"
       data-move=""
       data-kind={row.kind}
-      aria-label={row.title}
+      aria-label={yourMoveFullText(row)}
     >
       <div className="team-ask-heading">
         <TeamAvatar name={row.asker} member={member} />
         <div className="min-w-0 flex-1">
-          <h3 title={[row.title, row.detail].filter(Boolean).join(" · ")}>
+          <h3 title={yourMoveTooltip(row)}>
             <span className="team-ask-title">{row.title}</span>
           </h3>
           <p>{yourMoveMeta(row, now)}</p>

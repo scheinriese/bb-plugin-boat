@@ -360,6 +360,17 @@ export function ageText(at: string, now: number) {
   const days = Math.floor(hours / 24);
   return days === 1 ? "1 day ago" : `${days} days ago`;
 }
+/**
+ * A row's full wording, for its accessible label: a decision's whole question
+ * and context line, else its title.
+ */
+export const yourMoveFullText = (row: YourMoveItem) =>
+  (row.kind === "decision" && row.detail) || row.title;
+/** The tooltip: the full wording, with what a Ship, Merge or blocker row is about. */
+export const yourMoveTooltip = (row: YourMoveItem) =>
+  row.kind === "decision"
+    ? yourMoveFullText(row)
+    : [row.title, row.detail].filter(Boolean).join(" · ");
 /** "<asker> · <project> · <age>": who waits, where, and for how long. */
 export function yourMoveMeta(row: YourMoveItem, now: number) {
   return [row.asker, row.project, ageText(row.at, now)]

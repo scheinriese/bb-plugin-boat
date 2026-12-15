@@ -8,6 +8,7 @@ import {
   expiredSignIn,
 } from "../src/team/your-move.ts";
 import { yourMoveScene } from "./fixtures/team-your-move.ts";
+import { nativeAskText } from "../src/team/native-ask.ts";
 import {
   stripModel,
   trayModel,
@@ -162,22 +163,52 @@ test("Your move groups by lead, the chief first, newest first in each group", ()
   // Asker, project and age, one line.
   const ship = byKey(items, "ship:t_before_docs")!;
   assert.equal(yourMoveMeta(ship, now()), "Docs lead · Docs site · 25 min ago");
-  // A long title is cut for the contract, never dropped.
+  // A long decision gets the same concise title an adopted one would, never
+  // cut mid-word; its full question is the row's detail (tooltip and label).
+  const question = "Pick one ".repeat(100).trim() + "?";
   const long = collectYourMove({
     members: engine.store.list("member"),
     asks: [],
+    tasks: [],
     decisions: [
       {
         id: "d_long",
         orchestratorThreadId: null,
-        question: "Pick one ".repeat(100),
-        taskIds: [],
+        question,
+        taskIds: ["t_long"],
+        askedByTaskId: "t_long",
         createdAt: "2026-11-26T14:00:00.000Z",
       },
     ],
   });
   assert.equal(long.length, 1);
-  assert.ok(long[0].title.length <= 400 && long[0].title.endsWith("…"));
+  assert.equal(
+    long[0].title,
+    nativeAskText({ question, context: null, shortLabel: null }).title,
+  );
+  assert.ok(long[0].title.length <= 80);
+  assert.ok(long[0].detail!.length <= 600 && long[0].detail!.endsWith("…"));
+  assert.ok(long[0].detail!.startsWith("Pick one Pick one"));
+  // With its label the decision reads as its label, as when it's adopted.
+  const labelled = collectYourMove({
+    members: engine.store.list("member"),
+    asks: [],
+    decisions: [
+      {
+        id: "d_copy",
+        orchestratorThreadId: null,
+        question: "Which pricing headline should ship with the new plans?",
+        shortLabel: "Pricing headline?",
+        taskIds: [],
+        createdAt: "2026-11-26T14:00:00.000Z",
+      },
+    ],
+  });
+  assert.equal(labelled[0].title, "Pricing headline?");
+  assert.equal(
+    labelled[0].detail,
+    "Which pricing headline should ship with the new plans?",
+  );
 });
 
 test("the Nora tile, the nav badge and Today count the same rows", () => {

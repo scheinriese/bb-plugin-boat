@@ -4,9 +4,10 @@
 
 - **Team: Your move is one place for everything waiting on you.** Today's Your
   move now lists, besides every open Team ask, Harbormaster's open decisions
-  no ask adopted, work ready to ship or merge from every project's overview,
-  tasks that need you or stopped on an expired sign-in, and missing sign-ins
-  from setup. Each shows once (an adopted decision is its ask), grouped by
+  no ask adopted (with an adopted decision's concise title), work ready to
+  ship or merge from every project's overview, tasks that need you or
+  stopped on an expired sign-in, and missing sign-ins from setup. Each shows
+  once (an adopted decision is its ask), grouped by
   lead with the chief first and newest first, with one-line titles, the asker,
   the project and the age. Ship and Merge open the same confirmation in the
   task's chat as the overview's buttons; asks keep their confirm step, the

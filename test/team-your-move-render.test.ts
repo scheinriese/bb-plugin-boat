@@ -10,7 +10,11 @@ import { build } from "esbuild";
 import type { TeamState } from "../contract-team.ts";
 import { yourMoveScene } from "./fixtures/team-your-move.ts";
 import { collectYourMove } from "../src/team/your-move.ts";
-import { yourMoveCount } from "../web/team-asks-logic.ts";
+import {
+  askFullText,
+  yourMoveCount,
+  yourMoveFullText,
+} from "../web/team-asks-logic.ts";
 
 const temporary = mkdtempSync(join(process.cwd(), ".team-your-move-"));
 after(() => rmSync(temporary, { recursive: true, force: true }));
@@ -83,11 +87,19 @@ test("Today draws Your move by lead, one line per row, full text in the tooltip 
   assert.deepEqual(leads, ["Nora", "Docs lead", "Web app lead"]);
   const rows = html.match(/<article class="team-ask"[^>]*data-move=""/g) ?? [];
   assert.equal(rows.length, state.yourMove.length);
+  const escape = (text: string) =>
+    text.replaceAll("&", "&amp;").replaceAll("'", "&#x27;").replaceAll('"', "&quot;");
   for (const row of state.yourMove) {
-    const label = row.title.replaceAll("&", "&amp;").replaceAll("'", "&#x27;");
-    assert.ok(html.includes(`aria-label="${label}"`), `${row.title} is labelled`);
-    assert.ok(html.includes(`<span class="team-ask-title">${label}</span>`), `${row.title} is one line`);
+    // An adopted decision's ask and a decision row are labelled with the whole question.
+    const ask = state.asks.find((a) => a.id === row.askId);
+    const full = ask ? askFullText(ask) : yourMoveFullText(row);
+    assert.ok(html.includes(`aria-label="${escape(full)}"`), `${row.title} is labelled`);
+    assert.ok(html.includes(`<span class="team-ask-title">${escape(row.title)}</span>`), `${row.title} is one line`);
   }
+  // A decision row's tooltip is its whole question, its title the short form.
+  const decision = state.yourMove.find((r) => r.kind === "decision")!;
+  assert.equal(decision.title, "Pricing headline?");
+  assert.ok(html.includes(`title="${escape(decision.detail!)}"`));
   // The detail travels in the tooltip, the meta line says who, where and how long.
   assert.match(html, /title="Update the getting started guide · Ready to ship to main"/);
   assert.match(html, /Docs lead · Docs site · 25 min ago/);

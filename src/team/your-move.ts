@@ -11,6 +11,7 @@ import type {
   Member,
   YourMoveItem,
 } from "../../contract-team.ts";
+import { nativeAskText } from "./native-ask.ts";
 
 /** An open task as the overview board sees it (src/board.ts, toTaskDto). */
 export interface YourMoveTask {
@@ -44,6 +45,7 @@ export interface YourMoveDecision {
   orchestratorThreadId: string | null;
   question: string;
   shortLabel?: string | null;
+  context?: string | null;
   taskIds: string[];
   askedByTaskId?: string | null;
   createdAt: string;
@@ -205,13 +207,20 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       ...(d.askedByTaskId ? [d.askedByTaskId] : []),
     ]),
   ]);
+  const taskTitles = new Map((sources.tasks ?? []).map((t) => [t.id, t.title]));
   for (const decision of decisions) {
     const lead = leadFor(decision.orchestratorThreadId);
+    // The same concise title an adopted decision gets; the full question and
+    // context line are the row's detail, for its tooltip and label.
+    const text = nativeAskText(
+      { question: decision.question, context: decision.context ?? null, shortLabel: decision.shortLabel ?? null },
+      taskTitles.get(decision.askedByTaskId ?? decision.taskIds[0] ?? "") ?? null,
+    );
     items.push({
       ...base,
       key: `decision:${decision.id}`,
       kind: "decision",
-      title: decision.question.trim() || decision.shortLabel || "Answer a project question",
+      title: text.title,
       asker: lead?.name ?? "Harbormaster",
       memberId: lead?.id ?? null,
       leadId: lead?.id ?? null,
@@ -219,7 +228,7 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       at: decision.createdAt,
       decisionId: decision.id,
       threadId: decision.orchestratorThreadId,
-      detail: decision.shortLabel ?? null,
+      detail: text.context || null,
       open: decision.orchestratorThreadId ? "thread" : null,
     });
   }

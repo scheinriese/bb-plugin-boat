@@ -842,7 +842,9 @@ that already exist each time the state is read.
 
 - **Sources.** Every open, confirming or verifying Team ask (all verbs, all
   members). Every open Harbormaster decision (`boat_needs_you`, wake retries,
-  retention warnings) that no Team ask adopted. Every overview task across all
+  retention warnings) that no Team ask adopted; it reads like an adopted one,
+  with the same concise title and its full question in the tooltip and
+  label. Every overview task across all
   orchestrators and projects that is Ready to review with work to ship
   (**Ship to `<base>`…**) or a pull request (**Merge PR #n…**), including work
   that was ready before Team was on. Every task whose status needs you (a
