@@ -84,7 +84,10 @@ With both:
   task's agent is near its limit (the task history says so). Pass `agent`
   only when the work needs that one.
 - `agents_at_limit` means every agent the user has is near its limit: tell
-  the user and wait for a reset (`bb boat relay status` shows usage).
+  the user and wait for a reset (`bb boat relay status` shows usage). The
+  error and the task history name the window that ran out and its reset. A
+  5-hour limit lifts on its own and leaves the weekly limit alone, so it
+  doesn't mean the agent is out; only a spent weekly limit does.
 - If the user turned Claude ↔ Codex switching on, a `[boat relay]` message
   means you're the one being moved: write the handoff note it asks for
   (decisions in force, open questions, what's running, what's next) as your

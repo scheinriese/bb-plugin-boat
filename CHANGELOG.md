@@ -7,6 +7,15 @@
   with focus restored. Messages go to the chief's current home chat. The
   light-theme entry button uses the handoff's accessible border contrast.
 
+- Say which usage window ran out, and when it resets, in handover and limit
+  notices: the task history entry, the `[boat]` notice and the `agents_at_limit`
+  error (also the relay's lines and the new-task and follow-up notes). For
+  example "Codex reached its 5-hour limit (resets 18:40 UTC); continued on
+  Claude. Its weekly limit isn't affected, so new tasks can still use Codex
+  after the reset." When the provider doesn't name the window, they say
+  "window unknown" instead of implying the agent is out. The advice to send new
+  dispatches to the other agent now appears only when the weekly limit is the
+  one that ran out.
 - Restore typecheck compatibility with plugin SDK 0.6.205 while retaining
   support for 0.6.104, 0.6.132 and 0.6.157. Keep context card headings and
   dispatch wait timing compatible with older bb releases, preserve the

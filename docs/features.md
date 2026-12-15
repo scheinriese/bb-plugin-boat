@@ -943,7 +943,12 @@ With both agents:
   sandbox. A follow-up also goes to the other agent when the task's agent
   is at or above **Switch at** (90% by default) and the other has room; a
   review does when the agent picked for it is. The task history says so, for example "Claude is at 95% of its
-  limit; continued with Codex". This never happens when you or an
+  weekly limit; continued with Codex". When a task hits a limit mid-turn, the
+  history entry and the `[boat]` notice say which window ran out and when it
+  resets, for example "Codex reached its 5-hour limit (resets 18:40 UTC);
+  continued on Claude. Its weekly limit isn't affected, so new tasks can still
+  use Codex after the reset." Without a window from the provider they say
+  "Codex hit a usage limit (window unknown)". This never happens when you or an
   orchestrator asked for a specific agent (by name, a model, or an effort
   level only one agent has), and steers stay with the running agent.
 - **Claude ↔ Codex switching for orchestrators** (off by default) moves an

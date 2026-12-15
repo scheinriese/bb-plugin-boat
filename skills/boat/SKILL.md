@@ -162,6 +162,9 @@ next size up (see Sandbox sizes).
   one (or a model, or an effort level only one agent has) turns this off.
 - `agents_at_limit` means every agent the user has is near its usage limit.
   Tell the user and wait for a reset (`bb boat relay status` shows usage).
+  The error and the task history say which window ran out and when it
+  resets; a 5-hour limit doesn't touch the weekly one, so it doesn't mean the
+  agent is out.
 
 ## Costs: ask before starting many at once
 
