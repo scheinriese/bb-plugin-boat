@@ -838,7 +838,10 @@ the check-in, sidebar rows, other chats and desktop notifications.
 the Nora tile's count and the nav badge read the same rows from `teamState`'s
 `yourMove` (the sidebar counts them in `sidebarState.team.yourMove.count`). The
 rows are read, never stored: the Team runtime gathers them from the ledgers
-that already exist each time the state is read.
+that already exist. One cached reading serves all three: it's read again when
+the store changes (this process's writes or another connection's), when bb has
+a new setup reading, or after 15 s, so the sidebar's poll doesn't run a
+public status for every open task each time.
 
 - **Sources.** Every open, confirming or verifying Team ask (all verbs, all
   members). Every open Harbormaster decision (`boat_needs_you`, wake retries,
@@ -849,9 +852,16 @@ that already exist each time the state is read.
   (**Ship to `<base>`…**) or a pull request (**Merge PR #n…**), including work
   that was ready before Team was on. Every task whose status needs you (a
   provider key, logins left behind, a rental choice) or that stopped on an
-  expired sign-in (read from the error's words; the error itself is never
-  shown). The missing sign-ins from the last setup reading (boat.dev, a coding
-  agent, GitHub access, the GitHub CLI); reading never runs a setup check.
+  expired sign-in. Only a provider's own sign-in words count ("Please run
+  /login", "OAuth token has expired", `codex login`, `gh auth login`, "sign in
+  again"); a bare 401, "unauthorized" or "authentication failed" can be a
+  repository refusing access, so a task that stopped on that reads **Needs
+  access** instead. The error itself is never shown. The missing sign-ins
+  from the setup reading (boat.dev, GitHub access, the GitHub CLI, and Coding
+  agents worded by cause: connect Claude or ChatGPT, or turn on agent logins
+  in the boat.dev environment when it hides connected ones). Reading Today
+  checks setup again in the background, at most once a minute, and reads
+  again when the sign-in rows change.
 - **Dedupe.** One row per thing. A decision a Team ask adopted
   (`legacyDecisionId`) is that ask, whatever its state. A task with a live
   Team ask, or named by an open decision, is that ask or decision. Each task
@@ -870,17 +880,25 @@ that already exist each time the state is read.
 - **Actions, on the paths that already exist.** An ask answers through
   `answerAsk` and the Confirm state machine below, with its receipt, held
   send and Undo, exactly as on the other surfaces; a Team merge ask opens
-  Harbormaster's shared merge confirmation in the task chat. **Ship…** and **Merge…**
+  Harbormaster's shared merge confirmation in the task chat. A decision no
+  ask adopted offers its own options as Decide buttons, recommended first
+  with ★, and a tap answers it exactly as on the overview's card and the chat
+  tray (one shared hook: queued 4 s with Undo, then `answerDecision`; the
+  recommended option accepts the recommendation). A decision without options
+  of its own keeps **Open**. **Ship…** and **Merge…**
   are the owner's own requests, the same as the overview's buttons
   (`requestShip` / `requestMerge` with `from: "page"`): they open the
   confirmation in the task's chat, and nothing ships or merges until you
   confirm there. **Open** goes to the place a blocker needs you (the sign-in
-  page, the task's chat, the project chat for a decision). No agent tool
-  reaches any of these; Team's tools are unchanged.
+  page, the task's chat, the project chat for a decision, to answer in your
+  own words). No agent tool reaches any of these; Team's tools are
+  unchanged, and none takes a decision's answer (`boat_resolve` only closes
+  the lead's own question).
 - **Freshness.** `teamState` refreshes on Team, task and setup changes (its
   tags are `boat:team`, `boat:tasks` and `boat:setup`); the tile follows the
-  sidebar's existing poll. No new polling. The ages re-render once a minute
-  without reading anything.
+  sidebar's existing poll, which reuses the cached reading while nothing
+  changed. No new polling. The ages re-render once a minute without reading
+  anything.
 - **Phone.** At 390 px a row's buttons move under its text with 44 px
   targets; the lead headings stay and fold.
 

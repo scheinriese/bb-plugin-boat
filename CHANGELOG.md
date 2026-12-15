@@ -6,14 +6,17 @@
   move now lists, besides every open Team ask, Harbormaster's open decisions
   no ask adopted (with an adopted decision's concise title), work ready to
   ship or merge from every project's overview, tasks that need you or
-  stopped on an expired sign-in, and missing sign-ins from setup. Each shows
-  once (an adopted decision is its ask), grouped by
+  stopped on an expired sign-in (or "Needs access" when a repository refused
+  it), and missing sign-ins from setup, checked again when Today opens. Each
+  shows once (an adopted decision is its ask), grouped by
   lead with the chief first and newest first, with one-line titles, the asker,
   the project and the age. Ship and Merge open the same confirmation in the
-  task's chat as the overview's buttons; asks keep their confirm step, the
+  task's chat as the overview's buttons; a decision's own options answer it
+  with one tap, queued with Undo like on the overview; asks keep their confirm step, the
   shared merge confirmation, held-send Cancel, receipts and Undo, and an ask
   just answered keeps its place for its receipt. Open goes to the sign-in
-  page or the chat. The Nora tile and the nav badge count the same rows.
+  page or the chat. The Nora tile and the nav badge count the same rows, from
+  one reading that's reused until something changes.
   Phone widths get 44 px buttons and long titles end in an ellipsis.
 - Add Ask Nora on the Team page and as a rebindable Mod+Shift+J command:
   a focused quick ask, waiting asks in urgency order, and keyboard dismissal

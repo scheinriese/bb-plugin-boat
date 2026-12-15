@@ -47,7 +47,8 @@ move: one list"), the same list `teamState.yourMove` returns: open, confirming
 and verifying asks (including adopted Harbormaster decisions and PR review
 asks), open decisions no ask adopted, overview work ready to ship or merge
 across every project, tasks that need the user or stopped on an expired
-sign-in, and the missing sign-ins from the last setup reading. `overdue`
+sign-in or refused access, and the missing sign-ins from the last setup
+reading. `overdue`
 counts the listed asks past due; `confirm` counts the listed Confirm asks plus
 the Ship and Merge rows. It belongs only on the chief tile.
 When Workbench is the selected thread-list provider, the native navigation
@@ -76,7 +77,10 @@ Your move rows, including asks whose member row was omitted.
 
 Reading `sidebarState` only reads: the bounded Team projection, Harbormaster's
 open tasks and decisions, and the setup reading bb last showed. It never
-mirrors native tasks, opens a confirmation or performs setup. Workbench detection reads the selected
+mirrors native tasks, opens a confirmation or performs setup. The Your move
+reading behind `yourMove` is reused until the store changes, a new setup
+reading arrives or 15 s pass, so a poll with nothing changed reads no task
+statuses again. Workbench detection reads the selected
 `sidebar.threadListProvider`, which bb stores as `<pluginId>/<registrationId>`.
 Workbench's plugin id is `workbench-sidebar` (`workbench-sidebar/thread-list`);
 the earlier bare `workbench` and colon forms are still accepted. With bb's
