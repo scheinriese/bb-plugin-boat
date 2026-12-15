@@ -1,0 +1,247 @@
+// Today's Your move from the real components, with every mutation recorded:
+// Ship, Merge and answers go through the owner's existing requests and the
+// ask's own answer path, and Open only opens a page.
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import type { TeamState } from "../contract-team.ts";
+import { yourMoveScene } from "./fixtures/team-your-move.ts";
+import { collectYourMove } from "../src/team/your-move.ts";
+import { yourMoveCount } from "../web/team-asks-logic.ts";
+
+const temporary = mkdtempSync(join(process.cwd(), ".team-your-move-"));
+after(() => rmSync(temporary, { recursive: true, force: true }));
+const shim = resolve("test/fixtures/team-asks-sdk.tsx");
+await build({
+  entryPoints: ["test/fixtures/team-your-move-render.tsx"],
+  outfile: join(temporary, "render.mjs"),
+  bundle: true,
+  jsx: "automatic",
+  platform: "node",
+  format: "esm",
+  packages: "external",
+  loader: { ".css": "empty", ".svg": "dataurl" },
+  logLevel: "silent",
+  plugins: [
+    {
+      name: "render-only-host",
+      setup(builder) {
+        builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, (args) =>
+          args.importer === shim
+            ? { path: args.path, external: true }
+            : { path: shim },
+        );
+        builder.onResolve({ filter: /^@\/components\/ui\/button$/ }, () => ({
+          path: resolve("test/fixtures/team-button.tsx"),
+        }));
+      },
+    },
+  ],
+});
+const render = (await import(
+  pathToFileURL(join(temporary, "render.mjs")).href
+)) as {
+  renderToday(
+    state: TeamState,
+    now: number,
+    reply: (method: string, input: unknown) => unknown,
+  ): string;
+  labels(): string[];
+  count(label: string): number;
+  press(label: string, index?: number): Promise<void>;
+  mutations: { method: string; input: { id?: string; askId?: string } }[];
+  navigations: string[];
+};
+
+/** What the plugin answers: Ship and Merge open the task's chat, answers come back. */
+function reply(state: TeamState) {
+  return (method: string, input: unknown) => {
+    const value = input as { id?: string; askId?: string; option?: string };
+    if (method === "requestShip" || method === "requestMerge")
+      return { threadId: `chat-${value.id}` };
+    if (method === "answerAsk") {
+      const ask = state.asks.find((a) => a.id === value.askId)!;
+      return { message: "Answered", ask: { ...ask, state: "answered" } };
+    }
+    if (method === "cancelAskConfirm") return {};
+    throw new Error(`Your move never calls ${method}`);
+  };
+}
+function scene() {
+  const s = yourMoveScene();
+  const state = s.state();
+  const html = render.renderToday(state, s.now(), reply(state));
+  return { ...s, state, html };
+}
+
+test("Today draws Your move by lead, one line per row, full text in the tooltip and label", () => {
+  const { html, state } = scene();
+  const leads = [...html.matchAll(/class="team-move-lead"[^>]*><button[^>]*aria-expanded="true"[^>]*>.*?<span>([^<]+)<\/span><\/button>/g)].map((m) => m[1]);
+  assert.deepEqual(leads, ["Nora", "Docs lead", "Web app lead"]);
+  const rows = html.match(/<article class="team-ask"[^>]*data-move=""/g) ?? [];
+  assert.equal(rows.length, state.yourMove.length);
+  for (const row of state.yourMove) {
+    const label = row.title.replaceAll("&", "&amp;").replaceAll("'", "&#x27;");
+    assert.ok(html.includes(`aria-label="${label}"`), `${row.title} is labelled`);
+    assert.ok(html.includes(`<span class="team-ask-title">${label}</span>`), `${row.title} is one line`);
+  }
+  // The detail travels in the tooltip, the meta line says who, where and how long.
+  assert.match(html, /title="Update the getting started guide · Ready to ship to main"/);
+  assert.match(html, /Docs lead · Docs site · 25 min ago/);
+  assert.match(html, /Harbormaster · 5 min ago/);
+  // The tile owns the count: no number in the heading.
+  assert.match(html, /<h2 id="team-your-move">Your move <small>newest first, by lead<\/small><\/h2>/);
+  // A task in Your move isn't repeated under From before Team.
+  assert.ok(!html.includes("From before Team"));
+});
+
+test("Ship and Merge call the owner's request, like the overview's buttons; nothing ships or merges from here", async () => {
+  const { html } = scene();
+  assert.ok(render.labels().includes("Ship to main…"));
+  assert.ok(render.labels().includes("Merge PR #126…"));
+  assert.match(html, /Ship to main…<span[^>]*data-icon="Lock"/);
+  await render.press("Ship to main…");
+  await render.press("Merge PR #126…");
+  assert.deepEqual(render.mutations, [
+    { method: "requestShip", input: { id: "t_before_docs", from: "page" } },
+    { method: "requestMerge", input: { id: "t_before_checkout", from: "page" } },
+  ]);
+  // Each opens its task's chat, where the confirmation waits.
+  assert.deepEqual(render.navigations, [
+    "thread:chat-t_before_docs",
+    "thread:chat-t_before_checkout",
+  ]);
+});
+
+test("asks answer through the ask's own path; Open only opens a page", async () => {
+  const { state, member } = scene();
+  const adopted = state.asks.find((a) => a.legacyDecisionId === "d_docs_index")!;
+  // Decide options: all secondary, the recommendation starred.
+  await render.press("Rebuild tonight ★");
+  assert.deepEqual(render.mutations, [
+    {
+      method: "answerAsk",
+      input: {
+        askId: adopted.id,
+        revision: adopted.revision,
+        option: "0",
+        text: "",
+        surface: "today",
+      },
+    },
+  ]);
+  // A confirm-tier ask keeps its "…", its lock and its answer path.
+  const merge = state.asks.find((a) => a.title === "Review and merge the checkout fix")!;
+  assert.equal(merge.tier, "confirm");
+  await render.press("Merge…");
+  assert.deepEqual(render.mutations[1], {
+    method: "answerAsk",
+    input: {
+      askId: merge.id,
+      revision: merge.revision,
+      option: merge.options[0].id,
+      text: "",
+      surface: "today",
+    },
+  });
+  // Open: the sign-in page, the expired task's chat, the decision's chat.
+  assert.equal(render.count("Open"), 3);
+  for (let i = 0; i < 3; i++) await render.press("Open", i);
+  assert.deepEqual(render.navigations, [
+    "panel:cloud-agents/sign-in",
+    "thread:chat-t_docs_links",
+    `thread:${member("Web app lead").homeThreadId}`,
+  ]);
+  assert.equal(render.mutations.length, 2, "Open never mutates");
+});
+
+test("a confirming ask in Your move keeps the restated confirmation: Confirm waits for its token, Cancel goes back", async () => {
+  const s = yourMoveScene();
+  const base = s.state();
+  const merge = base.asks.find((a) => a.title === "Review and merge the checkout fix")!;
+  const confirming = {
+    ...merge,
+    state: "confirming" as const,
+    answer: {
+      option: merge.options[0].id,
+      text: "",
+      surface: "today",
+      at: new Date(s.now()).toISOString(),
+      provenance: "unverified tap" as const,
+    },
+  };
+  const state = {
+    ...base,
+    asks: base.asks.map((a) => (a.id === merge.id ? confirming : a)),
+  } as TeamState;
+  const html = render.renderToday(state, s.now(), reply(state));
+  assert.match(html, /class="team-confirm"/);
+  // The effect, restated before the owner confirms.
+  assert.ok(html.includes(merge.options[0].effect.split("\n")[0].slice(0, 30)));
+  // No token yet: the confirm button is disabled, nothing to press.
+  assert.ok(!render.labels().includes(merge.confirmLabel));
+  await render.press("Cancel");
+  assert.deepEqual(render.mutations, [
+    {
+      method: "cancelAskConfirm",
+      input: { askId: merge.id, revision: merge.revision },
+    },
+  ]);
+});
+
+/** Where a row sits: between which lead headings, and before Answered today. */
+function place(html: string, label: string) {
+  const at = html.indexOf(`aria-label="${label}"`);
+  const answered = html.indexOf("<h2>Answered today</h2>");
+  const leads = [...html.matchAll(/class="team-move-lead"[^>]*>.*?<span>([^<]+)<\/span><\/button>/g)]
+    .filter((m) => m.index! < at)
+    .map((m) => m[1]);
+  return { found: at >= 0, inYourMove: at >= 0 && at < answered, group: leads.at(-1), count: html.split(`aria-label="${label}"`).length - 1 };
+}
+
+test("an answered ask keeps its place in its lead's group for its receipt, then moves to Answered today; it never counts", () => {
+  const s = yourMoveScene();
+  const writer = s.engine.store
+    .list("ask")
+    .find((a) => a.title === "Review the Docs 2.4 release notes")!;
+  s.engine.answer({
+    askId: writer.id,
+    revision: writer.revision,
+    option: writer.options[0].id,
+    text: "",
+    surface: "today",
+  });
+  const items = collectYourMove({ ...s.sources, asks: s.engine.store.list("ask") });
+  const state = s.engine.state(false, items);
+  assert.ok(!state.yourMove.some((r) => r.askId === writer.id));
+  assert.equal(yourMoveCount(state), items.length);
+  // Three seconds later: the receipt, in Nora's group, once.
+  let html = render.renderToday(state, s.now() + 3000, reply(state));
+  let where = place(html, writer.title);
+  assert.deepEqual(where, { found: true, inYourMove: true, group: "Nora", count: 1 });
+  assert.match(html, new RegExp(`aria-label="${writer.title}"[^>]*>.*?Accepted`));
+  // After the receipt's ten seconds it's under Answered today only.
+  html = render.renderToday(state, s.now() + 11_000, reply(state));
+  where = place(html, writer.title);
+  assert.equal(where.inYourMove, false);
+  assert.equal(where.count, 1);
+});
+
+test("a held send stays in its lead's group with its countdown and Cancel; it never counts", () => {
+  const s = yourMoveScene("13:10");
+  const send = s.replay.asks.K3;
+  const held = s.engine.store.get("ask", send.id);
+  assert.ok(held.after.heldUntil && !held.after.ranAt, "the fixture's send is held at 13:10");
+  const state = s.state();
+  assert.ok(!state.yourMove.some((r) => r.askId === send.id));
+  const html = render.renderToday(state, s.now() + 2000, reply(state));
+  const where = place(html, send.title);
+  assert.equal(where.inYourMove, true);
+  assert.equal(where.group, "Nora");
+  assert.equal(where.count, 1);
+  const row = html.slice(html.indexOf(`aria-label="${send.title}"`));
+  assert.match(row.slice(0, row.indexOf("</article>")), /Sending in \d+ s.*class="team-link team-send-cancel"[^>]*>Cancel</);
+});

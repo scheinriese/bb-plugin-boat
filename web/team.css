@@ -278,7 +278,8 @@
   }
   @media (max-width: 800px) {
     .team-today {
-      grid-template-columns: 1fr;
+      /* minmax: a long one-line title ends in "…" instead of widening the page. */
+      grid-template-columns: minmax(0, 1fr);
       padding: 20px;
     }
     .team-page-heading {
@@ -467,7 +468,7 @@
   }
   @media (max-width: 800px) {
     .team-today {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .team-ask-heading {
       padding-right: 0;

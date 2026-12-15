@@ -1,5 +1,6 @@
 // Render-only host for the Team ask surfaces: a fixed Team state, one composer
-// scope, recorded navigation and no mutations. Never reaches a live bb.
+// scope, recorded navigation, and mutations only when a test records them.
+// Never reaches a live bb.
 export * from "@get-bb/plugin-sdk/app";
 import type { TeamState } from "../../contract-team";
 let state: TeamState | undefined;
@@ -20,10 +21,22 @@ export const experimental_useRpcQuery = ({ method }: { method: string }) => ({
   refetch: async () => {},
 });
 export const experimental_useRpcKeyedQuery = () => ({ data: {} });
-export const experimental_useRpcMutation = () => ({
+/** A mutation the page asked for: the method and its input, nothing ran. */
+export const mutations: { method: string; input: unknown }[] = [];
+let reply: ((method: string, input: unknown) => unknown) | null = null;
+/** Record mutations and answer them with `next` (null: mutating throws). */
+export function setTeamMutations(
+  next: ((method: string, input: unknown) => unknown) | null,
+) {
+  reply = next;
+  mutations.length = 0;
+}
+export const experimental_useRpcMutation = ({ method }: { method: string }) => ({
   isPending: false,
-  mutate: async () => {
-    throw new Error("Rendering fixture cannot mutate");
+  mutate: async (input: unknown) => {
+    if (!reply) throw new Error("Rendering fixture cannot mutate");
+    mutations.push({ method, input });
+    return reply(method, input);
   },
 });
 export const useComposer = () => ({

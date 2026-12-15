@@ -1,6 +1,6 @@
 // Pure rules for the ask surfaces beside a chat's composer (HANDOFF §3.4–3.6,
 // §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
-import type { Ask, Member, TeamState } from "../contract-team";
+import type { Ask, Member, TeamState, YourMoveItem } from "../contract-team";
 
 /** The tray shows the first three rows; Show all goes to Today. */
 export const TRAY_VISIBLE = 3;
@@ -263,4 +263,132 @@ export function faceColor(member: Member | undefined) {
 export function faceInitials(member: Member | undefined, name: string) {
   const fromRecord = member?.avatar.initials.trim();
   return (fromRecord || name.trim().slice(0, 1) || "?").slice(0, 2).toUpperCase();
+}
+
+/**
+ * Today's Your move (§5.9, §10.2): the server's rows, grouped by lead (the
+ * chief first, then project leads by name; newest first inside). An ask that
+ * was just answered keeps its place for its receipt, and a held send stays
+ * with its Cancel, in the group of the lead it sat with; neither counts. The
+ * Nora tile and the nav badge count the server's rows only.
+ */
+export interface YourMoveGroup {
+  key: string;
+  lead: Member | undefined;
+  name: string;
+  rows: YourMoveItem[];
+}
+/** The lead an ask sits with, as the server places it: its asking lead, the project lead that asked for the work, else the chief. */
+function askLead(state: TeamState, ask: Ask) {
+  const member = (id: string | undefined) =>
+    state.members.find((m) => m.id === id);
+  const asker = member(ask.memberId);
+  if (asker?.kind === "lead" || asker?.kind === "project-lead") return asker;
+  const requester = member(
+    state.assignments.find((a) => a.id === ask.assignmentId)?.requester,
+  );
+  return requester?.kind === "project-lead" ? requester : chiefOf(state);
+}
+export function yourMoveGroups(
+  state: TeamState,
+  now = teamClock(),
+): YourMoveGroup[] {
+  const listed = new Set(
+    (state.yourMove ?? []).flatMap((r) => (r.askId ? [r.askId] : [])),
+  );
+  const settled: YourMoveItem[] = state.asks
+    .filter(
+      (a) => !listed.has(a.id) && (isHeldSend(a) || showsReceipt(a, now)),
+    )
+    .map((ask) => ({
+      key: `ask:${ask.id}`,
+      kind: "ask",
+      title: ask.title,
+      asker: state.members.find((m) => m.id === ask.memberId)?.name ?? "Team",
+      memberId: ask.memberId,
+      leadId: askLead(state, ask)?.id ?? null,
+      project: null,
+      at: ask.createdAt,
+      askId: ask.id,
+      taskId: ask.taskId,
+      decisionId: null,
+      threadId: ask.threadId,
+      baseBranch: null,
+      prUrl: null,
+      detail: null,
+      open: null,
+    }));
+  const chief = chiefOf(state);
+  const leadName = (row: YourMoveItem) =>
+    state.members.find((m) => m.id === row.leadId)?.name ?? "";
+  const rank = (row: YourMoveItem) =>
+    row.leadId !== null && row.leadId === chief?.id ? 0 : row.leadId ? 1 : 2;
+  // The server's order, with the settled asks back in their places.
+  const rows = settled.length
+    ? [...(state.yourMove ?? []), ...settled].sort(
+        (a, b) =>
+          rank(a) - rank(b) ||
+          leadName(a).localeCompare(leadName(b)) ||
+          (a.leadId ?? "").localeCompare(b.leadId ?? "") ||
+          Date.parse(b.at) - Date.parse(a.at) ||
+          a.key.localeCompare(b.key),
+      )
+    : (state.yourMove ?? []);
+  const groups: YourMoveGroup[] = [];
+  for (const row of rows) {
+    const key = row.leadId ?? "harbormaster";
+    let group = groups.find((g) => g.key === key);
+    if (!group) {
+      const lead = state.members.find((m) => m.id === row.leadId);
+      group = { key, lead, name: lead?.name ?? "Harbormaster", rows: [] };
+      groups.push(group);
+    }
+    group.rows.push(row);
+  }
+  return groups;
+}
+/** The one needs-you count: Your move's rows, only while Team is on. */
+export const yourMoveCount = (state: TeamState | undefined) =>
+  state?.enabled ? (state.yourMove ?? []).length : 0;
+/** "just now", "12 min ago", "3 h ago", "2 days ago". */
+export function ageText(at: string, now: number) {
+  const minutes = Math.floor((now - Date.parse(at)) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+/** "<asker> · <project> · <age>": who waits, where, and for how long. */
+export function yourMoveMeta(row: YourMoveItem, now: number) {
+  return [row.asker, row.project, ageText(row.at, now)]
+    .filter(Boolean)
+    .join(" · ");
+}
+/**
+ * What a row's button does, by kind. Every one is a path that already exists:
+ * asks answer through answerAsk and its confirm step; Ship and Merge open the
+ * owner's confirmation in the task's chat; the rest only open a page.
+ */
+export type YourMoveAction =
+  | { kind: "answer"; askId: string }
+  | { kind: "ship"; taskId: string; label: string }
+  | { kind: "merge"; taskId: string; label: string }
+  | { kind: "open-thread"; threadId: string }
+  | { kind: "open-task"; taskId: string }
+  | { kind: "open-sign-in" };
+export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
+  if (row.kind === "ask" && row.askId) return { kind: "answer", askId: row.askId };
+  if (row.kind === "ship" && row.taskId)
+    return { kind: "ship", taskId: row.taskId, label: `Ship to ${row.baseBranch ?? "main"}` };
+  if (row.kind === "merge" && row.taskId) {
+    const pr = row.prUrl?.match(/\/pull\/(\d+)/)?.[1];
+    return { kind: "merge", taskId: row.taskId, label: pr ? `Merge PR #${pr}` : "Merge" };
+  }
+  if (row.open === "sign-in") return { kind: "open-sign-in" };
+  if (row.open === "thread" && row.threadId)
+    return { kind: "open-thread", threadId: row.threadId };
+  if (row.taskId) return { kind: "open-task", taskId: row.taskId };
+  return null;
 }

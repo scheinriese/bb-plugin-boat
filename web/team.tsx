@@ -8,7 +8,7 @@ import {
 } from "../lib/team-copy";
 import { mergeRpcContract } from "../contract-merge";
 import { teamAvatars } from "./team-avatars";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
 import {
   experimental_useRpcQuery,
   experimental_useRpcMutation,
@@ -22,6 +22,7 @@ import {
   type Member,
   type TeamState,
   type Assignment,
+  type YourMoveItem,
 } from "../contract-team";
 import {
   askerAvatar,
@@ -39,10 +40,17 @@ import {
   stripModel,
   teamClock,
   trayModel,
+  yourMoveAction,
+  yourMoveCount,
+  yourMoveGroups,
+  yourMoveMeta,
   type DesignedFace,
   type NextLine,
+  type YourMoveAction,
+  type YourMoveGroup,
 } from "./team-asks-logic";
-import { PANEL_PATH } from "./format";
+import { PANEL_PATH, taskSubPath } from "./format";
+import { useMergeRequest, useShipRequest } from "./owner-actions";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
@@ -55,7 +63,7 @@ export const useTeam = () =>
     method: "teamState",
     input: null,
   });
-/** Open, confirming and verifying asks in tray order (HANDOFF §3.6). */
+/** The live Team asks, most urgent first (Ask Nora's list). */
 export const openAsks = (asks: Ask[]) =>
   sortAsks(
     asks.filter((a) => ["open", "confirming", "verifying"].includes(a.state)),
@@ -73,8 +81,7 @@ function dueLabel(ask: Ask, now: number) {
 }
 export function useTeamBadge(): ExperimentalBadge | null {
   const { data } = useTeam();
-  const count =
-    data?.enabled && !data.workbench ? openAsks(data.asks).length : 0;
+  const count = data && !data.workbench ? yourMoveCount(data) : 0;
   return count
     ? { count, tone: "warning", label: `Team: ${count} need you` }
     : null;
@@ -478,11 +485,14 @@ export function AskView({
   state,
   surface = "today",
   full = false,
+  move,
 }: {
   ask: Ask;
   state: TeamState;
   surface?: AskSurface;
   full?: boolean;
+  /** Its Your move row: one-line title, "asker · project · age". */
+  move?: YourMoveItem;
 }) {
   const actions = useAskActions(ask, surface, full);
   const member = state.members.find((m) => m.id === ask.memberId);
@@ -501,7 +511,12 @@ export function AskView({
       </article>
     );
   return (
-    <article className="team-ask" data-state={ask.state} aria-label={askFullText(ask)}>
+    <article
+      className="team-ask"
+      data-state={ask.state}
+      data-move={move ? "" : undefined}
+      aria-label={askFullText(ask)}
+    >
       <div className="team-ask-heading">
         <TeamAvatar name={member?.name ?? "Team"} member={member} />
         <div className="min-w-0 flex-1">
@@ -518,7 +533,7 @@ export function AskView({
             )}
           </h3>
           <p className={answered ? "hidden" : ""} title={askMeta(ask, member)}>
-            {askMeta(ask, member)}
+            {move ? yourMoveMeta(move, now) : askMeta(ask, member)}
           </p>
         </div>
       </div>
@@ -774,48 +789,182 @@ export function TeamComposerAsks() {
     <TeamAskStrip state={data} threadId={threadId} />
   );
 }
+/** Re-render each minute so "12 min ago" stays true; reads no data. */
+function useMinuteTick() {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => bump((n) => n + 1), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  return teamClock();
+}
+/**
+ * One Your move row that isn't a Team ask: Ship or Merge (the owner's own
+ * request, the same as the overview's buttons: it opens the confirmation in the
+ * task's chat), or Open for a blocker that needs the owner elsewhere.
+ */
+function YourMoveRow({
+  row,
+  state,
+  now,
+}: {
+  row: YourMoveItem;
+  state: TeamState;
+  now: number;
+}) {
+  const navigate = useBbNavigate();
+  const ship = useShipRequest();
+  const merge = useMergeRequest();
+  const member = state.members.find((m) => m.id === row.memberId);
+  const action = yourMoveAction(row);
+  const open = (target: YourMoveAction) => {
+    if (target.kind === "open-thread") navigate.toThread(target.threadId);
+    else if (target.kind === "open-task")
+      navigate.toPluginPanel(PANEL_PATH, { subPath: taskSubPath(target.taskId) });
+    else if (target.kind === "open-sign-in")
+      navigate.toPluginPanel(PANEL_PATH, { subPath: "sign-in" });
+  };
+  return (
+    <article
+      className="team-ask"
+      data-state="open"
+      data-move=""
+      data-kind={row.kind}
+      aria-label={row.title}
+    >
+      <div className="team-ask-heading">
+        <TeamAvatar name={row.asker} member={member} />
+        <div className="min-w-0 flex-1">
+          <h3 title={[row.title, row.detail].filter(Boolean).join(" · ")}>
+            <span className="team-ask-title">{row.title}</span>
+          </h3>
+          <p>{yourMoveMeta(row, now)}</p>
+        </div>
+      </div>
+      {action && (
+        <div className="team-actions">
+          {action.kind === "ship" || action.kind === "merge" ? (
+            <Button
+              size="sm"
+              data-kind="primary"
+              disabled={ship.pending || merge.pending}
+              onClick={() =>
+                void (action.kind === "ship" ? ship : merge).run(action.taskId)
+              }
+            >
+              {(action.kind === "ship" ? ship : merge).pending
+                ? "Opening…"
+                : `${action.label}…`}
+              <Icon name="Lock" className="size-3" />
+            </Button>
+          ) : action.kind !== "answer" ? (
+            <Button
+              size="sm"
+              data-kind="secondary"
+              variant="outline"
+              onClick={() => open(action)}
+            >
+              Open
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </article>
+  );
+}
+/** One lead's rows, newest first; the heading folds the group (no count: the tile owns it). */
+function YourMoveLead({
+  group,
+  state,
+  now,
+}: {
+  group: YourMoveGroup;
+  state: TeamState;
+  now: number;
+}) {
+  const [open, setOpen] = useState(true);
+  const id = useId();
+  return (
+    <section className="team-move-group" aria-labelledby={`${id}-lead`}>
+      <h3 className="team-move-lead" id={`${id}-lead`}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+        >
+          <Icon name="ChevronRight" className="team-move-chevron size-3.5" />
+          <TeamAvatar name={group.name} member={group.lead} />
+          <span>{group.name}</span>
+        </button>
+      </h3>
+      {open && (
+        <div id={id} className="team-move-rows">
+          {group.rows.map((row) => {
+            const ask = row.askId
+              ? state.asks.find((a) => a.id === row.askId)
+              : undefined;
+            return ask ? (
+              <AskView key={row.key} ask={ask} state={state} move={row} />
+            ) : (
+              <YourMoveRow key={row.key} row={row} state={state} now={now} />
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
 export function TeamToday({ state }: { state: TeamState }) {
   const navigate = useBbNavigate();
+  // Receipts and held sends tick by the second; ages need a minute.
   const now = useTeamTick(state);
-  const asks = sortAsks(
-    state.asks.filter((a) =>
-      ["open", "confirming", "verifying"].includes(a.state) ||
-      isHeldSend(a) || showsReceipt(a, now)),
-    now,
+  useMinuteTick();
+  // An answered ask keeps its place in its lead's group for its receipt, and
+  // a held send stays there with its Cancel (§5.9).
+  const groups = yourMoveGroups(state, now);
+  const shown = new Set(
+    groups.flatMap((g) => g.rows.flatMap((r) => (r.askId ? [r.askId] : []))),
   );
+  const listed = new Set(state.yourMove.flatMap((r) => (r.taskId ? [r.taskId] : [])));
+  const beforeTeam = state.beforeTeam.filter((t) => !listed.has(t.taskId));
   const today = new Date(state.now).toDateString();
   const answered = state.asks
     .filter(
       (a) =>
         a.state === "answered" &&
-        a.answer && !asks.includes(a) &&
+        a.answer && !shown.has(a.id) &&
         new Date(a.answer.at).toDateString() === today,
     )
     .sort((a, b) => b.answer!.at.localeCompare(a.answer!.at));
   return (
     <div className="team-today">
       <div className="team-today-main">
-        <section>
-          <h2>Your move</h2>
+        <section className="team-move" aria-labelledby="team-your-move">
+          <h2 id="team-your-move">
+            Your move <small>newest first, by lead</small>
+          </h2>
           <p className="team-description">
-            A few things need your answer so the team can move forward.
+            Everything waiting on you, from every lead and project.
           </p>
-          {asks.length ? (
-            asks.map((ask) => <AskView key={ask.id} ask={ask} state={state} />)
+          {groups.length ? (
+            groups.map((group) => (
+              <YourMoveLead key={group.key} group={group} state={state} now={now} />
+            ))
           ) : (
             <p className="team-empty">You're all caught up.</p>
           )}
         </section>
-        {state.beforeTeam.length > 0 && (
+        {beforeTeam.length > 0 && (
           <details className="team-before">
             <summary>
-              From before Team <span>({state.beforeTeam.length})</span>
+              From before Team <span>({beforeTeam.length})</span>
             </summary>
             <p className="team-description">
               Ready work from before Team was enabled. Open its chat to pick it
               up.
             </p>
-            {state.beforeTeam.map((task) => (
+            {beforeTeam.map((task) => (
               <button
                 key={task.taskId}
                 type="button"

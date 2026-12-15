@@ -1,0 +1,200 @@
+// Your move at 14:30 on the example day (docs/team/EXAMPLE-DAY.md), plus the
+// Harbormaster work the Team page used to miss: ready work to ship, a pull
+// request to merge, an adopted project decision and a task stopped on an
+// expired sign-in. All names are fictional; two projects, three leads.
+import { TeamEngine } from "../../src/team/engine.ts";
+import {
+  collectYourMove,
+  type YourMoveSources,
+  type YourMoveTask,
+} from "../../src/team/your-move.ts";
+import { memoryStore } from "../fakes.ts";
+import { replayDay } from "./team-day.ts";
+
+const day = (hhmm: string) => `2026-11-26T${hhmm}:00.000Z`;
+const task = (fields: Partial<YourMoveTask> & Pick<YourMoveTask, "id" | "title">): YourMoveTask => ({
+  role: "implement",
+  threadId: `chat-${fields.id}`,
+  orchestratorThreadId: null,
+  projectId: null,
+  prUrl: null,
+  baseBranch: "main",
+  ready: false,
+  canShip: false,
+  needsYou: false,
+  label: "Working",
+  reason: null,
+  broken: false,
+  error: null,
+  at: day("14:00"),
+  ...fields,
+});
+
+/**
+ * The extra Harbormaster sources for an engine replayed to 14:30. Adds the
+ * Docs lead's adopted decision to the ledger (as the mirror does) and returns
+ * every source the runtime would read.
+ */
+export function yourMoveDay(engine: TeamEngine): YourMoveSources {
+  const lead = (name: string) =>
+    engine.store.list("member").find((m) => m.name === name)!;
+  const web = lead("Web app lead");
+  const docs = lead("Docs lead");
+  const decision = {
+    id: "d_docs_index",
+    orchestratorThreadId: docs.homeThreadId,
+    question: "Rebuild the docs search index tonight?",
+    shortLabel: "Rebuild tonight?",
+    taskIds: ["t_docs_search"],
+    askedByTaskId: "t_docs_search",
+    createdAt: day("13:55"),
+  };
+  if (!engine.store.list("ask").some((a) => a.legacyDecisionId === decision.id))
+    engine.createAsk({
+      memberId: docs.id,
+      threadId: docs.homeThreadId,
+      title: decision.question,
+      verb: "Decide",
+      unblocks: "Finishing the docs search fix",
+      context: decision.question,
+      options: [
+        {
+          id: "0",
+          label: "Rebuild tonight",
+          effect: "Rebuild the docs search index tonight",
+          tier: "contained",
+          recommended: true,
+        },
+        {
+          id: "1",
+          label: "Wait for the release",
+          effect: "Rebuild the docs search index with Docs 2.4",
+          tier: "contained",
+        },
+      ],
+      secondary: "Not now",
+      legacyDecisionId: decision.id,
+    });
+  // The ask was created "now"; the decision's own time is when it started waiting.
+  const adopted = engine.store
+    .list("ask")
+    .find((a) => a.legacyDecisionId === decision.id)!;
+  engine.store.put("ask", { ...adopted, createdAt: decision.createdAt }, adopted.revision);
+  return {
+    members: engine.store.list("member"),
+    asks: engine.store.list("ask"),
+    assignments: engine.store.list("assignment"),
+    decisions: [decision],
+    projects: [
+      { threadId: web.homeThreadId!, projectId: "web", projectName: "Web app" },
+      { threadId: docs.homeThreadId!, projectId: "docs", projectName: "Docs site" },
+    ],
+    tasks: [
+      // Ready to ship (push delivery): no Team ask ever covered it.
+      task({
+        id: "t_before_docs",
+        title: "Update the getting started guide",
+        orchestratorThreadId: docs.homeThreadId,
+        projectId: "docs",
+        ready: true,
+        canShip: true,
+        label: "Ready",
+        at: day("14:05"),
+      }),
+      // A pull request ready to merge, from before Team was on.
+      task({
+        id: "t_before_checkout",
+        title: "Improve checkout validation",
+        orchestratorThreadId: web.homeThreadId,
+        projectId: "web",
+        prUrl: "https://github.com/acme/web/pull/126",
+        ready: true,
+        label: "Ready",
+        at: "2026-11-25T16:00:00.000Z",
+      }),
+      // Stopped on an expired sign-in: only the owner can sign in again.
+      task({
+        id: "t_docs_links",
+        title: "Check the docs links",
+        orchestratorThreadId: docs.homeThreadId,
+        projectId: "docs",
+        broken: true,
+        label: "Broken",
+        error: "OAuth token has expired. Please run /login",
+        at: day("14:20"),
+      }),
+      // The docs search fix is named by the adopted decision: one row, the ask.
+      task({
+        id: "t_docs_search",
+        title: "Fix the docs search index",
+        orchestratorThreadId: docs.homeThreadId,
+        projectId: "docs",
+        needsYou: true,
+        label: "Needs you",
+        reason: decision.question,
+        at: day("13:55"),
+      }),
+      // Still working: nothing waits on the owner.
+      task({
+        id: "t_pricing",
+        title: "Pricing page",
+        orchestratorThreadId: web.homeThreadId,
+        projectId: "web",
+      }),
+    ],
+    blockers: [],
+  };
+}
+
+/**
+ * The day at `until` with every kind of row: the Team asks, the Docs lead's
+ * adopted decision, a Web app decision nobody adopted, ready work to ship and
+ * merge, a task stopped on an expired sign-in and a missing boat.dev sign-in.
+ */
+export function yourMoveScene(until = "14:30") {
+  let now = new Date("2026-11-26T08:00:00Z");
+  const engine = new TeamEngine(
+    memoryStore().team,
+    () => {},
+    () => now,
+  );
+  const replay = replayDay(engine, (v) => (now = new Date(v)), until);
+  const member = (name: string) =>
+    engine.store.list("member").find((m) => m.name === name)!;
+  const day = yourMoveDay(engine);
+  const sources: YourMoveSources = {
+    ...day,
+    decisions: [
+      ...day.decisions!,
+      {
+        id: "d_web_copy",
+        orchestratorThreadId: member("Web app lead").homeThreadId,
+        question:
+          "Which pricing headline should ship with the new plans: the short one, or the one that names every plan and its price?",
+        shortLabel: "Pricing headline?",
+        taskIds: ["t_pricing"],
+        createdAt: "2026-11-26T14:10:00.000Z",
+      },
+    ],
+    blockers: [
+      {
+        key: "blocker:setup:signed-in",
+        title: "Sign in to boat.dev",
+        detail: "Your boat.dev sign-in expired. Sign in again to start tasks.",
+        at: "2026-11-26T14:25:00.000Z",
+        open: "sign-in",
+        threadId: null,
+      },
+    ],
+  };
+  const items = collectYourMove(sources);
+  return {
+    engine,
+    replay,
+    sources,
+    items,
+    member,
+    now: () => now.getTime(),
+    state: () => engine.state(false, items),
+  };
+}
