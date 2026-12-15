@@ -78,9 +78,9 @@ Your move rows, including asks whose member row was omitted.
 Reading `sidebarState` only reads: the bounded Team projection, Harbormaster's
 open tasks and decisions, and the setup reading bb last showed. It never
 mirrors native tasks, opens a confirmation or performs setup. The Your move
-reading behind `yourMove` is reused until the store changes, a new setup
-reading arrives or 15 s pass, so a poll with nothing changed reads no task
-statuses again. Workbench detection reads the selected
+reading behind `yourMove` is reused until the plugin announces a change, the
+store changes, a new setup reading arrives or 15 s pass, so a poll with
+nothing changed reads no task statuses again. Workbench detection reads the selected
 `sidebar.threadListProvider`, which bb stores as `<pluginId>/<registrationId>`.
 Workbench's plugin id is `workbench-sidebar` (`workbench-sidebar/thread-list`);
 the earlier bare `workbench` and colon forms are still accepted. With bb's

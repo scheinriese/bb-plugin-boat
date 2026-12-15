@@ -838,9 +838,11 @@ the check-in, sidebar rows, other chats and desktop notifications.
 the Nora tile's count and the nav badge read the same rows from `teamState`'s
 `yourMove` (the sidebar counts them in `sidebarState.team.yourMove.count`). The
 rows are read, never stored: the Team runtime gathers them from the ledgers
-that already exist. One cached reading serves all three: it's read again when
-the store changes (this process's writes or another connection's), when bb has
-a new setup reading, or after 15 s, so the sidebar's poll doesn't run a
+that already exist. One cached reading serves all three: it's read again after
+any change the plugin announces (every `changed()`, which also covers what
+lives only in memory, such as a sandbox state seen, a retry or Check again),
+when the store changes (this process's writes or another connection's), when
+bb has a new setup reading, or after 15 s, so the sidebar's poll doesn't run a
 public status for every open task each time.
 
 - **Sources.** Every open, confirming or verifying Team ask (all verbs, all
@@ -877,6 +879,13 @@ public status for every open task each time.
   the tile owns the count. An ask just answered keeps its place in its lead's
   group for its 10 s receipt, and a held send stays there with its countdown
   and Cancel; neither counts, and both then move to Answered today.
+- **Buttons never cover the title.** A row is a grid: one or two buttons sit
+  in their own column beside the text, and the title gives way with an
+  ellipsis. A decision's options, a Decide or free-text ask, a confirmation
+  and any row with more than two buttons put them under the text, as on the
+  phone. Buttons wrap rather than run off the row; an option over 60
+  characters ends in an ellipsis, with the whole option as its tooltip and
+  accessible name (a tap answers with the whole option).
 - **Actions, on the paths that already exist.** An ask answers through
   `answerAsk` and the Confirm state machine below, with its receipt, held
   send and Undo, exactly as on the other surfaces; a Team merge ask opens
@@ -884,8 +893,13 @@ public status for every open task each time.
   ask adopted offers its own options as Decide buttons, recommended first
   with ★, and a tap answers it exactly as on the overview's card and the chat
   tray (one shared hook: queued 4 s with Undo, then `answerDecision`; the
-  recommended option accepts the recommendation). A decision without options
-  of its own keeps **Open**. **Ship…** and **Merge…**
+  recommended option accepts the recommendation). Its result ("You chose …",
+  or that it was saved without a chat to deliver it to) shows as a short
+  toast, because the row leaves once it's answered. One answer per decision
+  is ever delivered: `answerDecision` holds the decision while it delivers,
+  so a second tap from another surface is refused, a failed delivery lets go,
+  and the Team mirror waits instead of relaying an adopted ask's answer for
+  it. A decision without options of its own keeps **Open**. **Ship…** and **Merge…**
   are the owner's own requests, the same as the overview's buttons
   (`requestShip` / `requestMerge` with `from: "page"`): they open the
   confirmation in the task's chat, and nothing ships or merges until you
