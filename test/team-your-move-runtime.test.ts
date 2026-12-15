@@ -8,7 +8,12 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
 import { registerTools, TOOL_NAMES } from "../src/tools.ts";
-import { YOUR_MOVE_REUSE_MS, yourMoveReader } from "../src/team/your-move-sources.ts";
+import {
+  SETUP_REFRESH_MS,
+  setupRefresher,
+  YOUR_MOVE_REUSE_MS,
+  yourMoveReader,
+} from "../src/team/your-move-sources.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { SetupStatus } from "../src/providers/boat/setup.ts";
 import type { TeamState } from "../contract-team.ts";
@@ -275,6 +280,87 @@ test("the sidebar's poll reuses Your move until the store, the setup reading or 
   assert.ok(!read().some((r) => r.kind === "merge"));
   env.service.publicStatus = publicStatus;
   assert.ok(read().some((r) => r.kind === "merge"));
+});
+
+test("opening Today refreshes the sign-in rows at most once a minute, without the nav badge", async (t) => {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub(
+    "threads.spawn",
+    strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })),
+  );
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {},
+  }));
+  const reading = (...missing: string[]) =>
+    ({
+      ok: missing.length === 0,
+      checkedAt: new Date().toISOString(),
+      checks: missing.map((id) => ({ id, label: id, state: "missing", required: true, detail: `Sign in to ${id}.` })),
+    }) as unknown as SetupStatus;
+  // bb last showed a missing boat.dev sign-in; it's been fixed since.
+  let last: SetupStatus | null = reading("signed-in");
+  let next = reading();
+  let reads = 0;
+  let changes = 0;
+  const runtime = {
+    bb,
+    service: env.service,
+    changed() {
+      changes++;
+    },
+    setup: {
+      last: () => last,
+      // Reading boat takes a moment: the page never waits for it.
+      status: async () => {
+        reads++;
+        await new Promise((r) => setImmediate(r));
+        last = next;
+        return last;
+      },
+    },
+  } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  await harness.behavior.callRpc("teamSave", { enabled: true, name: "Nora" });
+  const signIns = (state: TeamState) =>
+    state.yourMove.filter((r) => r.key.startsWith("blocker:setup:")).map((r) => r.key);
+  /** Today's read, and whether the refresh after it told the page to read again. */
+  const today = async () => {
+    const state = (await harness.behavior.callRpc("teamState", null)) as TeamState;
+    const before = changes;
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+    return { state, told: changes - before };
+  };
+  // Opening Today shows the last reading and refreshes it; the sign-in fixed
+  // elsewhere tells the page to read again, and then it's gone.
+  let read = await today();
+  assert.deepEqual(signIns(read.state), ["blocker:setup:signed-in"]);
+  assert.equal(reads, 1);
+  assert.equal(read.told, 1);
+  read = await today();
+  assert.deepEqual(signIns(read.state), []);
+  assert.equal(read.told, 0);
+  assert.equal(team.sidebar()!.yourMove.count, 0);
+  // Within the minute, reading Today again doesn't read setup again.
+  next = reading("github");
+  await today();
+  assert.equal(reads, 1);
+
+  // After a minute, a new sign-in shows; a reading that changes no sign-in
+  // row doesn't make the page read again.
+  let clock = 0;
+  let told = 0;
+  const refresh = setupRefresher(runtime, () => told++, () => clock);
+  await refresh();
+  assert.deepEqual([reads, told], [2, 1]);
+  assert.equal(refresh(), null);
+  clock = SETUP_REFRESH_MS;
+  await refresh();
+  assert.deepEqual([reads, told], [3, 1]);
+  assert.deepEqual(signIns((await harness.behavior.callRpc("teamState", null)) as TeamState), ["blocker:setup:github"]);
 });
 
 test("an agent can't reach Your move's actions: no new tool, and answers need a user-started turn", async (t) => {

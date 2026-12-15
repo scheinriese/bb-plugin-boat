@@ -13,7 +13,7 @@ import {
   type Ask,
 } from "../../contract-team.ts";
 import { TeamEngine } from "./engine.ts";
-import { yourMoveReader } from "./your-move-sources.ts";
+import { setupRefresher, yourMoveReader } from "./your-move-sources.ts";
 import {
   core,
   memberInstructions,
@@ -131,8 +131,10 @@ export function createTeamRuntime(runtime: Runtime) {
     flushing: Promise<void> | null = null,
     preparing: Promise<void> | null = null;
   const mirror = createTeamMirror(runtime, engine);
-  // One cached reading for Today, the chief's tile and the nav badge.
+  // One cached reading for Today, the chief's tile and the nav badge; Today's
+  // reads keep its sign-in rows fresh.
   const readYourMove = yourMoveReader(runtime, engine);
+  const refreshSetup = setupRefresher(runtime, () => runtime.changed());
   let saving: Promise<unknown> = Promise.resolve();
   function saveSerially<T>(run: () => Promise<T>): Promise<T> {
     const next = saving.then(run, run);
@@ -338,10 +340,13 @@ export function createTeamRuntime(runtime: Runtime) {
   bb.rpc.register(teamRpcContract, {
     teamState: async () => {
       await prepare();
-      return engine.state(
+      const state = engine.state(
         workbench,
         engine.enabled() ? readYourMove() : undefined,
       );
+      // Then check the sign-ins again, in the background (at most once a minute).
+      if (engine.enabled()) void refreshSetup();
+      return state;
     },
     teamSave: (input) =>
       saveSerially(async () => {

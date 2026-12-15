@@ -96,6 +96,46 @@ export function readYourMoveSources(
   };
 }
 
+/** Today's reads refresh the setup checklist at most this often (boat's reading is cached as long). */
+export const SETUP_REFRESH_MS = 60_000;
+
+/**
+ * Refreshes the setup reading the sign-in rows come from, at most once a
+ * minute and without waiting on it, so a sign-in fixed elsewhere goes and a
+ * new one shows when Today is opened, whether or not the nav badge read setup.
+ * `changed` runs when the sign-in rows it gives differ (the page reads again).
+ */
+export function setupRefresher(
+  runtime: { setup?: Runtime["setup"] },
+  changed: () => void,
+  now: () => number = Date.now,
+) {
+  let at = -Infinity;
+  let running: Promise<void> | null = null;
+  const signIns = (status: SetupStatus | null | undefined) =>
+    JSON.stringify(
+      (status?.checks ?? [])
+        .filter((c) => c.state === "missing" && SIGN_IN_CHECKS.has(c.id))
+        .map((c) => [c.id, c.detail, c.fix?.text ?? null]),
+    );
+  return (): Promise<void> | null => {
+    const setup = runtime.setup;
+    if (!setup?.status || running || now() - at < SETUP_REFRESH_MS) return running;
+    at = now();
+    const before = signIns(setup.last?.());
+    running = setup
+      .status({ force: false })
+      .then((status) => {
+        if (signIns(status) !== before) changed();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        running = null;
+      });
+    return running;
+  };
+}
+
 /** A cached reading is reused this long at most: what lives outside the store (a task moving to its chat, a retry) catches up within it. */
 export const YOUR_MOVE_REUSE_MS = 15_000;
 
