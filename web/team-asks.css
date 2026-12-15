@@ -532,6 +532,12 @@
 .team-ask-tray :is(.team-tray-all, .team-next):focus-visible {
   outline-offset: -2px;
 }
+/* A held send's Cancel keeps its own link-coloured ring. */
+.team-ask-tray .team-send-cancel:focus-visible,
+.team-ask-strip .team-send-cancel:focus-visible {
+  outline-color: var(--tt-link);
+  outline-offset: 3px;
+}
 
 /* Faces without a designed asset: the member's own initials. */
 .team-avatar-initials {

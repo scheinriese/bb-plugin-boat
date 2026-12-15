@@ -59,7 +59,8 @@
 - The tray's Fold/Unfold, Show all, Next line and row buttons show a focus
   ring only for keyboard focus (`:focus-visible`, as in the task panel and
   Ship form), so a mouse click no longer leaves a square outline. Fold's ring
-  is rounded, and full-width rows draw theirs inside the tray.
+  is rounded, and full-width rows draw theirs inside the tray. A held send's
+  Cancel keeps its own link-coloured ring.
 
 ## 0.3.0 (release candidate, not tagged)
 

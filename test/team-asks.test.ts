@@ -249,6 +249,11 @@ test("Fold, Show all and the row buttons show a focus ring for keyboard focus on
     /\.team-ask-tray :is\(button, a, summary\):focus-visible,\n\.team-ask-strip :is\(button, a, summary\):focus-visible \{\n  outline: 2px solid var\(--ring, #7aa7ff\);\n  outline-offset: 2px;\n\}/,
     "the keyboard ring matches the task panel and Ship form",
   );
+  assert.match(
+    css,
+    /\.team-ask-tray \.team-send-cancel:focus-visible,\n\.team-ask-strip \.team-send-cancel:focus-visible \{\n  outline-color: var\(--tt-link\);\n  outline-offset: 3px;\n\}/,
+    "a held send's Cancel keeps its own link-coloured ring inside the tray",
+  );
   const fold = css.slice(css.indexOf(".team-ask-tray .team-tray-fold {"));
   assert.match(fold.slice(0, fold.indexOf("}")), /border-radius: 4px;/, "a rounded ring, not a square one");
   const html = render.renderTray(withAsks(4), at("09:00"));
