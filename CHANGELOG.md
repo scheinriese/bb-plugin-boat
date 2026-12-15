@@ -120,8 +120,8 @@
 - **A relayed approval never counts.** The "you wrote in this chat" check
   behind `boat_ship` and discarding work counted Team relays from the chief
   as your words, so a relayed "the owner said ship it" could ship. It now
-  skips Team relays and messages with a sender thread, like other plugin
-  and agent messages.
+  skips Team relays and messages another chat sent (bb marks those
+  "[bb message …]"), like other plugin messages.
 - **The chief can ask for a lead.** When you approve in the chief's chat,
   the chief raises the ask for the lead: it shows in the lead's chat and
   only the lead's guard can use it. After you confirm a scoped ask with no

@@ -502,9 +502,10 @@ Every message Team relays starts with one plugin-written label:
 - **A forwarded or quoted approval is never consent either.** Any agent can
   write "the owner said: ship it", so a relayed quote can't be told from an
   injected one. No path turns a relayed message into consent: Harbormaster's
-  "the user wrote here" check skips `[team · …]` relays, `[bb message …]`
-  messages and anything with a sender thread, and a guard that needs the
-  owner's OK accepts a grant instead (§5.10). A typed reply relayed by an
+  "the user wrote here" check skips `[team · …]` relays and `[bb message …]`
+  messages (bb's prefix on a message from another chat; the conversation
+  outline it reads has no sender field, so the prefix is the filter), and a
+  guard that needs the owner's OK accepts a grant instead (§5.10). A typed reply relayed by an
   agent never makes a grant by itself either: it waits for the owner's
   confirm in bb (§5.11). The code states this rule as `CONSENT` in
   `src/team/instructions.ts`.
@@ -1117,9 +1118,10 @@ is kept on the ask (§5.11).
 **Two accepted paths, nothing else:**
 
 1. The owner wrote in the task's orchestrator chat since its latest turn was
-   reported there (Harbormaster's existing check). Team relays, `[bb
-   message …]` messages and messages with a sender thread don't count
-   (§5.1).
+   reported there (Harbormaster's existing check). Team relays and `[bb
+   message …]` messages don't count (§5.1). The outline this check reads
+   has only `{id, preview, role, attachmentSummary}` (0.6.104 `:16630`,
+   strict), so it filters by those prefixes; it can't see a sender thread.
 2. With Team on, from the task's orchestrator chat: a **grant** that
    - covers the action class (`ship`), the exact target (the task id) and
      the calling lead (the member whose home is that chat);

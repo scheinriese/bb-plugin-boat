@@ -620,6 +620,8 @@ export function createTeamRuntime(runtime: Runtime) {
       quote: z.string().trim().min(1).max(4000),
     }),
     async (v, threadId) => {
+      // The dispatch hook's initiator and senderThreadId (MessageDispatchHookContext):
+      // bb's own record of who sent this turn, the one sender signal this SDK has.
       const origin = turnOrigins.get(threadId);
       if (origin?.initiator !== "user" || origin.senderThreadId !== null)
         throw new Error(
@@ -631,18 +633,16 @@ export function createTeamRuntime(runtime: Runtime) {
         engine.chief()?.homeThreadId !== threadId
       )
         throw new Error("This ask is not shown in this chat");
+      // Outline items carry only {id, preview, role, attachmentSummary}: no sender.
       const outline = (await bb.sdk.threads.conversationOutline({
         threadId,
         role: "user",
-      } as never)) as {
-        items?: { preview?: string; senderThreadId?: string | null }[];
-      };
+      } as never)) as { items?: { preview?: string }[] };
       const latest = outline.items?.at(-1);
       if (
         turnOrigins.get(threadId) !== origin ||
         !origin.input.includes(v.quote) ||
         !latest?.preview?.includes(v.quote) ||
-        latest.senderThreadId ||
         /^\[(team|boat|bb message)/.test(latest.preview)
       )
         throw new Error(
