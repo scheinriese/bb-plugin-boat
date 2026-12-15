@@ -60,7 +60,7 @@ const isAutomaticThreadList = (value: unknown) =>
  * installed and enabled Workbench is the list. When a read fails, `workbench`
  * is the best guess for a cold start and `observed` is false.
  */
-export async function observeWorkbench(
+async function observeWorkbench(
   bb: Runtime["bb"],
 ): Promise<{ workbench: boolean; observed: boolean }> {
   const preferences = await Promise.resolve()
@@ -88,13 +88,16 @@ export async function observeWorkbench(
  * the needs-you count and the native nav entry shows none. A failed read
  * keeps the last owner observed by a successful one, so a transient error
  * never brings the native count back beside Workbench's. Only a cold start
- * with no successful read keeps the native count.
+ * with no successful read keeps the native count. `onObserved` gets the owner
+ * whenever every read succeeded, so the caller can pass it back next time.
  */
 export async function detectWorkbench(
   bb: Runtime["bb"],
   lastObserved: boolean | null = null,
+  onObserved?: (workbench: boolean) => void,
 ): Promise<boolean> {
   const { workbench, observed } = await observeWorkbench(bb);
+  if (observed) onObserved?.(workbench);
   return observed || lastObserved === null ? workbench : lastObserved;
 }
 export const TEAM_TOOLS = [
@@ -143,9 +146,9 @@ export function createTeamRuntime(runtime: Runtime) {
     }
     if (preparing) return preparing;
     preparing = (async () => {
-      const seen = await observeWorkbench(bb);
-      if (seen.observed) observedWorkbench = seen.workbench;
-      workbench = observedWorkbench ?? seen.workbench;
+      workbench = await detectWorkbench(bb, observedWorkbench, (owner) => {
+        observedWorkbench = owner;
+      });
       const members = engine.store.list("member");
       let chief =
         members.find((m) => m.kind === "lead") ?? engine.enable("Nora", false);

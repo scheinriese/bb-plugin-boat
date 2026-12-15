@@ -646,6 +646,18 @@ test("the native nav count steps aside whenever Workbench draws the thread list,
   // A read that succeeds always decides, whatever was seen before.
   assert.equal(await detectWorkbench(host("__automatic__", []), true), false);
   assert.equal(await detectWorkbench(host("__automatic__", workbench(true)), false), true);
+  // The runtime passes back only owners from reads that all succeeded.
+  const observed = async (value: unknown, plugins: unknown, last: boolean | null) => {
+    const seen: boolean[] = [];
+    const owner = await detectWorkbench(host(value, plugins), last, (w) => seen.push(w));
+    return { owner, seen };
+  };
+  assert.deepEqual(await observed("__automatic__", workbench(true), null), { owner: true, seen: [true] });
+  assert.deepEqual(await observed("thread-list/thread-list", "fail", true), { owner: false, seen: [false] });
+  assert.deepEqual(await observed("__automatic__", [], true), { owner: false, seen: [false] });
+  assert.deepEqual(await observed("__automatic__", "fail", true), { owner: true, seen: [] });
+  assert.deepEqual(await observed("fail", workbench(true), null), { owner: true, seen: [] });
+  assert.deepEqual(await observed("fail", [], false), { owner: false, seen: [] });
 });
 
 test("a transient plugin-list failure keeps Workbench as the count owner instead of doubling the count", async (t) => {
