@@ -93,7 +93,9 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
   if (chat.ok) return { ok: true, approval: "by the user in chat" };
   const engine = runtime.team?.engine;
   if (!engine?.enabled() || !threadId || threadId !== task.orchestratorThreadId) return { ok: false, reason: chat.reason, hint: null };
-  const member = engine.memberForThread(threadId);
+  // The member is the one whose home is this chat (the task's lead), never one
+  // that merely has work threaded here.
+  const member = engine.store.list("member").find((m) => m.homeThreadId === threadId && m.status !== "archived");
   if (!member) return { ok: false, reason: chat.reason, hint: null };
   const found = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, workSince: task.finishedAt });
   if (!found.ok) return { ok: false, reason: `${chat.reason}, and ${found.reason}`, hint: scopedAskHint(member, task) };
