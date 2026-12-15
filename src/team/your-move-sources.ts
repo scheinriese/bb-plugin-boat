@@ -8,6 +8,7 @@ import { toTaskDto } from "../rpc.ts";
 import { OPEN_STATUSES, type Task } from "../store.ts";
 import type { YourMoveItem } from "../../contract-team.ts";
 import type { SetupStatus } from "../providers/boat/setup.ts";
+import { AGENTS_URL, ENVIRONMENT_URL } from "../providers/boat/words.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import {
@@ -21,10 +22,40 @@ import {
 /** What the owner does about each missing sign-in, as a row title. */
 const SIGN_IN_TITLES: Record<string, string> = {
   "signed-in": "Sign in to boat.dev",
-  agents: "Sign in to a coding agent on boat.dev",
   github: "Fix GitHub access for your tasks",
   gh: "Sign in to the GitHub CLI on this computer",
 };
+/**
+ * Coding agents is missing for one of two causes, told apart by where its fix
+ * goes: no Claude or ChatGPT login connected (connect one), or logins that
+ * are connected but the boat environment hides from sandboxes (nothing to
+ * sign in to: the environment lets them through).
+ */
+const AGENT_TITLES: Record<string, string> = {
+  [AGENTS_URL]: "Connect Claude or ChatGPT on boat.dev",
+  [ENVIRONMENT_URL]: "Turn on agent logins in your boat.dev environment",
+};
+
+/** The setup checklist's missing sign-ins, one blocker each, worded by cause. */
+export function setupBlockers(setup: SetupStatus | null): YourMoveBlocker[] {
+  return (setup?.checks ?? []).flatMap((check) =>
+    check.state === "missing" && SIGN_IN_CHECKS.has(check.id)
+      ? [
+          {
+            key: `blocker:setup:${check.id}`,
+            title:
+              check.id === "agents"
+                ? (AGENT_TITLES[check.fix?.url ?? ""] ?? "Check your coding agents on boat.dev")
+                : (SIGN_IN_TITLES[check.id] ?? check.label),
+            detail: [check.detail, check.fix?.text].filter(Boolean).join(" "),
+            at: setup!.checkedAt,
+            open: "sign-in" as const,
+            threadId: null,
+          },
+        ]
+      : [],
+  );
+}
 
 export function readYourMoveSources(
   runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"] },
@@ -73,18 +104,7 @@ export function readYourMoveSources(
       at: task.readyAt ?? task.finishedAt ?? task.updatedAt,
     };
   });
-  const blockers: YourMoveBlocker[] = [];
-  const setup = runtime.setup?.last?.() ?? null;
-  for (const check of setup?.checks ?? [])
-    if (check.state === "missing" && SIGN_IN_CHECKS.has(check.id))
-      blockers.push({
-        key: `blocker:setup:${check.id}`,
-        title: SIGN_IN_TITLES[check.id] ?? check.label,
-        detail: [check.detail, check.fix?.text].filter(Boolean).join(" "),
-        at: setup!.checkedAt,
-        open: "sign-in",
-        threadId: null,
-      });
+  const blockers = setupBlockers(runtime.setup?.last?.() ?? null);
   return {
     members: engine.store.list("member"),
     asks: engine.store.list("ask"),

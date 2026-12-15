@@ -8,8 +8,19 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { createTeamRuntime, TEAM_TOOLS } from "../src/team/runtime.ts";
 import { registerTools, TOOL_NAMES } from "../src/tools.ts";
+import { readFileSync } from "node:fs";
+import {
+  buildChecks,
+  parseAccount,
+  parseEnvironments,
+  parsePlan,
+  parseProfiles,
+  type BoatFacts,
+} from "../src/providers/boat/setup.ts";
+import type { JsonRecord } from "../src/providers/boat/cli.ts";
 import {
   SETUP_REFRESH_MS,
+  setupBlockers,
   setupRefresher,
   YOUR_MOVE_REUSE_MS,
   yourMoveReader,
@@ -361,6 +372,71 @@ test("opening Today refreshes the sign-in rows at most once a minute, without th
   await refresh();
   assert.deepEqual([reads, told], [3, 1]);
   assert.deepEqual(signIns((await harness.behavior.callRpc("teamState", null)) as TeamState), ["blocker:setup:github"]);
+});
+
+test("a coding agent row says what's wrong: connect one, or let the environment pass the logins; never a sign-in that isn't needed", () => {
+  const fixture = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../src/providers/boat/fixtures/boat-json/${name}`, import.meta.url), "utf8"),
+    ) as JsonRecord;
+  const account = parseAccount(fixture("status-signed-in.json"));
+  const [base] = parseEnvironments(fixture("env-list.json"));
+  const facts = (overrides: Partial<BoatFacts>): BoatFacts => ({
+    at: Date.now(),
+    cli: { found: true, version: "1.0.89" },
+    account,
+    plan: parsePlan(fixture("limits-standard.json"), account.plan),
+    planError: null,
+    environments: [base!],
+    environmentsError: null,
+    profiles: parseProfiles(fixture("ai-profiles.json")),
+    profilesError: null,
+    ...overrides,
+  });
+  const rows = (f: BoatFacts) =>
+    setupBlockers({
+      ok: false,
+      checkedAt: "2026-11-26T14:25:00.000Z",
+      checks: buildChecks(f, {
+        settings: { agents: "auto", environment: "", connectNeeded: false, ghNeeded: false },
+        connect: { state: "off", fix: "Run `bb connect on`." },
+        repoAccess: null,
+        gh: null,
+      }),
+    } as unknown as SetupStatus).map((b) => b.title);
+  const signIn = /sign in to a coding agent/i;
+  // Nothing connected: connect one.
+  assert.deepEqual(
+    rows(facts({ profiles: [{ id: "prof_default", name: "default", isDefault: true, personal: true, connected: [] }] })),
+    ["Connect Claude or ChatGPT on boat.dev"],
+  );
+  // Connected, but the environment hides agent logins ("Safe for third
+  // parties"): no agent sign-in is needed, so no such row.
+  const hidden = rows(
+    facts({ environments: [{ ...base!, safeForThirdParties: true, passAgentsCredentials: false }] }),
+  );
+  assert.ok(!hidden.some((t) => signIn.test(t)), hidden.join(" | "));
+  assert.ok(!hidden.some((t) => /agent/i.test(t)), hidden.join(" | "));
+  // If setup ever reports it missing for that cause, the row says so.
+  const viaEnvironment = setupBlockers({
+    ok: false,
+    checkedAt: "2026-11-26T14:25:00.000Z",
+    checks: [
+      {
+        id: "agents",
+        label: "Coding agents",
+        state: "missing",
+        required: true,
+        detail: "Claude is connected in boat.dev, but your boat environment hides agent logins from sandboxes.",
+        fix: { text: "Turn on agent logins for it.", url: "https://boat.dev/dashboard?tab=environment" },
+      },
+    ],
+  } as unknown as SetupStatus);
+  assert.deepEqual(viaEnvironment.map((b) => b.title), [
+    "Turn on agent logins in your boat.dev environment",
+  ]);
+  // Everything signed in: nothing waits on the owner.
+  assert.deepEqual(rows(facts({})), []);
 });
 
 test("an agent can't reach Your move's actions: no new tool, and answers need a user-started turn", async (t) => {
