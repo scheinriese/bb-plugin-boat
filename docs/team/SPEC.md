@@ -504,8 +504,10 @@ Every message Team relays starts with one plugin-written label:
   injected one. No path turns a relayed message into consent: Harbormaster's
   "the user wrote here" check skips `[team · …]` relays, `[bb message …]`
   messages and anything with a sender thread, and a guard that needs the
-  owner's OK accepts a grant instead (§5.10). The code states this rule as
-  `CONSENT` in `src/team/instructions.ts`.
+  owner's OK accepts a grant instead (§5.10). A typed reply relayed by an
+  agent never makes a grant by itself either: it waits for the owner's
+  confirm in bb (§5.11). The code states this rule as `CONSENT` in
+  `src/team/instructions.ts`.
 
 ### 5.2 What bot-started turns may do
 
@@ -588,11 +590,12 @@ How it works:
   new topic, another member's message, or a reply the member can't tie to
   the card.
 - **Who answered.**
-  - A tap reaches Team as a `client` RPC call, which can't be told apart
-    from an agent's call (check A). Its receipt says **answered by:
-    unknown**.
+  - A tap reaches Team through the plugin's UI RPC handler, the channel the
+    overview's Ship and Merge use. It's recorded as an **owner tap** with a
+    consent record (§5.11). bb still reports it as a `client` call, which
+    can't be told apart from a `bb` CLI call (check A).
   - A typed reply records the thread and dispatch initiator it came from,
-    labelled "unverified" (§5.6, item 4).
+    as a **typed reply** (§5.6, item 4).
   - Team doesn't use native forms for cards. Any native form would report
     no responder at all (`PluginInteractionResult`, §5.6), so its
     responder would always be "unknown".
@@ -699,9 +702,9 @@ same attestation then also serves native forms (§5.7, item 2).
    and an expiry, are single-use by default, and are consumed atomically.
    Typed "I approve" counts only through the explicit-reply rule (§5.3).
 2. Team never offers an "approve" tool or CLI command, and every member's
-   instructions forbid answering cards. Team can't tell who answered: a tap
-   is recorded as "answered by: unknown", and a typed reply only with its
-   unverified thread and initiator (§5.3).
+   instructions forbid answering cards. A tap is recorded as an owner tap
+   from bb's UI handler (§5.11), and a typed reply with its thread and
+   initiator (§5.3); neither is attested by bb (check A).
 3. Every approval posts a receipt and a push notification, and grants for
    reversible actions keep a short Undo window. A forged approval is seen in
    seconds, not discovered days later.
@@ -773,7 +776,7 @@ same record.
 | `secondary` | The verb's secondary action (below) |
 | `scope` | Approvals only: action class, targets, members (one by default), expiry, uses |
 | `state` | `open`; `confirming` (Confirm tier: an option was chosen and the confirm step is open); `verifying` (Do asks: the user did it and Team is checking the effect); `answered`; `expired`; `withdrawn`; `superseded` |
-| `answer` | Choice, optional text, time, surface, and **provenance**: `unverified tap` or `typed reply` |
+| `answer` | Choice, optional text, time, surface, **provenance** (`owner tap` from bb's UI handler, or `typed reply`; `unverified tap` only on older answers not provably from the app), and the **consent** record that made it take effect (§5.11) |
 | `after` | What the answer can still do: `undoUntil` (only for reversible effects), `revocable` (grant uses left), `heldUntil` (a send held before it goes out), `ranAt` (when the effect happened) |
 | `revision` | Compare-and-swap counter |
 
@@ -1071,8 +1074,9 @@ whole tree.
   A push can't be withdrawn today, so a push for a closed ask opens the
   thread, whose strip shows the answered state.
 - **Provenance.**
-  - Buttons record `unverified tap` and explicit replies record `typed
-    reply` (§5.3). An answer becomes `verified (app)` only after §5.7 #1.
+  - Buttons record `owner tap` (the UI handler, §5.11) and explicit replies
+    record `typed reply` (§5.3). Receipts say it in words: "Tapped in bb",
+    "Confirmed in bb", "Typed reply". bb attests the app only after §5.7 #1.
   - "Contained only from a push or the compact page" and "Confirm needs bb
     open" are UI rules, not a security boundary (check A). Receipts and
     Pause and revoke are the safety net.
@@ -1106,8 +1110,9 @@ strip, on the phone too.
 lands work on the base branch in projects that ship after approval).
 Discarding unshipped work, paid starts and larger sandboxes still ask in
 chat; they can use the same check later. Pull request merges need no new
-guard: a ready pull request's Review ask already merges after **Merge…**
-and the confirm step (§5.9), with Harbormaster's fresh checks.
+guard: a ready pull request's Review ask opens Harbormaster's Merge
+confirmation in the task chat, with its fresh checks, and its consent record
+is kept on the ask (§5.11).
 
 **Two accepted paths, nothing else:**
 
@@ -1121,10 +1126,12 @@ and the confirm step (§5.9), with Harbormaster's fresh checks.
    - is active, unexpired, has uses left and isn't on hold (`notBefore`), and
      its member isn't paused (Pause and revoke);
    - came from an answer the owner gave through the Confirm step: the chosen
-     option is Confirm-tier and was applied by `confirmAsk` with a valid
-     token. A typed reply only reaches the confirm step, `ship` scopes refuse
-     Contained options, and a grant record without such an answer is
-     ignored. No agent can confirm one (§5.6 still applies to RPC callers);
+     option is Confirm-tier, and the grant carries the consent record the
+     tray's `confirmAsk` handler made for that ask, revision and option
+     (§5.11). A typed reply only reaches the confirm step, `ship` scopes
+     refuse Contained options, and a grant without such a record is
+     refused. No agent *tool* can confirm one; an agent with `bb` CLI
+     access reaches the same handler as the app (check A, §5.11);
    - was asked for after the work last changed (below).
 
 **Changed work.** A grant covers the work as it was when its ask was raised:
@@ -1158,6 +1165,82 @@ ask shows in the lead's strip and its grant is the lead's: the lead's guard
 accepts it, the chief's and other leads' don't. When the owner confirms a
 scoped ask that has no assignment to resume, Team sends the member a
 labelled answer relay so it can retry; the relay is never the consent.
+When a project gets a new lead chat, an ask still waiting for the owner
+moves with its scope: its grant names the new lead and it shows in the new
+lead's chat.
+
+### 5.11 One trust model for taps and clicks
+
+**Goal:** a tap in the tray or strip, on the desktop or the phone, counts
+exactly as much as clicking Ship or Merge on the overview, and no agent tool
+can produce either.
+
+**The channel, reused.** The overview's Ship and Merge reach the plugin
+through its UI RPC handlers (`requestShip`, `requestMerge`, registered with
+`bb.rpc.register`), which bb's app calls in the owner's session. The tray's
+taps already reached the plugin the same way (`answerAsk`, `confirmAsk`).
+That channel is now the one source of the owner's consent:
+
+- `registerOwnerRpc` (`src/owner-consent.ts`) registers these handlers.
+  Each call gets an `OwnerTap`, which mints an **owner consent** record
+  (`contract-consent.ts`): `channel: "bb-ui"`, the method that ran, the time,
+  and exactly what was tapped: an ask at one revision and option, or one
+  task's ship or merge request. Another plugin calling through
+  `bb.sdk.plugins.callRpc` gets a tap that refuses.
+- Provenance is derived from the handler, never from the input. A client
+  can't send `provenance` or `consent`, and `surface` (where it tapped) is a
+  receipt label limited to the app's surfaces.
+- **Agent tools can't make one.** They're registered apart
+  (`bb.agents.registerTool`) and their handlers get `(input, threadId)`,
+  never an `OwnerTap`. The engine accepts only a record minted in this
+  process by a tap: a copy, a stored record or anything built from a tool's
+  input is refused. `team_answer_card` records a `typed reply`, which never
+  makes a grant by itself: an answer that would, waits for the owner's
+  confirm in bb. Tests call every Team tool with forged consent fields and
+  check that only the UI modules call `registerOwnerRpc`.
+
+**Bound and used once.**
+
+- A tap's consent names the ask's revision and option; a tap on an older
+  revision is refused as stale ("This ask changed" or "Already answered").
+- The confirm keeps its restated text, its token (bound to the revision,
+  two minutes, deleted when used), its held send and Undo. Its own consent
+  names the revision and the option the confirm restates, and that record
+  goes on the answer and on the grant. A replayed confirm is refused.
+- The Ship and Merge forms carry the same record type for their request id;
+  the form's guard checks it before it ships or merges, and a Team Review
+  ask keeps the Merge form's record on its answer.
+
+**One record, read by every guard.** The ship guard (§5.10) and
+`team_grant_use` accept a grant only with a consent record from bb's UI
+for its own ask and the chosen option. Receipts say where an answer came
+from in words: "Tapped in bb", "Confirmed in bb", "Typed reply" or "Typed
+reply, confirmed in bb".
+
+**Older answers.**
+
+- Answers stored as `unverified tap` before this change are relabelled
+  `owner tap` once, when the code path proves they came through a UI
+  handler: in every version only `answerAsk` and `requestMerge` wrote that
+  value, so one whose surface is an app surface (today, tray, strip, board,
+  confirm view) qualifies. One with a surface no app sends (`tool`, `cli`)
+  stays as it was and shows no label. Relabelling changes labels only.
+- A grant made before this change has no consent record, so guards refuse
+  it. Its ask stays a row in the tray and strip with one step, **Confirm
+  again in bb** (`reconfirmAsk`): it revokes the old grant and opens the
+  usual confirm for the same answer, whose confirm makes a new grant with a
+  record.
+- "unverified tap" no longer appears anywhere in the owner's UI.
+
+**What this can't do (check A).** bb tells a plugin's RPC handler only
+"another plugin" or "a client", and the app, the `bb` CLI and agents are
+all clients (§5.6). An agent with a shell and `bb` access can call
+`bb plugin rpc call` or answer a plugin form with `bb thread interactions
+respond`, reaching these handlers as the app does. That's exactly the trust
+the overview's Ship click has always had: the separation is structural
+against agent tools, not an attestation of the human. When bb adds an
+attested app surface (§5.7 #1), `registerOwnerRpc` is the one place to
+require it.
 
 ## 6. Memory
 

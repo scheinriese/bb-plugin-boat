@@ -525,7 +525,7 @@ The push and the compact page only offer "Review and confirm".
   `text.secondary` in place of the check.
 - Title "Book the car service for Thu 3 Dec, 08:30". Under it: "Approved
   13:10 · " in `text.meta`, "Sending in 30 s" in `text.ink`, " · " and
-  "Cancel" in `text.link`. "unverified tap" on the right.
+  "Cancel" in `text.link`. "Confirmed in bb" on the right.
 - Then: "Approved 13:10 · sent 13:11 · can't be unsent".
 - While it's held, the member and task rows read "sending in 30 s" (§6).
 
@@ -608,8 +608,9 @@ answer moves to Answered today (newest first).
   and merges never get Undo.
 - **Wasn't me?** A link, "Wasn't me? Pause and revoke", that stays until
   the grant expires.
-- **Provenance:** "unverified tap" (buttons) or "typed reply". Every
-  answer on the example day is "unverified tap".
+- **Provenance:** "Tapped in bb" or "Confirmed in bb" (buttons, through
+  bb's UI handler), or "Typed reply". Every answer on the example day is a
+  tap. (Earlier rounds showed "unverified tap"; SPEC §5.11 replaced it.)
 
 **States:** done (check) · held (clock, "Sending in 30 s · Cancel") ·
 verifying (neutral ring, "Key saved 17:05 · checking").
@@ -627,7 +628,7 @@ verifying (neutral ring, "Key saved 17:05 · checking").
 | Pick a pricing page layout | Chose B 11:15 · building from 11:16 · Undo until 11:25 |
 | Restart the staging API | Approved 09:05 · ran 09:06 · can't be undone, limited to staging · Wasn't me? Pause and revoke |
 
-Every row ends in "unverified tap".
+Every row ends in where it was answered: "Tapped in bb" or "Confirmed in bb".
 
 ### 3.9 Next line
 

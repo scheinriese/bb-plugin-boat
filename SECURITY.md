@@ -183,10 +183,14 @@ may use paid extra usage; it is not covered by that delegated confirmation.
   their standing instructions, the shared team rules, assignments with their
   briefs and reported results, asks with your answers, grants, delivery
   receipts with the text Team sent, short-lived confirmation tokens and an
-  append-only event history. Turning Team off keeps them. bb doesn't tell a
-  plugin who pressed a button, so an answer is recorded as "unverified tap" or
-  "typed reply", never as proof that it was you; risky actions still need the
-  Confirm step, and "Wasn't me? Pause and revoke" stops unused grants.
+  append-only event history. Turning Team off keeps them. A tap counts as
+  yours (an "owner tap", with a consent record that guards read) only when it
+  comes through the plugin's UI handlers, the same channel as the overview's
+  Ship and Merge; agent tools can't make one, and a typed reply never makes a
+  grant without your confirm. bb doesn't tell a plugin who is behind a
+  client, so an agent with `bb` CLI access can reach those handlers as the
+  app does: risky actions still need the Confirm step, and "Wasn't me? Pause
+  and revoke" stops unused grants (docs/team/SPEC.md §5.11).
 - No cloud service of its own: in the cloud there are only your sandboxes.
 - Two kinds of links carry access on purpose, and the database keeps them:
   private preview links (`?_token=…`, they work as long as the sandbox

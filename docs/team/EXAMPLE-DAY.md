@@ -127,8 +127,8 @@ These are canonical. Every screen uses exactly this wording.
 | K10 | Review and merge the pricing page | Review | Confirm | Shipping the pricing page | Merge… 🔒 | Send back | Iris · task row "Pricing page" (Web app) | Fri 27 Nov, 12:00 |
 | K11 | Apply to the Frontend engineer role at Example Corp | Approve | Confirm | Sending your application | Approve… 🔒 | Deny | Scout · Scout's row | Fri 27 Nov, 12:00 |
 
-**Answers on the day.** All are taps, so every provenance is "unverified
-tap" (§5.9); no ask is answered by a typed reply today.
+**Answers on the day.** All are taps through bb's UI, so every provenance
+is "owner tap" (§5.9, §5.11); no ask is answered by a typed reply today.
 
 | Ask | Answered | Surface and device | Confirm step | Receipt (both times) |
 | --- | --- | --- | --- | --- |

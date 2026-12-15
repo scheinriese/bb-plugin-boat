@@ -148,9 +148,11 @@ checks the tray and strip against the handoff's measurements.
 - Grants cover one member, explicit targets, expiry and uses. Sends are held
   30 seconds before a grant can be consumed. Team's tools check these rules;
   arbitrary external tools and shell commands are not sandboxed by Team.
-  The host does not attest the owner: provenance is always **unverified tap**
-  or **typed reply**. RPC clients can open the same restated confirmation as
-  the UI; this is the spec's explicitly degraded approval model.
+  A tap is an **owner tap** only through the plugin's UI handlers, the
+  channel the overview's Ship and Merge use, and its consent record is what
+  guards and `team_grant_use` read; agent tools can't make one. The host
+  still doesn't attest the human: a `bb` CLI client reaches the same
+  handlers as the app (SPEC §5.11, check A).
 - Do asks enter verifying and stay open until the member reports observed
   effect evidence. Connector-specific secure forms and automatic probes are
   extension points. The receipt distinguishes a member's reported effect

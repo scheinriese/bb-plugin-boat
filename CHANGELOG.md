@@ -130,6 +130,26 @@
   member's home chat, so it shows in that chat's strip on the phone too; an
   ask with no chat at all is refused. Open asks saved without a chat move
   to their member's home once, the first time Team prepares after updating.
+- **Your tap counts like the overview's Ship.** A tap in the tray or strip,
+  on the desktop or the phone, now records your consent the same way the
+  overview's Ship and Merge buttons do: through the plugin's UI handlers,
+  as one consent record bound to the ask's revision and the option you
+  chose, used once. A replayed or stale tap is refused. The ship guard,
+  `team_grant_use` and the Merge confirmation all read that record. Agent
+  tools can't make one, and an agent's typed reply never makes a grant
+  without your confirm in bb. Confirm, held sends and Undo are unchanged.
+  bb still can't tell its app from a `bb` CLI client, so an agent with CLI
+  access reaches these handlers as the app does, as it always could for the
+  overview's Ship (docs/team/SPEC.md §5.11).
+- **No more "unverified tap".** Receipts say where an answer came from in
+  plain words: Tapped in bb, Confirmed in bb or Typed reply. Older taps
+  from the app are relabelled once; an older grant without a consent record
+  shows one button, **Confirm again in bb**, which opens the usual confirm.
+- **Fixes to the ship grant.** It counts the work from when the latest turn
+  was reported, not from when the poll saw the turn end, so an ask raised
+  while the turn was still committing doesn't cover it. A scope still
+  waiting for you moves with its ask when a project gets a new lead chat.
+  The one-time ask backfill leaves a confirm you have open alone.
 
 ## 0.3.0 (release candidate, not tagged)
 
