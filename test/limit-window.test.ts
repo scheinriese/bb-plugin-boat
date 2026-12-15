@@ -376,6 +376,21 @@ const NOTICES = [
   "You have hit your 5-hour limit — try again in 2 hours.",
   "Session limit reached - resets 6pm (Europe/Berlin)",
   "out of credits",
+  // A curly apostrophe, as the harness prints it.
+  "You’ve hit your limit · resets 6pm",
+  "You’re out of extra usage.",
+  // The Codex CLI's full wording.
+  "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again later.",
+  "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again in 2 hours 3 minutes.",
+  "You've hit your usage limit. Upgrade to Plus to continue using Codex (https://openai.com/chatgpt/pricing), or try again later.",
+  "You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again later.",
+  // Model-only limits, and zones with an offset.
+  "Opus weekly limit reached ∙ resets Dec 18, 9am (UTC+2)",
+  "Sonnet weekly limit reached ∙ resets 6pm (GMT+1)",
+  "You've hit your Opus limit · resets 6pm (UTC-5)",
+  // Claude Code's /upgrade hint on the next line.
+  "5-hour limit reached ∙ resets 3pm (Europe/Berlin)\n/upgrade to increase your usage limit.",
+  "You've hit your limit · resets 6pm\n/upgrade",
 ];
 
 // Ordinary answers that mention a limit, at the start or anywhere.
@@ -394,6 +409,10 @@ const NOT_NOTICES = [
   "You've hit your limit · resets 6pm. Fixed the bug.",
   "Usage limit reached, so I stopped.",
   "Try again in 2 hours.",
+  "Opus weekly limit reached banner now shows on the billing page.",
+  "Run /upgrade to raise the limit.",
+  "You've hit your usage limit. Visit the settings page to fix it.",
+  "You've hit your limit · resets 6pm (UTC+2). Fixed the bug.",
 ];
 
 test("only a whole answer that is a harness limit notice counts as one", () => {
@@ -430,6 +449,22 @@ test("chat: a notice as the whole answer hands over; an answer that mentions a l
       assert.equal(env.store.get(task.id)!.status, "failed", "it stops with its error instead");
     }
   }
+});
+
+test("a notice's window counts when bb's error text is generic or empty", async () => {
+  // Headless: a failed turn whose error only says "usage limit reached".
+  const env = makeService();
+  const { task } = await env.service.launchTask(brief, 5_000);
+  env.boat.finish(task.conversationId!, "5-hour limit reached ∙ resets 6pm", "failed", "Claude usage limit reached");
+  await settled(env);
+  assert.match(env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text, /^Claude reached its 5-hour limit; continued on Codex/);
+  // Chat: bb's error is generic, the chat's answer is a model-only weekly notice.
+  const chat = makeService({ chat: true });
+  const { task: chatTask } = await chat.service.launchTask({ ...brief, tier: "review", role: "custom", title: "Audit" }, 5_000);
+  await chat.service.sweep();
+  chat.chat.finish(chatTask.threadId!, "Opus weekly limit reached ∙ resets Dec 18, 9am (UTC+2)", "error");
+  await chat.service.syncChatThread(chatTask.threadId!, { kind: "failed", error: "Claude usage limit reached" });
+  assert.match(chat.store.events(chatTask.id, 30).filter((event) => event.kind === "failover").at(-1)!.text, /^Claude reached its weekly limit; continued on Codex/);
 });
 
 test("chat: a notice that names its window gives the handover that window", async () => {

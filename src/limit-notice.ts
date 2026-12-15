@@ -8,33 +8,40 @@
 //
 // The whole trimmed answer has to read:
 //
-//   [who] limit-phrase { separator (reset | limit-phrase) } [. or !]
+//   [who] limit-phrase { separator (reset | hint | limit-phrase) } [. or !]
 //
 //   who:          Claude AI | Claude | Codex | You've | You have | You're | You are
-//   limit-phrase: usage limit reached | session limit reached | weekly limit reached
-//                 | N-hour limit reached | (your) spend/usage/session/weekly/N-hour limit was reached
-//                 | hit your (usage | session | weekly | N-hour) limit
+//                 (a straight or curly apostrophe)
+//   limit-phrase: [Opus | Sonnet] (usage | session | weekly | N-hour) limit reached
+//                 | (your) spend/usage/session/weekly/N-hour limit was reached
+//                 | hit your [Opus | Sonnet] [usage | session | weekly | N-hour] limit
 //                 | out of (extra) usage | out of credits
 //                 | (your) limit will reset [at | on | in] [time]
 //   separator:    · ∙ | , ; : . or a dash, or just whitespace
 //   reset:        (your limit | it) (will) reset(s) [at | on | in] time
-//                 | (please) try again [at | in | after] time
+//                 | [or] (please) try again [at | in | after] time
 //                 | wait(ing) for (the) reset
 //                 | a Unix timestamp (9 to 13 digits)
+//   hint:         Claude Code's "/upgrade [to increase your usage limit]"
+//                 | Codex CLI's "Upgrade to Pro|Plus [to continue using Codex] (URL)"
+//                 | Codex CLI's "visit URL to purchase more credits"
 //   time:         words a time is made of only: numbers and clock times (6pm, 18:40, 3am),
 //                 month and day names, today/tomorrow/tonight/later/soon, at/on/in/and,
-//                 hours/minutes/days, UTC/GMT and similar zones, an IANA zone (Europe/Berlin)
+//                 hours/minutes/days, UTC/GMT (also UTC+2, GMT-5) and similar zones,
+//                 an IANA zone (Europe/Berlin)
 
 /** A notice is a line or two; anything longer is an answer. */
 const MAX_NOTICE_LENGTH = 400;
 
-const WHO = /(?:claude ai|claude|codex|you've|you have|you're|you are)\s+/iy;
+const WHO = /(?:claude ai|claude|codex|you['’]ve|you have|you['’]re|you are)\s+/iy;
 
 const HOURS = String.raw`(?:\d+|five)-hour`;
+/** A model-only limit: "Opus weekly limit reached". */
+const MODEL = String.raw`(?:(?:opus|sonnet) )?`;
 const LIMIT_PHRASES = [
-  new RegExp(String.raw`(?:usage|session|weekly|${HOURS}) limit reached`, "iy"),
+  new RegExp(String.raw`${MODEL}(?:usage|session|weekly|${HOURS}) limit reached`, "iy"),
   new RegExp(String.raw`(?:your )?(?:spend|usage|session|weekly|${HOURS}) limit (?:was|has been) reached`, "iy"),
-  new RegExp(String.raw`hit your (?:(?:usage|session|weekly|${HOURS}) )?limit`, "iy"),
+  new RegExp(String.raw`hit your ${MODEL}(?:(?:usage|session|weekly|${HOURS}) )?limit`, "iy"),
   /out of (?:extra )?usage/iy,
   /out of credits/iy,
 ];
@@ -43,7 +50,14 @@ const WILL_RESET = /(?:your )?limit will reset(?:\s+(?:at|on|in))?/iy;
 
 const RESETS = [
   /(?:(?:your limit|the limit|it)\s+)?(?:will\s+)?resets?(?:\s+(?:at|on|in))?/iy,
-  /(?:please\s+)?try again(?:\s+(?:at|in|after))?/iy,
+  /(?:or\s+)?(?:please\s+)?try again(?:\s+(?:at|in|after))?/iy,
+];
+/** What the harness adds to its notice: Claude Code's /upgrade, the Codex CLI's upgrade and credits links. */
+const URL = String.raw`https?://[^\s()]+`;
+const HINTS = [
+  /\/upgrade(?: to increase your usage limit)?/iy,
+  new RegExp(String.raw`upgrade to (?:pro|plus)(?: to continue using codex)? \(${URL}\)`, "iy"),
+  new RegExp(String.raw`visit ${URL} to purchase more credits`, "iy"),
 ];
 const WAIT_FOR_RESET = /wait(?:ing)? for (?:the )?reset/iy;
 const TIMESTAMP = /\d{9,13}(?!\d)/y;
@@ -52,7 +66,7 @@ const SEPARATOR = /\s*(?:[·∙|,;:.]|[-–—])\s*|\s+/y;
 const END = /\s*[.!]?\s*$/y;
 
 const TIME_WORD =
-  /^(?:\d{1,4}(?:[:.]\d{2})?(?:am|pm|a\.m\.|p\.m\.|h|m|s)?|\d{1,2}(?:st|nd|rd|th)|am|pm|a\.m\.|p\.m\.|today|tomorrow|tonight|later|soon|at|on|in|and|hours?|hrs?|minutes?|mins?|seconds?|secs?|days?|weeks?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?|utc|gmt|pst|pdt|mst|mdt|cst|cdt|est|edt|bst|cet|cest|ist|jst|aest|[a-z_]+\/[a-z_]+(?:\/[a-z_]+)?)$/i;
+  /^(?:\d{1,4}(?:[:.]\d{2})?(?:am|pm|a\.m\.|p\.m\.|h|m|s)?|\d{1,2}(?:st|nd|rd|th)|am|pm|a\.m\.|p\.m\.|today|tomorrow|tonight|later|soon|at|on|in|and|hours?|hrs?|minutes?|mins?|seconds?|secs?|days?|weeks?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?|(?:utc|gmt)(?:[+\-−]\d{1,2}(?::?\d{2})?)?|pst|pdt|mst|mdt|cst|cdt|est|edt|bst|cet|cest|ist|jst|aest|[a-z_]+\/[a-z_]+(?:\/[a-z_]+)?)$/i;
 
 /** Match `pattern` (sticky) at `at`; the index after it, or null. */
 function take(pattern: RegExp, text: string, at: number): number | null {
@@ -122,7 +136,7 @@ export function isHarnessLimitNotice(answer: string | null | undefined): boolean
     if (take(END, text, at) !== null) return true;
     const gap = take(SEPARATOR, text, at);
     if (gap === null) return false;
-    const next = takeReset(text, gap) ?? takeLimitPhrase(text, take(WHO, text, gap) ?? gap);
+    const next = takeReset(text, gap) ?? takeAny(HINTS, text, gap) ?? takeLimitPhrase(text, take(WHO, text, gap) ?? gap);
     if (next === null) return false;
     at = next;
   }

@@ -385,6 +385,14 @@ function trustText(trust: ChatTrust): string {
 }
 const USAGE_LIMIT_PATTERN =
   /usage limit|rate[ -]?limit|limit reached|quota|out of credits|credit balance|too many requests|\b429\b|hit your (usage )?limit/i;
+/**
+ * The provider's own wording for a limit: bb's error text and, when the answer is a harness limit notice, the
+ * notice too, so a generic or empty error ("usage limit reached") doesn't lose the notice's "5-hour" or "weekly".
+ */
+function noticeError(error: string | null | undefined, notice: string | null): string | null {
+  return [error, notice].filter((part): part is string => typeof part === "string" && part.trim() !== "").join("\n") || null;
+}
+
 const STALE_STARTING_MS = 20 * 60_000;
 
 function slug(text: string): string {
@@ -6247,7 +6255,7 @@ export class BoatService {
       if (disconnected) await this.tellOwnMacDisconnect(task);
       // bb's error text may say "limit" in many ways; the chat's answer counts only when all of it is a harness limit notice.
       const notice = fresh && isHarnessLimitNotice(text);
-      if (!disconnected && (USAGE_LIMIT_PATTERN.test(hint?.error ?? "") || notice) && (await this.chatFailover(task, reason || "usage limit", hint?.error ?? (notice ? text : null)))) return true;
+      if (!disconnected && (USAGE_LIMIT_PATTERN.test(hint?.error ?? "") || notice) && (await this.chatFailover(task, reason || "usage limit", noticeError(hint?.error, notice ? text : null)))) return true;
       // A provider Bad Request right after a steer: one automatic retry, and no notice while it runs.
       const retry = disconnected ? "none" : await this.retryAfterSteer(task, now);
       if (retry === "retried") return true;
@@ -6429,7 +6437,7 @@ export class BoatService {
         task,
         `${failedEvent?.error ?? ""}\n${text}`.trim(),
         // A harness notice that is the turn's whole answer is the provider's wording, so it may name the window; any other answer never does.
-        failedEvent?.error ?? (notice ? text : null),
+        noticeError(failedEvent?.error, notice ? text : null),
       );
       if (switched !== null) return true;
     }
