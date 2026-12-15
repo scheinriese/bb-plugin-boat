@@ -20,7 +20,9 @@ pauses and raises an ask. Do not sleep or poll for results.
 Every ask is attached to a chat: leave `threadId` out and it shows in your own
 home chat's strip (and the chief's tray). The chief may ask for an active
 project lead by passing that lead's `memberId`; the ask then shows in the
-lead's chat and its grant is the lead's, never the chief's.
+lead's chat and its grant is the lead's, never the chief's. An explicit
+`threadId` must be the asker's home chat or a chat it owns work in (for the
+chief asking for a lead, that lead's); any other chat is refused.
 `team_answer_card` records an explicit typed reply to that ask only. Pass
 `quote` verbatim from the latest user message. The turn must be user-started
 with no sender thread, and the ask must be shown in this chat or the chief's
@@ -45,12 +47,21 @@ scoped Approve ask instead:
 - `team_create_ask` with verb `Approve`, one Confirm-tier option (`tier:
   "confirm"`), and `scope: {actionClass: "ship", targets: ["<task id>"],
   members: ["<the lead's member id>"], expiresAt: <within 7 days>, uses: 1}`.
+  Targets must be tasks the lead runs from its home chat. Leave `threadId`
+  out. The confirm shows the owner what Harbormaster reads (title, base,
+  commit count, head), not your words.
 - The owner taps it in their tray and confirms; you get a labelled answer
   relay. Then call `boat_ship` again: it checks the grant itself and spends
   one use. Don't call `team_grant_use` for it yourself.
-- The grant covers only the work as it was when you asked. After a newer
-  turn (a follow-up, or a conflict's rebase, even one that only touched
-  CHANGELOG.md), raise a new ask.
+- One task and one use covers only the commits the owner confirmed. After a
+  newer turn or commit (a follow-up, or a conflict's rebase, even one that
+  only touched CHANGELOG.md), raise a new ask.
+- Several tasks or uses make a standing grant: each ship must be the head
+  the task's latest approving independent review recorded. After new
+  commits, request a new review before shipping.
+- Right before the push the ship checks the head, then waits 30 seconds so
+  the owner can Cancel in the tray. A refused or cancelled ship spends
+  nothing; a push that fails after that spends the use, so raise a new ask.
 - When the owner approves in the chief's chat, the chief raises this ask for
   the lead (the lead's `memberId`) instead of relaying the words.
 
