@@ -1113,7 +1113,9 @@ Discarding unshipped work, paid starts and larger sandboxes still ask in
 chat; they can use the same check later. Pull request merges need no new
 guard: a ready pull request's Review ask opens Harbormaster's Merge
 confirmation in the task chat, with its fresh checks, and its consent record
-is kept on the ask (§5.11).
+is kept on the ask (§5.11). That form shows GitHub's facts (number, title,
+base, commits, head); `acceptMergeConfirmation` takes the form's own
+request id and accepts only the consent minted for that request.
 
 **Two accepted paths, nothing else:**
 
@@ -1134,31 +1136,70 @@ is kept on the ask (§5.11).
      refuse Contained options, and a grant without such a record is
      refused. No agent *tool* can confirm one; an agent with `bb` CLI
      access reaches the same handler as the app (check A, §5.11);
-   - was asked for after the work last changed (below).
+   - and whose use ships exactly the approved head (below).
 
-**Changed work.** A grant covers the work as it was when its ask was raised:
-the task's latest turn must have been reported in its chat, and the ask must
-be newer than that report. (The report, not the turn's end: the poll records
-a turn's end as the time the poll started, which can be earlier than an ask
-raised while the turn was still committing.) This is the
-existing chat rule ("an OK given before a newer turn doesn't cover it",
-`changedSinceApproval`), which already has no exception for small changes.
-So a conflict's rebase, even one that only touched CHANGELOG.md, needs a new
-ask and tap. The ship itself still rebases onto the latest base before
-pushing, as for any approved ship.
+**What the owner sees.** A ship scope may name only tasks its member runs
+from its home chat (`team_create_ask` refuses others), so the confirm can
+show what Harbormaster knows instead of the agent's words: each task's
+title, base, commit count and head (`ask.work`, read by the plugin when the
+confirm opens; Confirm stays disabled until it's there). The grant keeps
+those facts (`grant.work`).
+
+**Bound to a head, per use.** Right before the push, inside the sandbox
+claim, the plugin reads the sandbox's HEAD for every repo the ship lands
+(`readHeads`, read-only) and compares it with the approved head. A mismatch,
+or a read that fails, refuses with the reason and spends nothing. Which head
+is approved:
+
+- **One task, one use** (a per-item ask): the head the plugin read when the
+  owner confirmed. `confirmAsk` reads it again and refuses if it moved since
+  the confirm opened, showing the new head. The strict rule applies too: the
+  ask must be newer than the task's latest reported turn (the report, not
+  the turn's end: the poll records a turn's end as the time the poll
+  started, which can be earlier than an ask raised while the turn was still
+  committing). This is the chat rule ("an OK given before a newer turn
+  doesn't cover it", `changedSinceApproval`), with no exception for small
+  changes: a conflict's rebase, even one that only touched CHANGELOG.md,
+  needs a new ask and tap.
+- **A standing grant** (several tasks or several uses, up to the scope's
+  limits): each use must ship the head the task's **latest approving
+  independent review** recorded. Push work is reviewed in its own sandbox,
+  so Harbormaster reads that head when the review starts and again when an
+  approving verdict settles, and records it (`review-head` on the task) only
+  if both agree; a commit made while the review ran leaves none. A later
+  "changed since the last review" or a non-approving verdict makes the
+  latest review not an approval, so the grant can't ship that task until a
+  new review approves the new head. The report-time rule doesn't apply: the
+  review is the check that the work was seen.
+
+The base may move: the ship rebases onto the latest base before pushing, as
+for any approved ship, and stops on a conflict.
+
+**The hold.** After the head check, the ship waits 30 seconds before it
+spends anything (§5.11): the tray shows "Shipping in N s" with Cancel, and
+the owner's devices get a push notice. Cancel revokes the grant and reopens
+the ask. When the hold ends, the plugin reads the head again; then, in one
+transaction that Cancel can't interleave with, it checks the hold is still
+its own and spends the use.
 
 **Spending it.** The guard only checks. The ship spends one use through
 `useGrant` (the `team_grant_use` path) inside the sandbox claim, right
 before the push, after rechecking the grant against the task as it is then.
 After the push it records the effect on the ask (the `team_effect_report`
 path) with what shipped, and the task's `shipped` event names the grant and
-ask. A ship that stops after the use was spent (a conflict) needs a new ask.
+ask. A push that fails after the use was spent (a conflict, say) keeps the
+use spent: the ask records why (`after.failure`, event `effect-failed`), its
+receipt says "failed HH:MM: <reason> · the approval's use was spent; ask
+again", and Today lists it under Problems.
 
 **When it blocks.** The refusal names both reasons and tells the agent to
 raise a scoped Approve ask (`team_create_ask`, verb Approve, one
 Confirm-tier option, `scope: {actionClass: "ship", targets: [task id],
 members: [lead id], expiresAt ≤ 7 days, uses}`), never to ask for a typed
-or pasted line.
+or pasted line. `threadId` is left out (the lead's home). An explicit one
+must be a chat that member owns work in: its home, an open assignment's
+chat, or a live task chat it orchestrates from home (the lead's, when the
+chief asks for it).
 
 **The chief asks for a lead.** When the owner approves in the chief's chat,
 the chief doesn't relay the words. It calls `team_create_ask` with the
@@ -1217,7 +1258,9 @@ That channel is now the one source of the owner's consent:
 `team_grant_use` accept a grant only with a consent record from bb's UI
 for its own ask and the chosen option. Receipts say where an answer came
 from in words: "Tapped in bb", "Confirmed in bb", "Typed reply" or "Typed
-reply, confirmed in bb".
+reply, confirmed in bb". A held send whose grant has no record shows
+**Confirm again in bb**, never a countdown, since `team_grant_use` would
+refuse it.
 
 **Older answers.**
 
@@ -1241,8 +1284,32 @@ all clients (§5.6). An agent with a shell and `bb` access can call
 respond`, reaching these handlers as the app does. That's exactly the trust
 the overview's Ship click has always had: the separation is structural
 against agent tools, not an attestation of the human. When bb adds an
-attested app surface (§5.7 #1), `registerOwnerRpc` is the one place to
-require it.
+attested app surface, or a caller label that tells its app from a CLI client
+(§5.7 #1), `registerOwnerRpc` is the one place to require it.
+
+**Until then: a hold, a notice and a bound head.** Because a CLI client can
+reach these handlers, the actions that can't be undone wait out a hold the
+owner can see:
+
+- A ship under a Team grant (§5.10) and a merge approved from a Team ask
+  wait 30 seconds after their last check. They reuse the held send's
+  machinery: `after.heldUntil` on the ask, the tray's and strip's countdown
+  ("Shipping in N s", "Merging in N s") and its Cancel (`cancelHeldSend`).
+- Each sends a push notice to the owner's devices through the
+  push-notifications plugin, even with Notify my devices off, like the
+  relay's rare notices.
+- Cancel before the claim revokes a ship's grant, or drops a merge's answer,
+  reopens the ask, and nothing runs. The ship spends its use, and the merge
+  starts, only in a transaction that first checks the hold is still theirs,
+  so Cancel and the claim can't both win.
+- A merge holds only the exact ask revision its form approved, and every
+  merge freshness check runs again after the hold. A ship reads its head
+  again after the hold.
+- The waiting lives in the plugin's process: a ship or merge hold left from
+  before a reload ends when Team next prepares. A held send's hold outlives
+  a reload by design.
+- The overview's own Ship and Merge forms have no hold. SECURITY.md lists
+  that gap.
 
 ## 6. Memory
 
