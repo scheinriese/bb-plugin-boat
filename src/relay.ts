@@ -3,6 +3,7 @@
 // asking for a handoff note while there's budget for one); once the preferred
 // agent has room again, it hands back at a quiet moment. Paid extra usage is
 // avoided by default. An explicit paid Claude policy is the final fallback.
+import { readingText } from "./limit-window.ts";
 import type { AgentQuota, Quotas } from "./quota.ts";
 import type { Provider } from "./store.ts";
 
@@ -107,13 +108,8 @@ export function otherAgent(provider: Provider): Provider {
   return provider === "claude" ? "codex" : "claude";
 }
 
-function describe(quota: AgentQuota): string {
-  if (quota.window === "Usage limit (hit)") {
-    const until = quota.resetsAt ? ` (until about ${new Date(quota.resetsAt).toUTCString().slice(0, 22)} UTC)` : "";
-    return `${AGENT_NAME[quota.provider]} hit its usage limit${until}`;
-  }
-  const resets = quota.resetsAt ? ` (resets ${new Date(quota.resetsAt).toUTCString().slice(0, 22)} UTC)` : "";
-  return `${AGENT_NAME[quota.provider]} is at ${Math.round(quota.usedPercent)}% of its ${quota.window.toLowerCase()}${resets}`;
+function describe(quota: AgentQuota, now: number): string {
+  return readingText(quota.provider, quota, now);
 }
 
 const BUSY = new Set(["active", "starting", "pending", "stopping"]);
@@ -186,7 +182,7 @@ function decideMove(
   if (!hasRoom(ownQuota, settings)) {
     if (hasRoom(otherQuota, settings)) {
       if (busy && orchestrator.status !== "active") return { kind: "none" };
-      const reason = describe(ownQuota!);
+      const reason = describe(ownQuota!, now);
       // No budget left for a note: take over from what the plugin and bb already know.
       return ownQuota!.usedPercent >= 100 && !busy ? { kind: "take-over", to: other, reason } : { kind: "request-handoff", to: other, reason };
     }
@@ -197,7 +193,7 @@ function decideMove(
     }
     // Both near their limits: wait for a reset rather than pay for extra usage.
     if (state?.phase === "both-out") return { kind: "none" };
-    return { kind: "both-out", reason: `${describe(ownQuota!)}; ${describe(otherQuota!)}` };
+    return { kind: "both-out", reason: `${describe(ownQuota!, now)}; ${describe(otherQuota!, now)}` };
   }
 
   // Back to the preferred agent once it has room again, at a quiet moment.

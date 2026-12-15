@@ -3,7 +3,8 @@
 // costs no tokens; it's the signal for handing work between Claude and Codex.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { LimitFlags } from "./limits.ts";
+import type { LimitFlags, LimitWindows } from "./limits.ts";
+import { type LimitWindow, readingText } from "./limit-window.ts";
 import type { Provider } from "./store.ts";
 
 export interface AgentQuota {
@@ -23,6 +24,8 @@ export interface AgentQuota {
   weeklyAdvice?: WeeklyPace | null;
   /** A real failed turn blocks automatic paid admission until this time. */
   blockedUntil?: number;
+  /** Which window that failed turn ran out, and its reset, when the provider said. */
+  limitWindow?: LimitWindow;
   /** The usage source the numbers came from (one of USAGE_SOURCES). */
   source?: string;
 }
@@ -115,6 +118,8 @@ export interface QuotaReaderOptions {
   cacheMs?: number;
   /** Agents known to be at their limit (from failed turns); they read as full until it lifts. */
   limits?: () => Promise<LimitFlags>;
+  /** The window each of those limits ran out, when the provider said. */
+  limitWindows?: () => Promise<LimitWindows>;
 }
 
 export function createQuotaReader(bb: BbPluginApi, options: QuotaReaderOptions = {}): QuotaReader {
@@ -143,22 +148,25 @@ export function createQuotaReader(bb: BbPluginApi, options: QuotaReaderOptions =
     async read(signal, readOptions) {
       const quotas = await readings(signal, readOptions?.fresh, readOptions?.poolRefreshed);
       const flags = options.limits ? await options.limits().catch(() => ({})) : {};
-      return applyLimitFlags(quotas, flags);
+      const windows = options.limitWindows ? await options.limitWindows().catch(() => ({})) : {};
+      return applyLimitFlags(quotas, flags, windows);
     },
   };
 }
 
 /** An agent that hit its limit reads as full (100%) until the limit lifts. */
-export function applyLimitFlags(quotas: Quotas, flags: LimitFlags): Quotas {
+export function applyLimitFlags(quotas: Quotas, flags: LimitFlags, windows: LimitWindows = {}): Quotas {
   if (Object.keys(flags).length === 0) return quotas;
   const merged: Quotas = new Map(quotas);
   for (const [provider, until] of Object.entries(flags) as [Provider, number][]) {
     const reading = quotas.get(provider);
+    const limitWindow = windows[provider];
+    const named = limitWindow === undefined ? {} : { limitWindow };
     if (reading !== undefined && reading.usedPercent >= 100) {
-      merged.set(provider, { ...reading, blockedUntil: until });
+      merged.set(provider, { ...reading, blockedUntil: until, ...named });
       continue;
     }
-    merged.set(provider, { provider, usedPercent: 100, resetsAt: new Date(until).toISOString(), window: "Usage limit (hit)", blockedUntil: until });
+    merged.set(provider, { provider, usedPercent: 100, resetsAt: new Date(until).toISOString(), window: "Usage limit (hit)", blockedUntil: until, ...named });
   }
   return merged;
 }
@@ -477,6 +485,8 @@ export function weeklyPace(quota: AgentQuota | undefined, now = Date.now(), prev
 export function quotaLine(quota: AgentQuota | undefined, provider: Provider, now = Date.now()): string {
   const name = provider === "claude" ? "Claude" : "Codex";
   if (!quota) return `${name}: usage unknown`;
+  // A recorded limit hit says which window ran out instead of a percentage of a guessed one.
+  if (quota.blockedUntil !== undefined && quota.blockedUntil > now) return readingText(provider, quota, now);
   const resets = quota.resetsAt ? `, resets ${new Date(quota.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
   const pace = provider === "claude" ? quota.weeklyAdvice ?? weeklyPace(quota, now) : null;
   const advice = pace?.conserve ? `; weekly pace projects ${Math.round(pace.projectedPercent)}% by reset: consider Codex for flexible implementation, preserve Claude for orchestration/reviews until the normal cutoff` : "";

@@ -67,7 +67,7 @@ test("an agent that hit its limit reads as full until it lifts, so the other tak
   assert.equal(flagged.get("claude")?.usedPercent, 100);
   const taken = decideRelay(view({ status: "error" }), flagged, null, SETTINGS, NOW);
   assert.equal(taken.kind, "take-over");
-  assert.match(taken.kind === "take-over" ? taken.reason : "", /^Claude hit its usage limit \(until about /);
+  assert.match(taken.kind === "take-over" ? taken.reason : "", /^Claude hit a usage limit \(window unknown\)$/);
   // A stale low reading doesn't hide a real limit hit.
   assert.equal(applyLimitFlags(quotas(40, null), { claude: NOW + 1 }).get("claude")?.usedPercent, 100);
   // An error that isn't a limit isn't the relay's business.
@@ -274,7 +274,7 @@ test("a worker's default agent gives way near its limit; both out stops new work
   const brief = { title: "Header", role: "implement" as const, brief: "Do it.", repo: "acme/web", orchestratorThreadId: "thr_orch" };
   const { task } = await env.service.launchTask(brief, 5_000);
   assert.equal(task.provider, "codex");
-  assert.ok(env.store.events(task.id, 20).some((event) => /Claude is near its usage limit, so Codex runs this task/.test(event.text)));
+  assert.ok(env.store.events(task.id, 20).some((event) => /Claude is at 95% of its weekly limit, so Codex runs this task/.test(event.text)));
   // A named agent is the orchestrator's call (paid extra usage is then theirs to allow).
   const named = await makeService({ quotas: quotas(95, 10) }).service.launchTask({ ...brief, provider: "claude" }, 5_000);
   assert.equal(named.task.provider, "claude");

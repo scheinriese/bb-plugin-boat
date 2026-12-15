@@ -49,7 +49,7 @@ import { createRepoFileReader, ghStatus } from "./src/github.ts";
 import { ProjectStore, parseOrchestratorProject } from "./src/projects.ts";
 import { ProtocolStore } from "./src/protocol.ts";
 import { createQuotaReader } from "./src/quota.ts";
-import { DEFAULT_LIMIT_MS, PROVIDER_OF_ID, createLimitTracker, limitFromErrorText, limitFromTurnFailure, type TurnFailure } from "./src/limits.ts";
+import { DEFAULT_LIMIT_MS, PROVIDER_OF_ID, createLimitTracker, limitFromErrorText, limitFromTurnFailure, limitWindowFromErrorText, limitWindowFromTurnFailure, type TurnFailure } from "./src/limits.ts";
 import { createEvidenceSource, parseEvidenceSource } from "./src/evidence.ts";
 import { CLI_MISSING_STATUS, createBoatSetup, effectiveAgents, parseAgentsSetting, type SetupSettings } from "./src/providers/boat/setup.ts";
 import { runnersFor } from "./src/settings.ts";
@@ -298,7 +298,7 @@ export default async function plugin(bb: BbPluginApi) {
   // Agents that hit a usage limit (from failed turns) read as full until it lifts.
   const limits = createLimitTracker(bb.storage.kv);
   // Each agent's usage, from the Account Pooler or the providers' own readings.
-  const quotas = createQuotaReader(bb, { limits: () => limits.active() });
+  const quotas = createQuotaReader(bb, { limits: () => limits.active(), limitWindows: () => limits.windows() });
   // Set once the runtime exists (notices wait while an orchestrator is handed over).
   let runtimeRef: Runtime | null = null;
   // Set once the watchdog exists (it keeps the note a worker gets after a stop).
@@ -760,7 +760,7 @@ export default async function plugin(bb: BbPluginApi) {
         const thread = (await bb.sdk.threads.get({ threadId: event.threadId! }).catch(() => null)) as { providerId?: string | null } | null;
         provider = PROVIDER_OF_ID[thread?.providerId ?? ""];
       }
-      if (provider !== undefined) await limits.record(provider, until);
+      if (provider !== undefined) await limits.record(provider, until, limitWindowFromTurnFailure(event));
     })().catch(() => undefined);
   });
   // A Claude chat stopped at a limit: remember it, and continue it at once if paid Claude is available already.
@@ -778,7 +778,7 @@ export default async function plugin(bb: BbPluginApi) {
     const event = payload as { thread?: { providerId?: string | null }; error?: string | null };
     const provider = PROVIDER_OF_ID[event.thread?.providerId ?? ""];
     const until = limitFromErrorText(event.error);
-    if (provider !== undefined && until !== null) void limits.record(provider, until).catch(() => undefined);
+    if (provider !== undefined && until !== null) void limits.record(provider, until, limitWindowFromErrorText(event.error)).catch(() => undefined);
   });
   bb.events.on("thread.failed", onThread("failed"));
   bb.events.on("thread.active", onThread("active"));

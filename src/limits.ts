@@ -3,6 +3,7 @@
 // counts as full until the window resets, whatever the usage readings say.
 // This is what keeps the relay from moving work onto an agent that's out,
 // even when no usage source knows that agent.
+import { classifyWindow, type LimitWindow } from "./limit-window.ts";
 import type { Provider } from "./store.ts";
 
 /** Without a reset time, a limit is assumed to last this long (a session window). */
@@ -16,25 +17,36 @@ export const PROVIDER_OF_ID: Record<string, Provider> = { "claude-code": "claude
 
 export type LimitFlags = Partial<Record<Provider, number>>;
 
+/** Which window each flagged limit ran out (an agent without an entry: not said). */
+export type LimitWindows = Partial<Record<Provider, LimitWindow>>;
+
 interface KvStore {
   get<T>(key: string): Promise<T | undefined | null>;
   set(key: string, value: unknown): Promise<void>;
 }
 
 const KEY = "relay:limited";
+const WINDOWS_KEY = "relay:limited-windows";
 
 export interface LimitTracker {
   /** Agents marked as at their limit, with when that ends (epoch ms). */
   active(now?: number): Promise<LimitFlags>;
-  /** Mark an agent as limited until a time (keeps the later of two marks). */
-  record(provider: Provider, until: number): Promise<void>;
+  /** The window each live limit ran out, where the provider said. */
+  windows(now?: number): Promise<LimitWindows>;
+  /** Mark an agent as limited until a time (keeps the later of two marks) and which window ran out. */
+  record(provider: Provider, until: number, window?: LimitWindow): Promise<void>;
 }
 
 export function createLimitTracker(kv: KvStore): LimitTracker {
   let cache: LimitFlags | null = null;
+  let windowCache: LimitWindows | null = null;
   async function load(): Promise<LimitFlags> {
     if (cache === null) cache = ((await kv.get<LimitFlags>(KEY).catch(() => null)) ?? {}) as LimitFlags;
     return cache;
+  }
+  async function loadWindows(): Promise<LimitWindows> {
+    if (windowCache === null) windowCache = ((await kv.get<LimitWindows>(WINDOWS_KEY).catch(() => null)) ?? {}) as LimitWindows;
+    return windowCache;
   }
   return {
     async active(now = Date.now()) {
@@ -43,12 +55,35 @@ export function createLimitTracker(kv: KvStore): LimitTracker {
       for (const [provider, until] of Object.entries(flags) as [Provider, number][]) if (until > now) live[provider] = until;
       return live;
     },
-    async record(provider, until) {
+    async windows(now = Date.now()) {
+      const flags = await load();
+      const windows = await loadWindows();
+      const live: LimitWindows = {};
+      for (const [provider, window] of Object.entries(windows) as [Provider, LimitWindow][]) if ((flags[provider] ?? 0) > now) live[provider] = window;
+      return live;
+    },
+    async record(provider, until, window) {
       const flags = { ...(await load()) };
-      if ((flags[provider] ?? 0) >= until) return;
-      flags[provider] = until;
-      cache = flags;
-      await kv.set(KEY, flags).catch(() => undefined);
+      const windows = { ...(await loadWindows()) };
+      const later = (flags[provider] ?? 0) < until;
+      // What the earlier, still-live mark said (an expired one says nothing).
+      const held = (flags[provider] ?? 0) > Date.now() ? windows[provider] : undefined;
+      const named = window !== undefined && window.kind !== "unknown";
+      // The same mark again only adds a window nobody named yet.
+      if (!later && !(named && (held === undefined || held.kind === "unknown"))) return;
+      // A window the provider named wins; a later mark that names none (an estimate) keeps what was said.
+      const next = named ? window : held;
+      if (later) {
+        flags[provider] = until;
+        cache = flags;
+        await kv.set(KEY, flags).catch(() => undefined);
+      }
+      if (next !== held || (later && next === undefined)) {
+        if (next === undefined) delete windows[provider];
+        else windows[provider] = next;
+        windowCache = windows;
+        await kv.set(WINDOWS_KEY, windows).catch(() => undefined);
+      }
     },
   };
 }
@@ -59,8 +94,9 @@ export interface TurnFailure {
   rateLimits?: {
     kind?: string | null;
     status?: string | null;
+    reachedReason?: string | null;
     providerId?: string | null;
-    windows?: { status?: string | null; resetsAtMs?: number | null }[] | null;
+    windows?: { status?: string | null; resetsAtMs?: number | null; label?: string | null; providerKey?: string | null }[] | null;
   } | null;
 }
 
@@ -80,6 +116,28 @@ export function limitFromTurnFailure(event: TurnFailure, now = Date.now()): numb
     .filter((window) => window.status === "blocked" && typeof window.resetsAtMs === "number" && window.resetsAtMs > now)
     .map((window) => window.resetsAtMs as number);
   return resets.length > 0 ? Math.max(...resets) : now + DEFAULT_LIMIT_MS;
+}
+
+/**
+ * Which window a failed turn ran out, from the blocked window the provider
+ * names (the one that resets last, which is the one that decides when the agent
+ * is back), else from the error text. A window it doesn't name stays unknown.
+ */
+export function limitWindowFromTurnFailure(event: TurnFailure, now = Date.now()): LimitWindow {
+  const blocked = (event.rateLimits?.windows ?? []).filter((window) => window.status === "blocked");
+  const timed = blocked
+    .filter((window) => typeof window.resetsAtMs === "number" && window.resetsAtMs > now)
+    .sort((a, b) => (b.resetsAtMs as number) - (a.resetsAtMs as number));
+  const chosen = timed[0] ?? blocked[0];
+  if (chosen === undefined) return classifyWindow(event.rateLimits?.reachedReason ?? null);
+  const reset = typeof chosen.resetsAtMs === "number" && chosen.resetsAtMs > now ? chosen.resetsAtMs : null;
+  const named = classifyWindow(`${chosen.label ?? ""} ${chosen.providerKey ?? ""}`, reset);
+  return named.kind !== "unknown" ? named : { ...classifyWindow(event.rateLimits?.reachedReason ?? null, reset), resetsAt: reset };
+}
+
+/** The window a limit's error text names ("5-hour limit reached", "weekly limit"); a reset time in prose isn't read. */
+export function limitWindowFromErrorText(error: string | null | undefined): LimitWindow {
+  return classifyWindow(error ?? null);
 }
 
 /** thread.failed only carries the error text: a limit when it says so. */
