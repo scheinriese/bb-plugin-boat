@@ -370,7 +370,14 @@ test("a harness limit notice that is the turn's whole answer hands the task over
 });
 
 test("a short ordinary answer that mentions a limit is not a limit notice", async () => {
-  for (const answer of ["Added a weekly limit setting.", "Moved the session limit check into middleware.", "Documented the 5-hour limit in the README."]) {
+  for (const answer of [
+    "Added a weekly limit setting.",
+    "Moved the session limit check into middleware.",
+    "Documented the 5-hour limit in the README.",
+    "Added a 'Weekly limit reached' banner to the billing page.",
+    "Added a 'Session limit reached' banner to the billing page.",
+    "Added a '5-hour limit reached' banner to the billing page.",
+  ]) {
     const env = makeService();
     const { task } = await env.service.launchTask(brief, 5_000);
     env.boat.finish(task.conversationId!, answer);

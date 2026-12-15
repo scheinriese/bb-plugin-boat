@@ -384,9 +384,11 @@ function trustText(trust: ChatTrust): string {
 }
 const USAGE_LIMIT_PATTERN =
   /usage limit|rate[ -]?limit|limit reached|quota|out of credits|credit balance|too many requests|\b429\b|hit your (usage )?limit/i;
-// What a harness prints as a turn's whole answer when a limit stops it: "You've hit your session limit", "5-hour limit reached".
+// What a harness prints as a turn's whole answer when a limit stops it. The first alternatives are the original
+// ones; the session, weekly and N-hour notices ("You've hit your session limit", "5-hour limit reached") must
+// open the answer, or an ordinary answer that quotes one ("Added a 'Weekly limit reached' banner") would hand the task over.
 const LIMIT_NOTICE_PATTERN =
-  /(usage|session|weekly|(\d+|five)-hour) limit reached|hit your (usage |session |weekly |(\d+|five)-hour )?limit|limit will reset|out of (extra )?usage|out of credits/i;
+  /usage limit reached|hit your (usage )?limit|limit will reset|out of (extra )?usage|out of credits|^\s*(?:(?:Claude(?: AI)?|You've|You have) )?(?:hit your (?:session |weekly |(?:\d+|five)-hour )?limit|(?:session|weekly|(?:\d+|five)-hour) limit reached)\b/i;
 const STALE_STARTING_MS = 20 * 60_000;
 
 function slug(text: string): string {
