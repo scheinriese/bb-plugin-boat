@@ -22,6 +22,8 @@ import {
 } from "./instructions.ts";
 import { parseOrchestratorProject } from "../projects.ts";
 import { registerOwnerRpc } from "../owner-consent.ts";
+import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
+import { sameHeads } from "../review-heads.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
   const messages: string[] = [],
@@ -446,11 +448,34 @@ export function createTeamRuntime(runtime: Runtime) {
           readyNote: null,
         });
       await settle();
-      return result;
+      // A ship confirm shows the plugin-read facts; a failed read is retried when it opens.
+      try {
+        return { ...result, ask: await withShipFacts(result.ask) };
+      } catch (error) {
+        return { ...result, message: error instanceof Error ? error.message : String(error) };
+      }
     },
-    openAskConfirm: (input) => engine.openConfirm(input.askId, input.revision),
+    openAskConfirm: async (input) => {
+      const ask = engine.store.get("ask", input.askId);
+      if (ask.revision !== input.revision || ask.state !== "confirming")
+        throw new Error("This ask changed; check it again");
+      const shown = await withShipFacts(ask);
+      return engine.openConfirm(shown.id, shown.revision);
+    },
     confirmAsk: async (input, owner) => {
       const ask = engine.store.get("ask", input.askId);
+      // One task, one use: the head the owner confirms is the head read now,
+      // and it must still be the one the confirm showed.
+      if (shipConfirm(ask) && perItem(ask.scope!)) {
+        if (ask.revision !== input.revision) throw new Error("This ask changed; check it again");
+        const shown = ask.work?.[0];
+        if (!shown) throw new Error("Check the commits this ship covers, then confirm again");
+        const now = await readShipWork(runtime, ask);
+        if (!sameHeads(shown.repos, now[0]!.repos)) {
+          engine.recordWork(ask.id, ask.revision, now);
+          throw new Error("The task's commits changed while this confirm was open. Check the new head and confirm again");
+        }
+      }
       // Bound to the exact revision and the option the confirm restates.
       const result = engine.confirm(
         input.askId,
@@ -498,6 +523,13 @@ export function createTeamRuntime(runtime: Runtime) {
       return { ok: true as const };
     },
   });
+  /** A ship ask waiting for its confirm (Review asks for pull requests use the merge form). */
+  const shipConfirm = (ask: Ask) => ask.scope?.actionClass === SHIP_ACTION && ask.state === "confirming" && !ask.taskId;
+  /** Record the plugin-read ship facts on a confirm that has none yet. */
+  async function withShipFacts(ask: Ask): Promise<Ask> {
+    if (!shipConfirm(ask) || ask.work !== null) return ask;
+    return engine.recordWork(ask.id, ask.revision, await readShipWork(runtime, ask));
+  }
   /** Where a member's ask may show: Team's work chats plus its live task chats. */
   const askThreads = (memberId: string) => {
     const threads = engine.workThreads(memberId);
@@ -616,6 +648,14 @@ export function createTeamRuntime(runtime: Runtime) {
       // An ask shows only where its member works: its home, an open assignment's
       // chat, or a live task chat it orchestrates from its home. Never a chat it
       // merely names, so an agent can't put its ask in front of another one's work.
+      // A ship scope names tasks this member runs from its home, so its confirm
+      // can show what Harbormaster knows about them, not the agent's words.
+      if (v.scope?.actionClass === SHIP_ACTION)
+        for (const target of v.scope.targets) {
+          const task = service.store.get(target);
+          if (!task || !asker.homeThreadId || task.orchestratorThreadId !== asker.homeThreadId)
+            throw new Error(`A ship ask names tasks ${asker === m ? "you run" : "that lead runs"} from ${asker === m ? "your" : "its"} home chat, and ${target} isn't one`);
+        }
       if (v.threadId !== null && !askThreads(asker.id).has(v.threadId))
         throw new Error(`An ask shows in ${asker === m ? "your" : "that lead's"} home chat or a chat ${asker === m ? "you own" : "it owns"} work in, and ${v.threadId} is neither. Leave threadId out to use the home chat.`);
       const result = engine.createAsk(v);

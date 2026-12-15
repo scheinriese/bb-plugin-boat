@@ -12,6 +12,7 @@ import {
   type AnswerInput,
   type Member,
   type Receipt,
+  type ShipWork,
   type TeamState,
   type TeamSidebar,
   type YourMoveItem,
@@ -813,6 +814,7 @@ export class TeamEngine {
           : "contained",
         state: "open",
         answer: null,
+        work: null,
         after: {
           ranAt: null,
           revocable: false,
@@ -901,6 +903,9 @@ export class TeamEngine {
     });
   }
   putAsk(ask: Ask, patch: Partial<Ask>) {
+    // Facts shown on a confirm belong to that confirm: a new one reads them again.
+    if (patch.state === "open" || (patch.state === "confirming" && ask.state !== "confirming"))
+      patch = { work: null, ...patch };
     const next = this.store.put(
       "ask",
       { ...ask, ...patch, revision: ask.revision + 1, updatedAt: this.at() },
@@ -1105,6 +1110,14 @@ export class TeamEngine {
       return this.apply(ask, { ...ask.answer, at: this.at(), consent });
     });
   }
+  /** The plugin-read ship facts for the open confirm (src/team/consent.ts readShipWork). */
+  recordWork(askId: string, revision: number, work: ShipWork[]) {
+    this.requireEnabled();
+    const a = this.store.get("ask", askId);
+    if (a.revision !== revision || a.state !== "confirming")
+      throw new Error("This ask changed; check it again");
+    return this.putAsk(a, { work });
+  }
   cancelConfirm(askId: string, revision: number) {
     this.requireEnabled();
     const a = this.store.get("ask", askId);
@@ -1191,6 +1204,7 @@ export class TeamEngine {
         usesLeft: a.scope.uses,
         notBefore: held ?? at,
         consent: answer.consent,
+        work: a.work,
         revision: 0,
         createdAt: at,
         updatedAt: at,

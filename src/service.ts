@@ -1,6 +1,8 @@
 import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
+import { headsScript, parseHeads, sameHeads } from "./review-heads.ts";
+import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
 import { CLEANUP_NOTICE_PREFIX, tokenExposureNotice } from "../credential-warnings.ts";
@@ -780,6 +782,12 @@ export class BoatService {
       const publication = `${task.turns}:${publicationVerdict}`;
       let changed = false;
       if (this.store.latestEvent(task.id, "review-published")?.text !== publication) {
+        const parent = this.store.get(task.parentTaskId);
+        if (publicationVerdict === "approve" && parent?.delivery === "push") {
+          const reviewed = await this.reviewedHeads(task, parent);
+          if (this.hooks.lifecycle.aborted) return;
+          this.store.addEvent(parent.id, "review-head", JSON.stringify({ reviewId: task.id, ...reviewed }));
+        }
         this.store.addEvent(task.parentTaskId, "review", `Review ${task.id}: ${publicationVerdict}`);
         // A passive timeline append is not available in this SDK. The Task tab
         // and notifications can render this marker without starting an agent.
@@ -2210,6 +2218,8 @@ export class BoatService {
         stillWanted();
       }
       if (input.macRecovery) { await input.macRecovery.validate(signal); stillWanted(); }
+      // The head this review is about to read (push work: the implementer's own checkout).
+      if (input.role === "review" && sharesParentCheckout && parent.delivery === "push") { await this.recordReviewStartHeads(id, parent); stillWanted(); }
       // 3. Dispatch the agent.
       const prompt = composeInitialPrompt({
         runner: task.runner,
@@ -5336,6 +5346,42 @@ export class BoatService {
     if (task.finishedAt === null || task.status === "running" || task.status === "starting") return false;
     const shipped = this.store.latestEvent(task.id, "shipped");
     return shipped !== null && shipped.at >= task.finishedAt;
+  }
+
+  /**
+   * Each repo's head in the task's sandbox, read by the plugin; null when it
+   * has no sandbox or checkout, or the read fails. Read-only (headsScript).
+   */
+  async readHeads(task: Task, signal?: AbortSignal): Promise<RepoHead[] | null> {
+    const targets = this.shipTargets(task);
+    if (task.sandboxId === null || targets.length === 0) return null;
+    try {
+      const result = await this.sandboxProvider(task).exec(task.sandboxId, headsScript(targets), { timeoutMs: 30_000, signal });
+      return result.exitCode === 0 ? parseHeads(result.stdout, targets) : null;
+    } catch (error) {
+      this.hooks.log.warn(`read heads ${task.id}: ${errorText(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * The head a review saw, for push work (its review runs in the implementer's
+   * sandbox): read when it starts, and again when an approving verdict
+   * settles. Recorded on the implementer only when both reads agree, so a
+   * commit made while it reviewed leaves no approved head (Team's standing
+   * ship grants bind to it, src/team/consent.ts).
+   */
+  private async recordReviewStartHeads(reviewId: string, parent: Task): Promise<void> {
+    const heads = await this.readHeads(parent, this.hooks.lifecycle);
+    if (heads !== null) this.store.addEvent(reviewId, "review-head-start", JSON.stringify(heads));
+  }
+  private async reviewedHeads(review: Task, parent: Task): Promise<{ heads: RepoHead[] | null; reason: string | null }> {
+    const start = this.store.latestEvent(review.id, "review-head-start");
+    if (start === null) return { heads: null, reason: "its head wasn't read when the review started" };
+    const now = await this.readHeads(parent, this.hooks.lifecycle);
+    if (now === null) return { heads: null, reason: "its head couldn't be read when the review finished" };
+    const before = JSON.parse(start.text) as RepoHead[];
+    return sameHeads(before, now) ? { heads: now, reason: null } : { heads: null, reason: "its commits changed while the review ran" };
   }
 
   /** The repos a task's work lands in: its checkout and the other project repos it cloned. */

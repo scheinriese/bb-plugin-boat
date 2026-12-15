@@ -120,6 +120,31 @@ export const assignmentSchema = assignmentInputSchema.extend({
   hiddenFromTeam: z.boolean().optional(),
 });
 export type Assignment = z.infer<typeof assignmentSchema>;
+/** One repository of a task as the plugin read it from its sandbox. */
+export const repoHeadSchema = z.object({
+  path: z.string(),
+  head: z.string(),
+  base: z.string(),
+  branch: z.string(),
+  commits: z.number().int().nonnegative(),
+});
+export type RepoHead = z.infer<typeof repoHeadSchema>;
+/**
+ * What a ship ask covers, as the plugin read it (never the agent's words):
+ * the task's title and base from Harbormaster, and each repo's head. For one
+ * task and one use, read from the sandbox when the confirm opened, and the
+ * grant's use must match it. For a standing grant, the head the task's
+ * latest approving independent review recorded (empty: none yet).
+ */
+export const shipWorkSchema = z.object({
+  taskId: z.string(),
+  title: z.string(),
+  baseBranch: z.string(),
+  repos: z.array(repoHeadSchema),
+  source: z.enum(["sandbox", "review"]),
+  readAt: z.string(),
+});
+export type ShipWork = z.infer<typeof shipWorkSchema>;
 export const answerSchema = z.object({
   option: z.string(),
   text: z.string(),
@@ -148,6 +173,8 @@ export const askSchema = askInputSchema.extend({
     "superseded",
   ]),
   answer: answerSchema.nullable(),
+  /** A ship ask's plugin-read facts, shown on its confirm (shipWorkSchema). */
+  work: z.array(shipWorkSchema).nullable().default(null),
   after: z.object({
     ranAt: z.string().nullable(),
     revocable: z.boolean(),
@@ -168,6 +195,8 @@ export const grantSchema = scopeSchema.extend({
   notBefore: z.string(),
   /** The owner's confirm that made it; a grant without one counts for nothing. */
   consent: ownerConsentSchema.nullable().default(null),
+  /** The ship facts the owner confirmed (the ask's `work` then). */
+  work: z.array(shipWorkSchema).nullable().default(null),
   revision: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),

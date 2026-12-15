@@ -10,6 +10,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { makeService, memoryStore } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { ownerTap, tapAnswer, tapConfirm } from "./owner-tap.ts";
+import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
 import { TeamEngine } from "../src/team/engine.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { findGuardGrant, SHIP_ACTION } from "../src/team/consent.ts";
@@ -45,6 +46,11 @@ async function setup(t: { after(fn: () => unknown): void }) {
   runtime.team = team;
   env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
   await harness.behavior.callRpc("teamSave", { enabled: true });
+  // The ship target is a task the lead runs; the plugin reads its head in the sandbox.
+  await insertShipTask(env, TASK, "home-web");
+  let head: string | null = HEAD_A;
+  answerHeads(env, () => head);
+  const setHead = (next: string | null) => { head = next; };
   const engine = team.engine;
   const lead = engine.store.list("member").find((m) => m.homeThreadId === "home-web") as Member;
   const rpc = <T>(method: string, input: unknown, caller?: { kind: "plugin"; pluginId: string }) =>
@@ -59,7 +65,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const grantOf = (askId: string) => engine.store.list("grant").find((g) => g.askId === askId);
   const guard = (reportedAt = new Date(Date.now() - 60_000).toISOString()) =>
     findGuardGrant(engine, { memberId: lead.id, actionClass: SHIP_ACTION, target: TASK, reportedAt });
-  return { harness, team, engine, lead, rpc, tray, grantOf, guard };
+  return { env, harness, team, engine, lead, rpc, tray, grantOf, guard, setHead };
 }
 
 test("a tap through the tray's UI handler is the owner's consent, bound to the ask, revision and option", async (t) => {
@@ -192,8 +198,10 @@ test("an older grant without a consent record: refused, one step to confirm agai
   assert.equal(reopened.state, "confirming");
   assert.equal(e.engine.store.get("grant", grant.id).status, "revoked");
   await assert.rejects(e.rpc("reconfirmAsk", { askId: ask.id, revision: reopened.revision }), /changed/, "used once");
-  const { confirmToken } = await e.rpc<{ confirmToken: string }>("openAskConfirm", { askId: ask.id, revision: reopened.revision });
-  await e.rpc("confirmAsk", { askId: ask.id, revision: reopened.revision, confirmToken });
+  // Opening the confirm reads the ship facts again, so the revision moves on.
+  const opened = await e.rpc<{ ask: Ask; confirmToken: string }>("openAskConfirm", { askId: ask.id, revision: reopened.revision });
+  assert.equal(opened.ask.work?.[0]?.repos[0]?.head, "a".repeat(40));
+  await e.rpc("confirmAsk", { askId: ask.id, revision: opened.ask.revision, confirmToken: opened.confirmToken });
   const fresh = e.engine.store.list("grant").find((g: Grant) => g.askId === ask.id && g.status === "active")!;
   assert.ok(grantConsented(fresh));
   assert.ok(e.guard().ok);

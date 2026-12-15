@@ -6,10 +6,12 @@
 // are never consent: none of them can create a confirmed grant. The grant
 // carries the owner's consent record (contract-consent.ts), which only the
 // tray's UI handler makes; team_grant_use reads the same record.
-import type { Ask, Grant, Member } from "../../contract-team.ts";
+import type { Ask, Grant, Member, RepoHead, ShipWork } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
-import type { Task } from "../store.ts";
+import type { Task, TaskStore } from "../store.ts";
+import { reviewState } from "../board.ts";
+import { sameHeads, shortSha } from "../review-heads.ts";
 import type { TeamEngine } from "./engine.ts";
 import { CONSENT } from "./instructions.ts";
 import { grantConsented } from "../../contract-consent.ts";
@@ -18,6 +20,75 @@ import { grantConsented } from "../../contract-consent.ts";
 export const SHIP_ACTION = "ship";
 
 const WAITING = ["answered", "verifying"];
+
+/**
+ * One task and one use: Team reads the task's head when the owner confirms,
+ * and the use must ship exactly that head. Anything else (several tasks or
+ * uses) is a standing grant: each use must ship the head the task's latest
+ * approving independent review recorded.
+ */
+export const perItem = (scope: { targets: readonly string[]; uses: number }) => scope.targets.length === 1 && scope.uses === 1;
+
+/** The head the task's latest approving review recorded (BoatService.settleReview), or why there's none. */
+export function reviewedHeads(store: Pick<TaskStore, "latestEvent">, taskId: string): { ok: true; reviewId: string; heads: RepoHead[] } | { ok: false; reason: string } {
+  const review = store.latestEvent(taskId, "review")?.text ?? null;
+  if (reviewState(review) !== "approve") return { ok: false, reason: "the task's latest independent review hasn't approved it" };
+  const reviewId = /^Review (\S+): /.exec(review!)?.[1];
+  const recorded = store.latestEvent(taskId, "review-head");
+  let parsed: { reviewId?: string; heads?: RepoHead[] | null; reason?: string | null } = {};
+  try {
+    parsed = recorded ? (JSON.parse(recorded.text) as typeof parsed) : {};
+  } catch {
+    parsed = {};
+  }
+  if (!reviewId || parsed.reviewId !== reviewId) return { ok: false, reason: "Harbormaster recorded no head for the task's latest approving review; request a new review" };
+  if (!parsed.heads?.length) return { ok: false, reason: `the task's latest approving review has no head to ship (${parsed.reason ?? "unknown"}); request a new review` };
+  return { ok: true, reviewId, heads: parsed.heads };
+}
+
+/** The head this use must ship: the confirm's (one task, one use) or the latest approving review's. */
+export function approvedHeads(store: Pick<TaskStore, "latestEvent">, grant: Grant, taskId: string): { ok: true; heads: RepoHead[]; source: string } | { ok: false; reason: string } {
+  if (perItem(grant)) {
+    const work = grant.work?.find((w) => w.taskId === taskId && w.source === "sandbox");
+    return work?.repos.length
+      ? { ok: true, heads: work.repos, source: "the owner confirmed" }
+      : { ok: false, reason: "the owner's Team grant has no confirmed head for it; raise a new ask" };
+  }
+  const reviewed = reviewedHeads(store, taskId);
+  return reviewed.ok ? { ok: true, heads: reviewed.heads, source: `its approving review ${reviewed.reviewId} recorded` } : reviewed;
+}
+
+/** What differs between the approved heads and the ones read now, for the refusal. */
+export function headChange(approved: readonly RepoHead[], now: readonly RepoHead[]): string {
+  const changed = approved.find((repo) => !now.some((other) => other.path === repo.path && other.head === repo.head && other.branch === repo.branch));
+  const current = changed ? now.find((other) => other.path === changed.path) : undefined;
+  return changed ? `approved ${shortSha(changed.head)}, now ${current ? shortSha(current.head) : "missing"}` : "its repositories changed";
+}
+
+/**
+ * A ship ask's facts for its confirm, read by the plugin: the task's title and
+ * base from Harbormaster, and its head from the sandbox (one task, one use) or
+ * from its latest approving review (a standing grant). Never the agent's text.
+ */
+export async function readShipWork(runtime: Pick<Runtime, "service">, ask: Ask): Promise<ShipWork[]> {
+  const scope = ask.scope!;
+  const readAt = new Date().toISOString();
+  const work: ShipWork[] = [];
+  for (const target of scope.targets) {
+    const task = runtime.service.store.get(target);
+    if (!task) throw new Error(`Harbormaster has no task ${target}, so this ask can't be confirmed`);
+    const baseBranch = task.baseBranch ?? "its base";
+    if (perItem(scope)) {
+      const heads = await runtime.service.readHeads(task);
+      if (!heads) throw new Error(`Couldn't read the commits of "${task.title}" in its sandbox. Resume it, then confirm again`);
+      work.push({ taskId: task.id, title: task.title, baseBranch, repos: heads, source: "sandbox", readAt });
+    } else {
+      const reviewed = reviewedHeads(runtime.service.store, task.id);
+      work.push({ taskId: task.id, title: task.title, baseBranch, repos: reviewed.ok ? reviewed.heads : [], source: "review", readAt });
+    }
+  }
+  return work;
+}
 
 /**
  * A grant the owner confirmed for this member, action class and exact target,
@@ -68,6 +139,8 @@ export function findGuardGrant(
       reason = "the owner's Team grant for it was approved before taps were checked in bb; the owner can confirm it again in bb with one tap";
       continue;
     }
+    // A standing grant binds each use to a reviewed head instead (approvedHeads).
+    if (!perItem(grant)) return { ok: true, grant, ask };
     if (input.reportedAt === null) {
       reason = "the task's latest turn hasn't been reported in this chat yet";
       continue;
@@ -128,10 +201,25 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, confirmed in the tray: ${grant.consent!.id})`,
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
-      const again = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, reportedAt: reportedAt(current) });
-      if (!again.ok || again.grant.id !== grant.id) {
-        throw new TaskError(`Not shipped: ${again.ok ? "the owner's Team grant changed" : again.reason}.`, "approval_required", scopedAskHint(member, task));
-      }
+      const recheck = () => {
+        const again = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, reportedAt: reportedAt(current) });
+        if (!again.ok || again.grant.id !== grant.id)
+          throw new TaskError(`Not shipped: ${again.ok ? "the owner's Team grant changed" : again.reason}.`, "approval_required", scopedAskHint(member, task));
+        return again.grant;
+      };
+      // The head this use may ship, and the head the plugin reads in the
+      // sandbox now. A mismatch spends nothing.
+      const approved = approvedHeads(runtime.service.store, recheck(), task.id);
+      if (!approved.ok) throw new TaskError(`Not shipped: ${approved.reason}. The grant's use wasn't spent.`, "approval_required", scopedAskHint(member, task));
+      const now = await runtime.service.readHeads(current);
+      if (!now) throw new TaskError("Not shipped: Harbormaster couldn't read the task's commits in its sandbox. The grant's use wasn't spent; try again.", "ship_check_failed");
+      if (!sameHeads(approved.heads, now))
+        throw new TaskError(
+          `Not shipped: the task's commits aren't the ones ${approved.source} (${headChange(approved.heads, now)}). The grant's use wasn't spent.`,
+          "approval_stale",
+          perItem(grant) ? scopedAskHint(member, task) : "Request a new review of these commits; once it approves, ship again under the same grant.",
+        );
+      recheck();
       engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
     },
     ran(evidence) {

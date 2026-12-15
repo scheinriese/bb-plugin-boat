@@ -119,6 +119,12 @@ switch (command) {
       print({ exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" });
       break;
     }
+    // The plugin's head read (src/review-heads.ts): headOutput, else one repo at "1…1".
+    if (script.includes("BOAT_HEAD")) {
+      const count = [...script.matchAll(/printf 'BOAT_HEAD /g)].length;
+      print({ exitCode: state.headExitCode ?? 0, stdout: state.headOutput ?? Array.from({ length: count }, (_, index) => `BOAT_HEAD ${index} ${state.head ?? "1".repeat(40)} ${"2".repeat(40)} boat/demo 2\n`).join(""), stderr: "" });
+      break;
+    }
     if (script.includes("BOAT_SHIP_SNAPSHOT")) {
       const count = [...script.matchAll(/printf 'BOAT_SHIP_SNAPSHOT /g)].length;
       print({ exitCode: state.shipSnapshotExitCode ?? 0, stdout: state.shipSnapshotOutput ?? Array.from({ length: count }, (_, index) => `BOAT_SHIP_SNAPSHOT ${index} ${"1".repeat(40)} ${"2".repeat(40)} boat/demo 2\n`).join(""), stderr: "" });

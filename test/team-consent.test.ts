@@ -87,10 +87,12 @@ test("the guard refuses expired, wrong-target, wrong-member, held, paused and st
   assert.equal(guard(engine, docs.id).ok, false);
   assert.equal(guard(engine, chief.id).ok, false);
   assert.equal(guard(engine, web.id, { actionClass: "destroy" }).ok, false);
-  // The work changed after the ask: a newer turn (a follow-up, or a conflict's
-  // rebase, even one that only touched CHANGELOG.md) needs a new approval.
-  assert.match(JSON.stringify(guard(engine, web.id, { reportedAt: "2026-12-15T09:30:00.000Z" })), /predates the task's latest turn/);
-  assert.equal(guard(engine, web.id, { reportedAt: null }).ok, false);
+  // Two uses make a standing grant: each use is bound to the head the task's
+  // latest approving review recorded, checked right before the push
+  // (approvedHeads), not to the report time. One task and one use keep the
+  // report rule (next test) and bind to the head read at the confirm.
+  assert.ok(guard(engine, web.id, { reportedAt: "2026-12-15T09:30:00.000Z" }).ok);
+  assert.ok(guard(engine, web.id, { reportedAt: null }).ok);
   // On hold: a grant can't be used before its notBefore.
   const grant = grantOf(engine, ask);
   engine.store.put("grant", { ...grant, notBefore: "2026-12-15T09:10:00.000Z", revision: grant.revision + 1 }, grant.revision);
@@ -142,7 +144,7 @@ test("nothing an agent can do confirms a grant: a choice waiting for confirm, a 
   const at = engine.at();
   engine.store.put("grant", {
     actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], expiresAt: "2026-12-16T09:00:00.000Z", uses: 1,
-    id: "g_forged", askId: open.id, status: "active", usesLeft: 1, notBefore: at, consent: null, revision: 0, createdAt: at, updatedAt: at,
+    id: "g_forged", askId: open.id, status: "active", usesLeft: 1, notBefore: at, consent: null, work: null, revision: 0, createdAt: at, updatedAt: at,
   });
   assert.match(JSON.stringify(guard(engine, web.id)), /wasn't confirmed by the owner/);
 });
