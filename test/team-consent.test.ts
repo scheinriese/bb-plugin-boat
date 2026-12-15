@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { memoryStore } from "./fakes.ts";
 import { TeamEngine } from "../src/team/engine.ts";
-import { findGuardGrant, scopedAskHint, SHIP_ACTION } from "../src/team/consent.ts";
+import { findGuardGrant, reportedAt, scopedAskHint, SHIP_ACTION } from "../src/team/consent.ts";
 import { CONSENT } from "../src/team/instructions.ts";
 import type { Ask, Grant, Member } from "../contract-team.ts";
 
@@ -54,7 +54,7 @@ function confirmInTray(engine: TeamEngine, ask: Ask): Ask {
 }
 
 const guard = (engine: TeamEngine, memberId: string, patch: Partial<Parameters<typeof findGuardGrant>[1]> = {}) =>
-  findGuardGrant(engine, { memberId, actionClass: SHIP_ACTION, target: TASK, workSince: WORK, ...patch });
+  findGuardGrant(engine, { memberId, actionClass: SHIP_ACTION, target: TASK, reportedAt: WORK, ...patch });
 
 const grantOf = (engine: TeamEngine, ask: Ask): Grant => engine.store.list("grant").find((g) => g.askId === ask.id)!;
 
@@ -88,8 +88,8 @@ test("the guard refuses expired, wrong-target, wrong-member, held, paused and st
   assert.equal(guard(engine, web.id, { actionClass: "destroy" }).ok, false);
   // The work changed after the ask: a newer turn (a follow-up, or a conflict's
   // rebase, even one that only touched CHANGELOG.md) needs a new approval.
-  assert.match(JSON.stringify(guard(engine, web.id, { workSince: "2026-12-15T09:30:00.000Z" })), /predates the task's latest turn/);
-  assert.equal(guard(engine, web.id, { workSince: null }).ok, false);
+  assert.match(JSON.stringify(guard(engine, web.id, { reportedAt: "2026-12-15T09:30:00.000Z" })), /predates the task's latest turn/);
+  assert.equal(guard(engine, web.id, { reportedAt: null }).ok, false);
   // On hold: a grant can't be used before its notBefore.
   const grant = grantOf(engine, ask);
   engine.store.put("grant", { ...grant, notBefore: "2026-12-15T09:10:00.000Z", revision: grant.revision + 1 }, grant.revision);
@@ -106,6 +106,21 @@ test("the guard refuses expired, wrong-target, wrong-member, held, paused and st
   assert.match(JSON.stringify(guard(engine, web.id)), /paused/);
   engine.saveMember(engine.store.get("member", web.id), { status: "active" });
   assert.equal(guard(engine, web.id).ok, false);
+});
+
+test("the work counts as changed from its report, not from when the poll saw the turn end", () => {
+  // The poll records finishedAt as the time it started, before an ask raised
+  // while the turn was still committing; the report always goes out after.
+  const finishedAt = "2026-12-15T08:59:00.000Z";
+  assert.equal(reportedAt({ finishedAt, notifiedAt: "2026-12-15T09:00:30.000Z" }), "2026-12-15T09:00:30.000Z");
+  assert.equal(reportedAt({ finishedAt, notifiedAt: null }), null, "not reported yet");
+  assert.equal(reportedAt({ finishedAt, notifiedAt: "2026-12-15T08:00:00.000Z" }), null, "the report was for an earlier turn");
+  assert.equal(reportedAt({ finishedAt: null, notifiedAt: null }), null, "running");
+  const { engine, web } = setup();
+  confirmInTray(engine, shipAsk(engine, web));
+  // Asked at 09:00, after the poll's finishedAt but before the turn was reported.
+  assert.match(JSON.stringify(guard(engine, web.id, { reportedAt: reportedAt({ finishedAt, notifiedAt: "2026-12-15T09:00:30.000Z" }) })), /predates the task's latest turn/);
+  assert.match(JSON.stringify(guard(engine, web.id, { reportedAt: null })), /hasn't been reported/);
 });
 
 test("nothing an agent can do confirms a grant: a choice waiting for confirm, a Contained answer or a forged record", () => {

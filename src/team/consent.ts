@@ -18,15 +18,16 @@ const WAITING = ["answered", "verifying"];
 
 /**
  * A grant the owner confirmed for this member, action class and exact target,
- * still usable now, from an ask raised after the work last changed. `workSince`
- * is when the task's latest turn finished: an ask from before it (a follow-up,
- * a conflict's rebase, even one that only touched CHANGELOG.md) doesn't cover
- * the new commits, exactly as the chat check requires a new OK after a newer
- * turn. Never consumes anything.
+ * still usable now, from an ask raised after the work last changed.
+ * `reportedAt` is when the task's latest turn was reported in its chat (see
+ * reportedAt below). An ask from before then (a follow-up, a conflict's rebase,
+ * even one that only touched CHANGELOG.md) doesn't cover the new commits,
+ * exactly as the chat check requires a new OK after a newer turn. Never
+ * consumes anything.
  */
 export function findGuardGrant(
   engine: TeamEngine,
-  input: { memberId: string; actionClass: string; target: string; workSince: string | null },
+  input: { memberId: string; actionClass: string; target: string; reportedAt: string | null },
 ): { ok: true; grant: Grant; ask: Ask } | { ok: false; reason: string } {
   // Times compare parsed: a scope's expiry keeps the format the asking agent wrote.
   const now = engine.now().getTime();
@@ -59,13 +60,27 @@ export function findGuardGrant(
       reason = "the Team grant for it wasn't confirmed by the owner";
       continue;
     }
-    if (input.workSince === null || !(time(ask.createdAt) >= time(input.workSince))) {
-      reason = "the owner's Team grant predates the task's latest turn, so it doesn't cover the commits now";
+    if (input.reportedAt === null) {
+      reason = "the task's latest turn hasn't been reported in this chat yet";
+      continue;
+    }
+    if (!(time(ask.createdAt) >= time(input.reportedAt))) {
+      reason = "the owner's Team grant predates the task's latest turn (it was asked for before that turn was reported), so it doesn't cover the commits now";
       continue;
     }
     return { ok: true, grant, ask };
   }
   return { ok: false, reason };
+}
+
+/**
+ * When the task's latest turn was reported in its chat; null while it runs or
+ * waits to be reported. Not finishedAt: the poll records that as the time the
+ * poll started, which can be earlier than an ask raised while the turn was
+ * still committing. The report goes out after the turn ended.
+ */
+export function reportedAt(task: Pick<Task, "finishedAt" | "notifiedAt">): string | null {
+  return task.finishedAt !== null && task.notifiedAt !== null && task.notifiedAt >= task.finishedAt ? task.notifiedAt : null;
 }
 
 /** The hint a blocked guard gives: raise a scoped Approve ask, never ask for a typed line. */
@@ -97,7 +112,7 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
   // that merely has work threaded here.
   const member = engine.store.list("member").find((m) => m.homeThreadId === threadId && m.status !== "archived");
   if (!member) return { ok: false, reason: chat.reason, hint: null };
-  const found = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, workSince: task.finishedAt });
+  const found = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, reportedAt: reportedAt(task) });
   if (!found.ok) return { ok: false, reason: `${chat.reason}, and ${found.reason}`, hint: scopedAskHint(member, task) };
   const { grant, ask } = found;
   return {
@@ -105,7 +120,7 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, confirmed in the tray)`,
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
-      const again = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, workSince: current.finishedAt });
+      const again = findGuardGrant(engine, { memberId: member.id, actionClass: SHIP_ACTION, target: task.id, reportedAt: reportedAt(current) });
       if (!again.ok || again.grant.id !== grant.id) {
         throw new TaskError(`Not shipped: ${again.ok ? "the owner's Team grant changed" : again.reason}.`, "approval_required", scopedAskHint(member, task));
       }

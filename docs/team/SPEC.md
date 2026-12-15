@@ -1128,7 +1128,10 @@ and the confirm step (§5.9), with Harbormaster's fresh checks.
    - was asked for after the work last changed (below).
 
 **Changed work.** A grant covers the work as it was when its ask was raised:
-the ask must be newer than the task's latest finished turn. This is the
+the task's latest turn must have been reported in its chat, and the ask must
+be newer than that report. (The report, not the turn's end: the poll records
+a turn's end as the time the poll started, which can be earlier than an ask
+raised while the turn was still committing.) This is the
 existing chat rule ("an OK given before a newer turn doesn't cover it",
 `changedSinceApproval`), which already has no exception for small changes.
 So a conflict's rebase, even one that only touched CHANGELOG.md, needs a new
