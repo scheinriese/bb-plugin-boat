@@ -7,6 +7,7 @@ import { replayDay } from "../test/fixtures/team-day";
 import { setTeamFixture } from "../test/fixtures/team-preview-sdk";
 export { heldFixture } from "./team-held-fixture";
 import type { TeamState } from "../contract-team";
+import { nativeAskText, nativeOption } from "../src/team/native-ask";
 const TRAY_MOMENTS: Record<string, string> = {
   "tray-0900": "09:00",
   "tray-receipt": "11:15",
@@ -85,6 +86,34 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
         readyAt: "2026-11-25T14:00:00Z",
       },
     ]);
+  if (scene === "tray") {
+    // Live-use regressions (fictional): a renamed lead keeps its project's
+    // box, and a native Harbormaster decision with a long question is adopted
+    // through the production mapping. Native decisions carry no due time;
+    // this one gets 14:00 only so the row shows "overdue" beside a long title.
+    const lead = engine.saveMember(
+      engine.store.list("member").find((m) => m.name === "Web app lead")!,
+      { name: "Web app project lead" },
+    );
+    const task =
+      "Fix the checkout total rounding and check every pricing layout on staging";
+    const question = `"${task}" hasn't shipped, and boat deletes its stopped sandbox in about 4 days. Ship it, or let it go?`;
+    engine.createAsk({
+      memberId: lead.id,
+      threadId: lead.homeThreadId,
+      verb: "Decide",
+      ...nativeAskText({ question, context: null, shortLabel: null }),
+      due: "2026-11-26T14:00:00Z",
+      options: ["Ship it", "Let it go"].map((label, i) => ({
+        id: String(i),
+        ...nativeOption(question, label),
+        tier: "confirm",
+      })),
+      secondary: "Not now",
+      confirmLabel: "Apply this project decision",
+      legacyDecisionId: "d_preview_stale",
+    });
+  }
   const state = fixture ?? engine.state();
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
