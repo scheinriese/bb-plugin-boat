@@ -246,6 +246,36 @@ test("lead replacement reconciles only pending receipts with the assignment, inc
   );
 });
 
+test("lead replacement moves a scope still waiting for the owner to the new lead and its chat", async (t) => {
+  const e = await setup(t);
+  const old = e.member();
+  const ask = e.team.engine.createAsk({
+    memberId: old.id,
+    verb: "Approve",
+    title: "Ship the sticky header",
+    unblocks: "Shipping",
+    secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_1a2b3c4d"], members: [old.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  assert.equal(ask.threadId, "old-lead");
+  e.store.addOrchestrator("new-lead", { id: "web", name: "Web" });
+  e.store.team
+    .db()
+    .prepare(
+      "UPDATE orchestrators SET created_at='2099-01-01T00:00:00Z' WHERE thread_id='new-lead'",
+    )
+    .run();
+  await e.team.prepare();
+  const lead = e.team.engine.store
+    .list("member")
+    .find((m) => m.homeThreadId === "new-lead")!;
+  const moved = e.team.engine.store.get("ask", ask.id);
+  assert.equal(moved.memberId, lead.id);
+  assert.deepEqual(moved.scope?.members, [lead.id], "the grant it makes is the new lead's");
+  assert.equal(moved.threadId, "new-lead", "it shows in the new lead's strip");
+});
+
 test("adopting a chief chat persists its actual project, refreshes moves, and rejects archived/invalid adoption before mutation", async (t) => {
   const e = await setup(t);
   await e.harness.behavior.callRpc("teamSave", {

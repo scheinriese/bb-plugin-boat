@@ -413,8 +413,21 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
           member &&
           member.id !== ask.memberId &&
           ["open", "confirming", "verifying"].includes(ask.state)
-        )
-          ask = engine.putAsk(ask, { memberId: member.id });
+        ) {
+          // A scope still waiting for the owner moves with its ask: the grant
+          // it makes is the new lead's, and the ask shows in the new lead's chat.
+          const old = memberById.get(ask.memberId);
+          const moves = ask.state !== "verifying";
+          ask = engine.putAsk(ask, {
+            memberId: member.id,
+            ...(moves && ask.scope
+              ? { scope: { ...ask.scope, members: ask.scope.members.map((id) => (id === ask.memberId ? member.id : id)) } }
+              : {}),
+            ...(moves && old?.homeThreadId && ask.threadId === old.homeThreadId && member.homeThreadId
+              ? { threadId: member.homeThreadId }
+              : {}),
+          });
+        }
         if (
           ask.taskId &&
           !["answered", "superseded", "withdrawn"].includes(ask.state)
