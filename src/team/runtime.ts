@@ -611,7 +611,7 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_answer_card",
-    "Record an explicit typed reply to one named ask. Unrelated messages are not answers. Locked actions wait for the user's confirm; this tool never returns a token.",
+    "Record an explicit typed reply to one named ask. Unrelated messages are not answers. Locked actions, and any answer that would make a grant, wait for the user's confirm in bb; this tool never returns a token or makes the user's consent.",
     z.object({
       askId: z.string(),
       revision: z.number().int(),
@@ -653,7 +653,7 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_grant_use",
-    "Consume a scoped, unexpired, single-use grant immediately before performing an approved action. Held sends cannot run early.",
+    "Consume a scoped, unexpired, single-use grant the user confirmed in bb, immediately before performing an approved action. Held sends cannot run early.",
     z.object({
       grantId: z.string(),
       actionClass: z.string(),

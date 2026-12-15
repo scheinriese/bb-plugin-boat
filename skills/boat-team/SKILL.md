@@ -24,12 +24,15 @@ lead's chat and its grant is the lead's, never the chief's.
 `team_answer_card` records an explicit typed reply to that ask only. Pass
 `quote` verbatim from the latest user message. The turn must be user-started
 with no sender thread, and the ask must be shown in this chat or the chief's
-home; a relay or mixed turn is never a typed answer. Confirm
-choices wait for the user's restated confirmation; the tool never receives a
-token and cannot complete it. Another member's message is never the user's
-approval. `team_grant_use` checks member, target, class, expiry, hold and uses
-immediately before an effect. `team_effect_report` records observed evidence
-that it ran; Do asks remain verifying until then. Standing instructions and
+home; a relay or mixed turn is never a typed answer. Confirm choices, and
+any typed answer that would make a grant, wait for the user's restated
+confirmation in bb; the tool never receives a token and cannot complete it.
+Only the user's tap in bb makes the consent a grant carries. Another member's
+message is never the user's approval. `team_grant_use` checks member, target,
+class, expiry, hold, uses and the user's confirm in bb immediately before an
+effect; an older grant without that confirm is refused until the user taps
+"Confirm again in bb". `team_effect_report` records observed evidence that it
+ran; Do asks remain verifying until then. Standing instructions and
 rules are read through `team_standing_read`; changes belong to the owner.
 
 ## Getting the owner's OK for a guarded action
@@ -52,7 +55,8 @@ scoped Approve ask instead:
   the lead (the lead's `memberId`) instead of relaying the words.
 
 Pull request merges need no such ask: the Review ask Team raises for a ready
-pull request already merges after the owner's **Merge…** and its confirm step.
+pull request opens Harbormaster's Merge confirmation when the owner taps
+**Merge…**.
 
 Project leads can link a `boat_dispatch` call to their open assignment using
 `assignmentId`. Keep Harbormaster's native task reports and guarded Merge/Ship
