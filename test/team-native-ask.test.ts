@@ -93,6 +93,36 @@ test("a short label wins, then the whole question, then its first sentence, then
     assert.doesNotMatch(text.title, /…$/);
 });
 
+test("a long single-sentence question names its task, Decide: <task>, before the generic fallback", () => {
+  const oneLong =
+    "Should the membership page show the yearly plan first when the visitor arrives from the pricing page and the membership is active";
+  const named = nativeAskText(decision(oneLong), "Fix the docs search index");
+  assert.equal(named.title, "Decide: Fix the docs search index");
+  assert.equal(named.unblocks, GENERIC_NATIVE_UNBLOCKS, "the title already names the task");
+  assert.equal(named.context, oneLong, "the full question is kept");
+  storable(named);
+  // A task too long for the title is bounded at a word boundary; the meta line names it in full.
+  const task =
+    "Fix the checkout total rounding and check every pricing layout on staging and on the docs site";
+  const long = nativeAskText(decision(oneLong), task);
+  assert.equal(
+    long.title,
+    "Decide: Fix the checkout total rounding and check every pricing layout on…",
+  );
+  assert.ok(long.title.length <= NATIVE_ASK_LIMITS.title);
+  assert.ok(task.startsWith(long.title.slice("Decide: ".length, -1)), "cut between words");
+  assert.equal(long.unblocks, task);
+  storable(long);
+  // A complete question, its first sentence or a short label still come first.
+  assert.equal(nativeAskText(decision("Variant A or B?"), "Fix the docs search index").title, "Variant A or B?");
+  assert.equal(
+    nativeAskText(decision(oneLong, { shortLabel: "Yearly plan first?" }), "Fix the docs search index").title,
+    "Yearly plan first?",
+  );
+  // No task known: the generic, complete fallback.
+  assert.equal(nativeAskText(decision(oneLong)).title, "Answer this project question");
+});
+
 test("abbreviations never end the first sentence, so a title can't look cut", () => {
   const cases: [string, string][] = [
     [

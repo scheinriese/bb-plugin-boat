@@ -39,8 +39,8 @@ function firstSentence(text: string) {
 
 /**
  * Bound stored text to the schema at a word boundary and mark the cut with an
- * ellipsis. Only for long bodies (context, effects, labels): titles never go
- * through here, they pick a complete wording that fits instead.
+ * ellipsis. For long bodies (context, effects, labels) and the task in a
+ * "Decide: <task>" title; never for a decision's own question as a title.
  */
 export function boundText(text: string, max: number) {
   if (text.length <= max) return text;
@@ -65,9 +65,10 @@ export interface NativeAskText {
 /**
  * Title, meta line and full text for an adopted decision. The title is the
  * first complete wording that fits: the decision's short label, a short form
- * of a known question, the question itself or its first sentence. The full
- * question stays in the context, for the tooltip, the accessible label and
- * the detail view; the native decision itself is never changed.
+ * of a known question, the question itself or its first sentence, then
+ * "Decide: <task>" when the asking task is known. The full question stays in
+ * the context, for the tooltip, the accessible label and the detail view; the
+ * native decision itself is never changed.
  */
 export function nativeAskText(
   decision: Pick<Decision, "question" | "context" | "shortLabel">,
@@ -83,6 +84,7 @@ export function nativeAskText(
       : []),
     question,
     firstSentence(question),
+    task && boundText(`Decide: ${task}`, NATIVE_ASK_LIMITS.title),
     FALLBACK_TITLE,
   ].find(fits(NATIVE_ASK_LIMITS.title))!;
   const line = oneLine(decision.context?.split("\n")[0]);
