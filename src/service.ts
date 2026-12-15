@@ -384,7 +384,9 @@ function trustText(trust: ChatTrust): string {
 }
 const USAGE_LIMIT_PATTERN =
   /usage limit|rate[ -]?limit|limit reached|quota|out of credits|credit balance|too many requests|\b429\b|hit your (usage )?limit/i;
-const LIMIT_NOTICE_PATTERN = /usage limit reached|hit your (usage )?limit|limit will reset|out of (extra )?usage|out of credits/i;
+// What a harness prints as a turn's whole answer when a limit stops it: "You've hit your session limit", "5-hour limit reached".
+const LIMIT_NOTICE_PATTERN =
+  /(usage|session|weekly|(\d+|five)-hour) limit reached|hit your (usage |session |weekly |(\d+|five)-hour )?limit|limit will reset|out of (extra )?usage|out of credits/i;
 const STALE_STARTING_MS = 20 * 60_000;
 
 function slug(text: string): string {
@@ -6423,7 +6425,12 @@ export class BoatService {
       (status === "finished" && text.length < 400 && LIMIT_NOTICE_PATTERN.test(text));
     if (limitHit) {
       if ((await this.settings()).relay.paidClaudeHeadless) await this.hooks.usageRefused?.(task.provider);
-      const switched = await this.failover(task, `${failedEvent?.error ?? ""}\n${text}`.trim(), failedEvent?.error ?? null);
+      const switched = await this.failover(
+        task,
+        `${failedEvent?.error ?? ""}\n${text}`.trim(),
+        // A harness notice that is the turn's whole answer is the provider's wording, so it may name the window; any other answer never does.
+        failedEvent?.error ?? (status === "finished" ? text : null),
+      );
       if (switched !== null) return true;
     }
     if (status === "failed") {

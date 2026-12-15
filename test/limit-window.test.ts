@@ -228,6 +228,13 @@ test("a chat that hits a limit: the history entry names the window too", async (
     assert.match(text, expected);
     assert.match(text, advice);
     assert.match(text, /in @thread:/);
+    // The [boat] notice to the orchestrator says the same.
+    env.chat.finish(env.chat.spawns.at(-1)!.threadId, REPORT);
+    await env.service.sweep();
+    const notice = notificationText([env.store.get(task.id)!], (id) => env.store.events(id, 30));
+    assert.match(notice, new RegExp(`\\nHanded over: ${expected.source.replace(/^\^/, "")}`));
+    assert.match(notice, advice);
+    assert.doesNotMatch(notice, new RegExp(error.slice(0, 20)));
   }
 });
 
@@ -330,4 +337,45 @@ test("a start that waits at a short window says it waits for the reset, not that
   );
   assert.ok(error instanceof TaskError && error.code === "agents_at_limit", String(error));
   assert.match(error.message, /^Claude is at 99% of its 5-hour limit \(resets \d\d:\d\d UTC\)\. This work will wait for the reset\.$/);
+});
+
+/** An answer without a report is looked at twice, 30 seconds apart: sweep, then sweep again later. */
+async function settled(env: ReturnType<typeof makeService>) {
+  await env.service.sweep();
+  const now = Date.now;
+  Date.now = () => now() + 31_000;
+  try {
+    await env.service.sweep();
+  } finally {
+    Date.now = now;
+  }
+}
+
+test("a harness limit notice that is the turn's whole answer hands the task over, with its window when it names one", async () => {
+  for (const [answer, expected] of [
+    ["You've hit your session limit", /^Claude hit a usage limit \(window unknown\); continued on Codex/],
+    ["You've hit your weekly limit", /^Claude reached its weekly limit; continued on Codex/],
+    ["5-hour limit reached", /^Claude reached its 5-hour limit; continued on Codex/],
+    ["Claude weekly limit reached", /^Claude reached its weekly limit; continued on Codex/],
+    ["You've hit your usage limit", /^Claude hit a usage limit \(window unknown\); continued on Codex/],
+  ] as const) {
+    const env = makeService();
+    const { task } = await env.service.launchTask(brief, 5_000);
+    env.boat.finish(task.conversationId!, answer);
+    await settled(env);
+    assert.equal(env.store.get(task.id)!.provider, "codex", answer);
+    const text = env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text;
+    assert.match(text, expected, answer);
+  }
+});
+
+test("a short ordinary answer that mentions a limit is not a limit notice", async () => {
+  for (const answer of ["Added a weekly limit setting.", "Moved the session limit check into middleware.", "Documented the 5-hour limit in the README."]) {
+    const env = makeService();
+    const { task } = await env.service.launchTask(brief, 5_000);
+    env.boat.finish(task.conversationId!, answer);
+    await settled(env);
+    assert.equal(env.store.get(task.id)!.provider, "claude", answer);
+    assert.equal(env.store.events(task.id, 30).some((event) => event.kind === "failover"), false, answer);
+  }
 });
