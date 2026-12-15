@@ -25,6 +25,10 @@
 - Merge confirmations only deduplicate for the same Team ask and revision.
   An incompatible request invalidates the pending confirmation and requires
   a fresh one, including when Team is enabled after a native request.
+- Team keeps the last observed needs-you count owner when reading bb's thread
+  list preference or plugin list fails. A transient error no longer brings
+  back the native nav badge beside Workbench's tile, which counted every ask
+  twice. Only a cold start with no successful read keeps the native count.
 
 ## 0.3.0 (release candidate, not tagged)
 

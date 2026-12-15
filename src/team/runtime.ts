@@ -55,25 +55,47 @@ export function isWorkbenchProvider(value: unknown): boolean {
 const isAutomaticThreadList = (value: unknown) =>
   value === undefined || value === null || value === "" || value === "__automatic__";
 /**
- * Whether Workbench draws the sidebar's thread list, so the chief's tile owns
- * the needs-you count and the native nav entry shows none. An explicit choice
- * decides; with bb's automatic default, an installed and enabled Workbench is
- * the list. Unreadable answers keep the native count.
+ * Who draws the sidebar's thread list, and whether that came from reads that
+ * all succeeded. An explicit choice decides; with bb's automatic default, an
+ * installed and enabled Workbench is the list. When a read fails, `workbench`
+ * is the best guess for a cold start and `observed` is false.
  */
-export async function detectWorkbench(bb: Runtime["bb"]): Promise<boolean> {
+export async function observeWorkbench(
+  bb: Runtime["bb"],
+): Promise<{ workbench: boolean; observed: boolean }> {
   const preferences = await Promise.resolve()
     .then(() => bb.sdk.system.uiPreferences.list())
     .catch(() => null);
   const value = preferences?.preferences["sidebar.threadListProvider"]?.value;
-  if (isWorkbenchProvider(value)) return true;
-  if (!isAutomaticThreadList(value)) return false;
+  if (isWorkbenchProvider(value)) return { workbench: true, observed: true };
+  if (!isAutomaticThreadList(value))
+    return { workbench: false, observed: true };
   const installed = await Promise.resolve()
     .then(() => bb.sdk.plugins.list())
     .catch(() => null);
-  return !!installed?.plugins.some(
-    (plugin) =>
-      plugin.id === WORKBENCH_PLUGIN_ID && plugin.enabled && plugin.app.hasApp,
-  );
+  return {
+    workbench: !!installed?.plugins.some(
+      (plugin) =>
+        plugin.id === WORKBENCH_PLUGIN_ID &&
+        plugin.enabled &&
+        plugin.app.hasApp,
+    ),
+    observed: !!preferences && !!installed,
+  };
+}
+/**
+ * Whether Workbench draws the sidebar's thread list, so the chief's tile owns
+ * the needs-you count and the native nav entry shows none. A failed read
+ * keeps the last owner observed by a successful one, so a transient error
+ * never brings the native count back beside Workbench's. Only a cold start
+ * with no successful read keeps the native count.
+ */
+export async function detectWorkbench(
+  bb: Runtime["bb"],
+  lastObserved: boolean | null = null,
+): Promise<boolean> {
+  const { workbench, observed } = await observeWorkbench(bb);
+  return observed || lastObserved === null ? workbench : lastObserved;
 }
 export const TEAM_TOOLS = [
   "team_directory",
@@ -100,6 +122,8 @@ export function createTeamRuntime(runtime: Runtime) {
     { initiator: string; senderThreadId: string | null; input: string }
   >();
   let workbench = false,
+    // The owner from the last read that fully succeeded; null until one does.
+    observedWorkbench: boolean | null = null,
     flushing: Promise<void> | null = null,
     preparing: Promise<void> | null = null;
   const mirror = createTeamMirror(runtime, engine);
@@ -119,7 +143,9 @@ export function createTeamRuntime(runtime: Runtime) {
     }
     if (preparing) return preparing;
     preparing = (async () => {
-      workbench = await detectWorkbench(bb);
+      const seen = await observeWorkbench(bb);
+      if (seen.observed) observedWorkbench = seen.workbench;
+      workbench = observedWorkbench ?? seen.workbench;
       const members = engine.store.list("member");
       let chief =
         members.find((m) => m.kind === "lead") ?? engine.enable("Nora", false);

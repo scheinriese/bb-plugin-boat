@@ -511,9 +511,73 @@ test("the native nav count steps aside whenever Workbench draws the thread list,
   assert.equal(await detectWorkbench(host(undefined, workbench(true))), true);
   assert.equal(await detectWorkbench(host("__automatic__", workbench(false))), false);
   assert.equal(await detectWorkbench(host("__automatic__", [])), false);
-  // Unreadable plugin state keeps the native count rather than hiding the only one.
+  // A cold start with unreadable plugin state keeps the native count rather than hiding the only one.
   assert.equal(await detectWorkbench(host("__automatic__", "fail")), false);
   assert.equal(await detectWorkbench(host("fail", workbench(true))), true);
+  // After a successful read, a failed one keeps the owner it observed.
+  assert.equal(await detectWorkbench(host("__automatic__", "fail"), true), true);
+  assert.equal(await detectWorkbench(host("fail", workbench(true)), false), false);
+  assert.equal(await detectWorkbench(host("fail", []), true), true);
+  // A read that succeeds always decides, whatever was seen before.
+  assert.equal(await detectWorkbench(host("__automatic__", []), true), false);
+  assert.equal(await detectWorkbench(host("__automatic__", workbench(true)), false), true);
+});
+
+test("a transient plugin-list failure keeps Workbench as the count owner instead of doubling the count", async (t) => {
+  const e = setup(t);
+  let preferences: "automatic" | "fail" = "automatic";
+  let plugins: "workbench" | "none" | "fail" = "workbench";
+  e.harness.sdk.stub("system.uiPreferences.list", async () => {
+    if (preferences === "fail") throw new Error("unavailable");
+    return {
+      preferences: {
+        "sidebar.threadListProvider": { value: "__automatic__", revision: 1 },
+      },
+    };
+  });
+  e.harness.sdk.stub("plugins.list", async () => {
+    if (plugins === "fail") throw new Error("unavailable");
+    return {
+      plugins:
+        plugins === "workbench"
+          ? [{ id: "workbench-sidebar", enabled: true, app: { hasApp: true } }]
+          : [],
+    };
+  });
+  const owner = async () =>
+    ((await e.harness.behavior.callRpc("teamState", null)) as TeamState)
+      .workbench;
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  assert.equal(e.team.workbench, true);
+  assert.equal(await owner(), true, "Workbench's tile owns the count");
+  plugins = "fail";
+  await e.team.prepare();
+  assert.equal(e.team.workbench, true, "a failed plugin list keeps Workbench");
+  assert.equal(await owner(), true, "so the native badge stays hidden");
+  preferences = "fail";
+  plugins = "none";
+  await e.team.prepare();
+  assert.equal(e.team.workbench, true, "an unreadable preference keeps it too");
+  preferences = "automatic";
+  await e.team.prepare();
+  assert.equal(e.team.workbench, false, "a successful read hands the count back");
+  plugins = "fail";
+  await e.team.prepare();
+  assert.equal(e.team.workbench, false, "and that owner survives a failure too");
+});
+
+test("a cold start with no successful read keeps the native count", async (t) => {
+  const e = setup(t);
+  e.harness.sdk.stub("system.uiPreferences.list", async () => ({
+    preferences: {
+      "sidebar.threadListProvider": { value: "__automatic__", revision: 1 },
+    },
+  }));
+  e.harness.sdk.stub("plugins.list", async () => {
+    throw new Error("unavailable");
+  });
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  assert.equal(e.team.workbench, false);
 });
 
 test("idle reports cannot escape the event listener, including after disabling Team", async (t) => {
