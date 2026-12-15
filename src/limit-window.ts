@@ -12,28 +12,52 @@ export interface LimitWindow {
   label: string | null;
   /** When the window resets (epoch ms) as the provider reported it; null: not reported. */
   resetsAt: number | null;
+  /** Read from the provider's error text, not from a structured window label: any structured window outranks it. */
+  inferred?: true;
 }
 
 export const UNKNOWN_WINDOW: LimitWindow = { kind: "unknown", label: null, resetsAt: null };
 
 const NAME: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
-/** What a provider's window label or error text says about the window ("5-hour limit", "Weekly limit", "session limit"). */
-export function classifyWindow(text: string | null | undefined, resetsAt: number | null = null): LimitWindow {
-  const value = text ?? "";
+/**
+ * The window a provider's structured label or key names: bb's rate-limit window
+ * label or providerKey ("5-hour limit", "five_hour_opus", "seven_day", "Weekly
+ * limit") or a usage reading's window label. Only ever call this on those, never
+ * on free text: an agent's own answer says "session", "weekly" and "24h" about
+ * other things.
+ */
+export function classifyWindow(label: string | null | undefined, resetsAt: number | null = null): LimitWindow {
+  const value = label ?? "";
   // The weekly limit wins when both are named: it's the one that keeps the agent out longest.
-  if (/week|7[-_ ]?day|seven[-_ ]?day/i.test(value)) return { kind: "weekly", label: null, resetsAt };
-  const hours = /\b(\d+|five)[-_ ]?(?:hours?|h)\b/i.exec(value);
+  if (/week|(?<![a-z\d])7[-_ ]?day|seven[-_ ]?day/i.test(value)) return { kind: "weekly", label: null, resetsAt };
+  const hours = /(?<![a-z\d])(\d+|five)[-_ ]?(?:hours?|h)(?![a-z])/i.exec(value);
   if (hours !== null) return { kind: "short", label: `${/^five$/i.test(hours[1]!) ? "5" : hours[1]}-hour`, resetsAt };
-  if (/\bsession\b/i.test(value)) return { kind: "short", label: "5-hour", resetsAt };
-  if (/daily|24[-_ ]?hour|1[-_ ]?day/i.test(value)) return { kind: "short", label: "daily", resetsAt };
+  // Claude's "session" window is its 5-hour one (the only session window either agent has).
+  if (/(?<![a-z])session(?![a-z])/i.test(value)) return { kind: "short", label: "5-hour", resetsAt };
+  if (/(?<![a-z])daily(?![a-z])/i.test(value)) return { kind: "short", label: "daily", resetsAt };
   return { kind: "unknown", label: null, resetsAt };
 }
 
-/** Merge what two sources know: the more specific window wins, a reported reset is kept. */
+/**
+ * The window a provider's error message names, only when it says so outright:
+ * "5-hour limit reached", "weekly limit". Anything vaguer ("try again in 2 days
+ * 3 hours", "session") stays unknown. Never pass an agent's own answer here.
+ */
+export function classifyProviderError(error: string | null | undefined): LimitWindow {
+  const value = error ?? "";
+  if (/(?<![a-z\d])weekly (?:usage )?limit/i.test(value)) return { kind: "weekly", label: null, resetsAt: null, inferred: true };
+  const hours = /(?<![a-z\d])(\d+|five)-hour (?:usage )?limit/i.exec(value);
+  if (hours !== null) return { kind: "short", label: `${/^five$/i.test(hours[1]!) ? "5" : hours[1]}-hour`, resetsAt: null, inferred: true };
+  return UNKNOWN_WINDOW;
+}
+
+const rank = (window: LimitWindow): number => (window.kind === "unknown" ? 0 : window.inferred ? 1 : 2);
+
+/** Merge what sources know: a structured window beats one read from error text, an earlier source wins a tie, a reported reset is kept. */
 export function mergeWindows(...windows: (LimitWindow | null | undefined)[]): LimitWindow {
   const known = windows.filter((window): window is LimitWindow => window != null);
-  const best = known.find((window) => window.kind !== "unknown") ?? known[0] ?? UNKNOWN_WINDOW;
+  const best = known.reduce((top, window) => (rank(window) > rank(top) ? window : top), known[0] ?? UNKNOWN_WINDOW);
   const resetsAt = best.resetsAt ?? known.find((window) => window.kind === best.kind && window.resetsAt !== null)?.resetsAt ?? null;
   return { ...best, resetsAt };
 }
@@ -75,11 +99,16 @@ export function limitHitText(provider: Provider, window: LimitWindow, now = Date
 /**
  * What the limit means for new work. A short window lifts by itself and leaves
  * the weekly limit alone, so nothing here moves routine work to the other
- * agent; only a spent weekly limit says new tasks can go elsewhere until it resets.
+ * agent; only a spent weekly limit says new tasks can go elsewhere until it
+ * resets, and for Claude that is another Claude account before Codex.
  */
 export function limitAdvice(provider: Provider, window: LimitWindow): string {
   const name = NAME[provider];
-  if (window.kind === "weekly") return `Its weekly limit ran out, so ${name} can't take new tasks until it resets. Consider sending new dispatches to ${NAME[provider === "claude" ? "codex" : "claude"]} until then.`;
+  if (window.kind === "weekly") {
+    // Claude first for all work: another Claude account before the Codex fallback.
+    if (provider === "claude") return `Its weekly limit ran out, so ${name} can't take new tasks on this account until it resets. Switch to another Claude account first (\`boat ai accounts claude-subscription\`, then \`boat ai switch claude-subscription <account>\`); use Codex only if no Claude account has room.`;
+    return `Its weekly limit ran out, so ${name} can't take new tasks until it resets. Consider sending new dispatches to Claude until then.`;
+  }
   if (window.kind === "short") return `Its weekly limit isn't affected, so new tasks can still use ${name} after the reset.`;
   return `Check \`bb boat relay status\` for its limits before treating ${name} as out.`;
 }

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { notificationText } from "../src/format.ts";
-import { classifyWindow, limitAdvice, limitHitText, readingText, resetClock } from "../src/limit-window.ts";
+import { UNKNOWN_WINDOW, classifyProviderError, classifyWindow, limitAdvice, limitHitText, mergeWindows, readingText, resetClock } from "../src/limit-window.ts";
 import { createLimitTracker, limitWindowFromErrorText, limitWindowFromTurnFailure } from "../src/limits.ts";
 import { applyLimitFlags, quotaLine, type AgentQuota, type Quotas } from "../src/quota.ts";
 import { TaskError } from "../src/service.ts";
@@ -36,13 +36,36 @@ test("a window's name comes from the provider's label or error text", () => {
   assert.equal(classifyWindow("5-hour limit").kind, "short");
   assert.equal(classifyWindow("5-hour limit").label, "5-hour");
   assert.equal(classifyWindow("five_hour").kind, "short");
-  assert.equal(classifyWindow("Your session limit was reached").kind, "short");
-  assert.equal(classifyWindow("Weekly limit").kind, "weekly");
-  assert.equal(classifyWindow("seven_day_opus").kind, "weekly");
+  // Structured keys with a suffix still match.
+  for (const key of ["five_hour_opus", "five_hour", "5h", "5-hour limit", "Opus 5-hour limit"]) assert.deepEqual([key, classifyWindow(key).kind, classifyWindow(key).label], [key, "short", "5-hour"]);
+  for (const key of ["seven_day", "seven_day_opus", "7-day limit", "Opus weekly limit", "Weekly limit"]) assert.deepEqual([key, classifyWindow(key).kind], [key, "weekly"]);
+  // "session" is Claude's 5-hour window, as a structured label.
+  assert.deepEqual([classifyWindow("Current session").kind, classifyWindow("Current session").label], ["short", "5-hour"]);
+  assert.equal(classifyWindow("Daily limit").label, "daily");
   assert.equal(classifyWindow("5-hour and weekly limits").kind, "weekly", "the weekly one keeps the agent out longest");
   assert.equal(classifyWindow("Usage limit").kind, "unknown");
-  assert.equal(classifyWindow("You've hit your usage limit.").kind, "unknown");
   assert.equal(classifyWindow(null).kind, "unknown");
+});
+
+test("the provider's error text names a window only outright, and ranks below structured data", () => {
+  assert.deepEqual(classifyProviderError("Claude 5-hour limit reached, resets at 5pm"), { kind: "short", label: "5-hour", resetsAt: null, inferred: true });
+  assert.equal(classifyProviderError("You've reached your weekly limit").kind, "weekly");
+  assert.equal(classifyProviderError("five-hour usage limit").label, "5-hour");
+  for (const text of [
+    "You've hit your usage limit.",
+    "You've hit your usage limit. Try again in 2 days 3 hours 12 minutes.",
+    "Your session ended: usage limit reached",
+    "I moved the session cookie handling into middleware.",
+    "Wrote the weekly digest job.",
+    "Cache TTL set to 24h.",
+    null,
+  ]) assert.equal(classifyProviderError(text).kind, "unknown", String(text));
+  const structured = { kind: "weekly" as const, label: null, resetsAt: 99 };
+  const inferred = classifyProviderError("5-hour limit reached");
+  assert.deepEqual(mergeWindows(inferred, structured), structured, "structured wins whatever the order");
+  assert.deepEqual(mergeWindows(structured, inferred), structured);
+  assert.equal(mergeWindows(inferred, UNKNOWN_WINDOW).kind, "short");
+  assert.equal(mergeWindows(UNKNOWN_WINDOW, inferred).kind, "short");
 });
 
 test("the wording per window, with and without a reset time", () => {
@@ -66,7 +89,11 @@ test("advice: a short window never moves work; only the weekly limit points to t
   const unknown = limitAdvice("codex", classifyWindow(null));
   assert.doesNotMatch(unknown, /Consider sending/);
   assert.match(unknown, /before treating Codex as out/);
-  assert.match(limitAdvice("claude", classifyWindow("Weekly limit")), /weekly limit ran out, so Claude can't take new tasks until it resets\. Consider sending new dispatches to Codex until then\./);
+  // Claude first: another Claude account before the Codex fallback.
+  const claudeWeekly = limitAdvice("claude", classifyWindow("Weekly limit"));
+  assert.match(claudeWeekly, /weekly limit ran out, so Claude can't take new tasks on this account until it resets\. Switch to another Claude account first \(`boat ai accounts claude-subscription`, then `boat ai switch claude-subscription <account>`\); use Codex only if no Claude account has room\./);
+  assert.doesNotMatch(claudeWeekly, /Consider sending/);
+  assert.match(limitAdvice("codex", classifyWindow("Weekly limit")), /Its weekly limit ran out, so Codex can't take new tasks until it resets\. Consider sending new dispatches to Claude until then\./);
 });
 
 test("bb's failed turn names the blocked window and its reset", () => {
@@ -82,6 +109,7 @@ test("bb's failed turn names the blocked window and its reset", () => {
   // A blocked window that names nothing stays unknown, with its reset.
   assert.deepEqual(limitWindowFromTurnFailure(failure([{ status: "blocked", resetsAtMs: at, label: null }]), now), { kind: "unknown", label: null, resetsAt: at });
   assert.equal(limitWindowFromTurnFailure({ errorInfo: { category: "billing" }, rateLimits: null }, now).kind, "unknown");
+  assert.equal(limitWindowFromTurnFailure(failure([{ status: "blocked", resetsAtMs: at, label: null, providerKey: "five_hour_opus" }]), now).label, "5-hour");
   assert.equal(limitWindowFromErrorText("Codex 5-hour limit reached").kind, "short");
   assert.equal(limitWindowFromErrorText("You've hit your usage limit").kind, "unknown");
 });
@@ -105,6 +133,13 @@ test("the tracker keeps which window ran out, and shows it only while the limit 
   await tracker.record("claude", now - HOUR, short);
   await tracker.record("claude", now + 9 * HOUR);
   assert.equal((await tracker.windows(now)).claude, undefined);
+  // Error text only fills in a window bb didn't name, and never replaces one it did.
+  await tracker.record("codex", now + 8 * HOUR, limitWindowFromErrorText("Codex weekly limit reached"));
+  assert.deepEqual((await tracker.windows(now)).codex, short);
+  await tracker.record("claude", now + 20 * HOUR, limitWindowFromErrorText("Claude weekly limit reached"));
+  assert.equal((await tracker.windows(now)).claude?.inferred, true);
+  await tracker.record("claude", now + 20 * HOUR, short);
+  assert.deepEqual((await tracker.windows(now)).claude, short);
   // A mark without a window first, then the name arrives for the same mark.
   await tracker.record("claude", now + 12 * HOUR, short);
   assert.deepEqual((await tracker.windows(now)).claude, short);
@@ -157,7 +192,8 @@ test("weekly limit: the entry and the notice say weekly and point new dispatches
   const { entry, notice, reset } = await headlessHandover("weekly");
   for (const text of [entry, notice]) {
     assert.match(text, new RegExp(`Claude reached its weekly limit \\(resets ${reset}\\); continued on Codex`));
-    assert.match(text, /Its weekly limit ran out, so Claude can't take new tasks until it resets\. Consider sending new dispatches to Codex until then\./);
+    assert.match(text, /Its weekly limit ran out, so Claude can't take new tasks on this account until it resets\. Switch to another Claude account first \(`boat ai accounts claude-subscription`, then `boat ai switch claude-subscription <account>`\); use Codex only if no Claude account has room\./);
+    assert.doesNotMatch(text, /Consider sending/);
   }
 });
 
@@ -180,18 +216,70 @@ test("the window in the provider's own error text counts when no usage reading h
 test("a chat that hits a limit: the history entry names the window too", async () => {
   for (const [error, expected, advice] of [
     ["Claude 5-hour limit reached, resets at 5pm", /^Claude reached its 5-hour limit; continued on Codex/, /Its weekly limit isn't affected/],
-    ["Claude weekly limit reached", /^Claude reached its weekly limit; continued on Codex/, /Consider sending new dispatches to Codex until then/],
+    ["Claude weekly limit reached", /^Claude reached its weekly limit; continued on Codex/, /Switch to another Claude account first/],
     ["Claude usage limit reached", /^Claude hit a usage limit \(window unknown\); continued on Codex/, /Check `bb boat relay status`/],
   ] as const) {
     const env = makeService({ chat: true });
     const { task } = await env.service.launchTask({ ...brief, tier: "review", role: "custom", title: "Audit" }, 5_000);
     await env.service.sweep();
-    env.chat.finish(task.threadId!, error, "error");
-    await env.service.sweep();
+    env.chat.finish(task.threadId!, "", "error");
+    await env.service.syncChatThread(task.threadId!, { kind: "failed", error });
     const text = env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text;
     assert.match(text, expected);
     assert.match(text, advice);
     assert.match(text, /in @thread:/);
+  }
+});
+
+// The agent's own answer says "session", "weekly" and "24h" about other things; it never names the window.
+const ANSWERS = [
+  "I moved the session cookie handling into middleware.",
+  "Wrote the weekly digest job.",
+  "Cache TTL set to 24h.",
+  "Retries back off for 5 hours, then give up.",
+];
+
+test("a headless turn's answer never names the window", async () => {
+  for (const answer of ANSWERS) {
+    const env = makeService();
+    const { task } = await env.service.launchTask(brief, 5_000);
+    env.boat.finish(task.conversationId!, answer, "failed", "Claude usage limit reached");
+    await env.service.sweep();
+    const text = env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text;
+    assert.match(text, /^Claude hit a usage limit \(window unknown\); continued on Codex/, answer);
+    assert.doesNotMatch(text, /isn't affected|weekly limit ran out/, answer);
+  }
+});
+
+test("a provider error that only gives a countdown leaves the window unknown", async () => {
+  const env = makeService();
+  const { task } = await env.service.launchTask({ ...brief, provider: "codex" }, 5_000);
+  env.boat.finish(task.conversationId!, "", "failed", "You've hit your usage limit. Try again in 2 days 3 hours 12 minutes.");
+  await env.service.sweep();
+  const text = env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text;
+  assert.match(text, /^Codex hit a usage limit \(window unknown\); continued on Claude/);
+  assert.doesNotMatch(text, /3-hour|isn't affected/);
+});
+
+test("a structured window outranks the provider's error text", async () => {
+  const quotas = meter();
+  const env = makeService({ quotas });
+  const { task } = await env.service.launchTask(brief, 5_000);
+  quotas.set("claude", claudeAt("weekly", 100).quota);
+  env.boat.finish(task.conversationId!, "", "failed", "Claude 5-hour limit reached");
+  await env.service.sweep();
+  assert.match(env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text, /^Claude reached its weekly limit \(resets /);
+});
+
+test("a chat's answer never names the window either", async () => {
+  for (const answer of ANSWERS) {
+    const env = makeService({ chat: true });
+    const { task } = await env.service.launchTask({ ...brief, tier: "review", role: "custom", title: "Audit" }, 5_000);
+    await env.service.sweep();
+    env.chat.finish(task.threadId!, answer, "error");
+    await env.service.syncChatThread(task.threadId!, { kind: "failed", error: "Claude usage limit reached" });
+    const text = env.store.events(task.id, 30).filter((event) => event.kind === "failover").at(-1)!.text;
+    assert.match(text, /^Claude hit a usage limit \(window unknown\); continued on Codex/, answer);
   }
 });
 

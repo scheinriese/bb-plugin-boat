@@ -3,7 +3,7 @@
 // counts as full until the window resets, whatever the usage readings say.
 // This is what keeps the relay from moving work onto an agent that's out,
 // even when no usage source knows that agent.
-import { classifyWindow, type LimitWindow } from "./limit-window.ts";
+import { classifyProviderError, classifyWindow, type LimitWindow } from "./limit-window.ts";
 import type { Provider } from "./store.ts";
 
 /** Without a reset time, a limit is assumed to last this long (a session window). */
@@ -68,11 +68,12 @@ export function createLimitTracker(kv: KvStore): LimitTracker {
       const later = (flags[provider] ?? 0) < until;
       // What the earlier, still-live mark said (an expired one says nothing).
       const held = (flags[provider] ?? 0) > Date.now() ? windows[provider] : undefined;
-      const named = window !== undefined && window.kind !== "unknown";
-      // The same mark again only adds a window nobody named yet.
-      if (!later && !(named && (held === undefined || held.kind === "unknown"))) return;
-      // A window the provider named wins; a later mark that names none (an estimate) keeps what was said.
-      const next = named ? window : held;
+      const power = (value: LimitWindow | undefined) => (value === undefined || value.kind === "unknown" ? 0 : value.inferred ? 1 : 2);
+      // A structured window beats one read from error text. A later mark of the same strength is the newer
+      // failure's; the same mark again only adds a window nobody named yet; a later mark that names none keeps what was said.
+      const better = power(window) > power(held) || (later && power(window) > 0 && power(window) === power(held));
+      if (!later && !better) return;
+      const next = better ? window : held;
       if (later) {
         flags[provider] = until;
         cache = flags;
@@ -129,15 +130,16 @@ export function limitWindowFromTurnFailure(event: TurnFailure, now = Date.now())
     .filter((window) => typeof window.resetsAtMs === "number" && window.resetsAtMs > now)
     .sort((a, b) => (b.resetsAtMs as number) - (a.resetsAtMs as number));
   const chosen = timed[0] ?? blocked[0];
-  if (chosen === undefined) return classifyWindow(event.rateLimits?.reachedReason ?? null);
+  const reached = classifyProviderError(event.rateLimits?.reachedReason ?? null);
+  if (chosen === undefined) return reached;
   const reset = typeof chosen.resetsAtMs === "number" && chosen.resetsAtMs > now ? chosen.resetsAtMs : null;
   const named = classifyWindow(`${chosen.label ?? ""} ${chosen.providerKey ?? ""}`, reset);
-  return named.kind !== "unknown" ? named : { ...classifyWindow(event.rateLimits?.reachedReason ?? null, reset), resetsAt: reset };
+  return named.kind !== "unknown" ? named : { ...reached, resetsAt: reset };
 }
 
-/** The window a limit's error text names ("5-hour limit reached", "weekly limit"); a reset time in prose isn't read. */
+/** The window a provider's error text names outright ("5-hour limit reached", "weekly limit"); a reset time in prose isn't read. */
 export function limitWindowFromErrorText(error: string | null | undefined): LimitWindow {
-  return classifyWindow(error ?? null);
+  return classifyProviderError(error);
 }
 
 /** thread.failed only carries the error text: a limit when it says so. */

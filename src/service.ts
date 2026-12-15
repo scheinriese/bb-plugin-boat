@@ -1,4 +1,4 @@
-import { UNKNOWN_WINDOW, classifyWindow, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
+import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -6245,7 +6245,7 @@ export class BoatService {
       const reason = hint?.error?.trim() || (fresh ? text.trim().split("\n").at(-1) ?? "" : "");
       const disconnected=task.sandboxProvider==="ownmac" && /disconnect|offline|unreachable|connection (?:lost|closed)|host.*(?:lost|gone)/i.test(reason);
       if (disconnected) await this.tellOwnMacDisconnect(task);
-      if (!disconnected && USAGE_LIMIT_PATTERN.test(`${hint?.error ?? ""}\n${fresh ? text : ""}`) && (await this.chatFailover(task, reason || "usage limit"))) return true;
+      if (!disconnected && USAGE_LIMIT_PATTERN.test(`${hint?.error ?? ""}\n${fresh ? text : ""}`) && (await this.chatFailover(task, reason || "usage limit", hint?.error ?? null))) return true;
       // A provider Bad Request right after a steer: one automatic retry, and no notice while it runs.
       const retry = disconnected ? "none" : await this.retryAfterSteer(task, now);
       if (retry === "retried") return true;
@@ -6312,22 +6312,25 @@ export class BoatService {
     return reading === undefined ? `${AGENT_NAME[provider]} is near a usage limit (window unknown)` : readingText(provider, reading);
   }
 
-  /** Which window an agent ran out: the failure's own text first, then what bb's failure events and the usage readings say. */
-  private async limitWindowOf(provider: Provider, reason: string): Promise<LimitWindow> {
+  /**
+   * Which window an agent ran out: what bb's failure events and the usage readings say, then the
+   * provider's own error text if it names the window outright. Never the agent's answer.
+   */
+  private async limitWindowOf(provider: Provider, providerError: string | null): Promise<LimitWindow> {
     const reading = (await this.hooks.quotas?.read().catch(() => undefined))?.get(provider);
     const known = reading !== undefined && (reading.blockedUntil !== undefined || reading.usedPercent >= 100) ? readingWindow(reading) : UNKNOWN_WINDOW;
-    return mergeWindows(classifyWindow(reason.slice(0, 1000)), known);
+    return mergeWindows(known, classifyProviderError(providerError?.slice(0, 1000)));
   }
 
   /** A worker chat hit a usage limit: the other agent continues in a new chat in the same workspace. */
-  private async chatFailover(task: Task, reason: string): Promise<boolean> {
+  private async chatFailover(task: Task, reason: string, providerError: string | null): Promise<boolean> {
     if (!this.canAutomaticallyFailover(task)) return false;
     const settings = await this.settings();
     // With one agent there's nobody to hand over to.
     if (!settings.autoFailover || onlyAgent(settings.agents) !== null) return false;
     if (this.store.events(task.id, 1).at(-1)?.kind === "failover") return false;
     const next: Provider = task.provider === "claude" ? "codex" : "claude";
-    const window = await this.limitWindowOf(task.provider, reason);
+    const window = await this.limitWindowOf(task.provider, providerError);
     if (settings.relay.paidClaudeFallback) {
       try { await this.assertSubscriptionRoom(next, { settings, runner: "chat", projectId: task.boatProject, repo: task.repo }); } catch { return false; }
     }
@@ -6420,7 +6423,7 @@ export class BoatService {
       (status === "finished" && text.length < 400 && LIMIT_NOTICE_PATTERN.test(text));
     if (limitHit) {
       if ((await this.settings()).relay.paidClaudeHeadless) await this.hooks.usageRefused?.(task.provider);
-      const switched = await this.failover(task, `${failedEvent?.error ?? ""}\n${text}`.trim());
+      const switched = await this.failover(task, `${failedEvent?.error ?? ""}\n${text}`.trim(), failedEvent?.error ?? null);
       if (switched !== null) return true;
     }
     if (status === "failed") {
@@ -6480,14 +6483,14 @@ export class BoatService {
    * The agent hit a subscription usage limit: continue the same conversation
    * with the other agent (boat hands over the transcript). One switch per turn.
    */
-  private async failover(task: Task, reason: string): Promise<Task | null> {
+  private async failover(task: Task, reason: string, providerError: string | null): Promise<Task | null> {
     if (!this.canAutomaticallyFailover(task)) return null;
     const settings = await this.settings();
     if (!settings.autoFailover || onlyAgent(settings.agents) !== null || task.sandboxId === null || task.conversationId === null) return null;
     const last = this.store.events(task.id, 1).at(-1);
     if (last?.kind === "failover") return null;
     const next: Provider = task.provider === "claude" ? "codex" : "claude";
-    const window = await this.limitWindowOf(task.provider, reason);
+    const window = await this.limitWindowOf(task.provider, providerError);
     if (settings.relay.paidClaudeFallback) {
       try { await this.assertSubscriptionRoom(next, { settings, runner: "boat", projectId: task.boatProject, repo: task.repo }); } catch { return null; }
     }

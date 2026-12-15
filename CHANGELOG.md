@@ -15,7 +15,10 @@
   after the reset." When the provider doesn't name the window, they say
   "window unknown" instead of implying the agent is out. The advice to send new
   dispatches to the other agent now appears only when the weekly limit is the
-  one that ran out.
+  one that ran out, and for Claude it first suggests switching to another
+  Claude account before using Codex. The window comes from the provider's own
+  window labels and error text, never from the agent's answer. The weekly pace
+  advice also keeps Claude first.
 - Restore typecheck compatibility with plugin SDK 0.6.205 while retaining
   support for 0.6.104, 0.6.132 and 0.6.157. Keep context card headings and
   dispatch wait timing compatible with older bb releases, preserve the
