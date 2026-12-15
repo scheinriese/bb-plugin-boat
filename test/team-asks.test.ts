@@ -634,6 +634,7 @@ test("an approved ship that failed after using its approval says why on its rece
   const html = render.renderStrip(engine.state(), "home-api-lead", now.getTime() + 2_000);
   assert.match(html, /failed 10:00: its commits conflict with the latest main · the approval&#x27;s use was spent; ask again/);
   assert.doesNotMatch(html, /waiting to run/);
+  assert.match(html, /class="team-receipt team-receipt-row" data-failed=""/, "a warning, not a check mark");
 });
 
 test("a held ship and a held merge count down with Cancel, in their own words", () => {

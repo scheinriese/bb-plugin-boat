@@ -501,11 +501,16 @@ function AskReceipt({
   const held = isHeldSend(ask, grants);
   const seconds = heldSeconds(ask, now, grants);
   const source = answerSource(ask.answer);
+  const failed = !held && !ask.after.ranAt && !!ask.after.failure;
   return (
     <>
-      <div className="team-receipt team-receipt-row" data-held={held ? "" : undefined}>
+      <div
+        className="team-receipt team-receipt-row"
+        data-held={held ? "" : undefined}
+        data-failed={failed ? "" : undefined}
+      >
         <Icon
-          name={held ? "Clock" : "Check"}
+          name={held ? "Clock" : failed ? "TriangleAlert" : "Check"}
           className="team-receipt-icon size-3.5"
         />
         <div className="team-receipt-text">

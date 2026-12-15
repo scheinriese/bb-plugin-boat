@@ -355,6 +355,9 @@
 .team-receipt[data-held] .team-receipt-icon {
   color: var(--tt-secondary);
 }
+.team-receipt[data-failed] .team-receipt-icon {
+  color: var(--tt-amber);
+}
 .team-receipt-text {
   display: flex;
   flex-direction: column;
