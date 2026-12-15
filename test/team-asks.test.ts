@@ -12,6 +12,7 @@ import { TeamEngine } from "../src/team/engine.ts";
 import { replayDay } from "./fixtures/team-day.ts";
 import type { TeamState } from "../contract-team.ts";
 import {
+  askFullText,
   askMeta,
   compareAsks,
   designedFace,
@@ -19,6 +20,7 @@ import {
   trayModel,
   unblocksText,
 } from "../web/team-asks-logic.ts";
+import { nativeAskText, nativeOption } from "../src/team/native-ask.ts";
 
 const temporary = mkdtempSync(join(process.cwd(), ".team-asks-"));
 after(() => rmSync(temporary, { recursive: true, force: true }));
@@ -261,6 +263,105 @@ test("each row wears its asker's own face, a specific meta line and the full tit
   assert.equal(unblocksText({ ...k1, unblocks: "PR review on staging" }), "PR review on staging");
   assert.equal(unblocksText({ ...k1, unblocks: "Scout's job search" }), "Scout's job search", "names keep their capital");
   assert.equal(unblocksText({ ...k1, unblocks: "Shipping the checkout fix" }), "shipping the checkout fix");
+});
+
+/** A renamed Web app lead asking about a stale sandbox, adopted the way the mirror adopts it. */
+function withNativeDecision(context: string | null = null) {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(
+    memoryStore().team,
+    () => {},
+    () => now,
+  );
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.saveMember(
+    engine.syncLead({
+      threadId: "home-web-app-lead",
+      projectId: "web",
+      bbProjectId: "proj_web",
+      projectName: "Web app",
+    }),
+    { name: "Web app project lead" },
+  );
+  const task =
+    "Fix the checkout total rounding and check every pricing layout on staging";
+  const question = `"${task}" hasn't shipped, and boat deletes its stopped sandbox in about 4 days. Ship it, or let it go?`;
+  const ask = engine.createAsk({
+    memberId: lead.id,
+    threadId: "task-chat",
+    verb: "Decide",
+    ...nativeAskText({ question, context, shortLabel: null }),
+    options: ["Ship it", "Let it go"].map((label, i) => ({
+      id: String(i),
+      ...nativeOption(question, label),
+      tier: "confirm",
+    })),
+    secondary: "Not now",
+    confirmLabel: "Apply this project decision",
+    legacyDecisionId: "d_stale",
+  });
+  return { state: engine.state(), ask, lead, task, question };
+}
+/** React's attribute escaping. */
+const attr = (text: string) =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#x27;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+
+test("an adopted decision's row: a concise title on one line, its full question on hover and as the label", () => {
+  const context = "Checking the checkout fix on staging before the sandbox expires.";
+  const { state, ask, task, question } = withNativeDecision(context);
+  const html = render.renderTray(state, at("09:00"));
+  assert.ok(
+    html.includes(`<span class="team-ask-title">Ship: ${task}</span>`),
+    "the title is the concise form",
+  );
+  assert.ok(!html.includes("hasn'</"), "never the observed mid-word cut");
+  const full = `${question}\n\n${context}`;
+  assert.equal(askFullText(ask), full);
+  assert.ok(html.includes(`<h3 title="${attr(full)}">`), "the full question is the tooltip");
+  assert.ok(html.includes(`aria-label="${attr(full)}"`), "and the accessible label");
+  assert.match(
+    html,
+    />Web app project lead · checking the checkout fix on staging before the sandbox expires</,
+    "a specific 12/16 meta line from the decision's context",
+  );
+  assert.doesNotMatch(html, /unblocks Continuing|unblocks continuing|Continuing the project work/);
+  const bare = withNativeDecision();
+  assert.equal(
+    askMeta(bare.ask, bare.lead),
+    "Web app project lead · boat deletes its stopped sandbox in about 4 days",
+    "without a context line, the stale sandbox's own deadline",
+  );
+  const strip = render.renderStrip(state, "task-chat", at("09:00"));
+  assert.ok(strip.includes(`aria-label="Needs you: ${attr(full)}"`), "the strip keeps the full question too");
+  assert.ok(strip.includes(`title="${attr(full)} · Web app project lead"`));
+  // Asks Team writes itself keep their title as the full text.
+  const own = withAsks(1).asks[0];
+  assert.equal(askFullText(own), own.title);
+
+  const css = readFileSync("web/team-asks.css", "utf8");
+  const rule = (selector: string) => {
+    const start = css.indexOf(`${selector} {`);
+    assert.ok(start >= 0, selector);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  assert.match(rule(".team-ask-tray .team-ask h3"), /white-space: nowrap;/);
+  assert.match(rule(".team-ask-tray .team-ask h3"), /width: 0;\s*min-width: 100%;/, "a long title never widens a narrow pane");
+  assert.match(rule(".team-ask-tray .team-ask-heading p"), /width: 0;\s*min-width: 100%;/);
+  assert.doesNotMatch(rule(".team-ask-tray .team-ask h3"), /overflow-wrap: anywhere/);
+  assert.match(rule(".team-ask-tray .team-ask-title"), /overflow: hidden;\s*text-overflow: ellipsis;/, "one line, CSS ellipsis");
+  assert.match(rule(".team-ask-tray .team-ask h3 .team-due"), /flex-shrink: 0;/, "the due part always shows");
+  assert.match(rule(".team-ask-tray .team-ask-heading p"), /white-space: nowrap;\s*overflow: hidden;\s*text-overflow: ellipsis;/);
+  for (const file of ["web/team.tsx", "web/team-asks-logic.ts", "src/team/mirror.ts"])
+    assert.doesNotMatch(
+      readFileSync(file, "utf8"),
+      /(title|question)(\.trim\(\))?\.slice\(0, ?80\)/,
+      `${file} never cuts a title by characters`,
+    );
 });
 
 test("a receipt stays 10 s in place while the other rows remain answerable, followed by the Next line's real count", () => {

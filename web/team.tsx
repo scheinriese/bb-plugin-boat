@@ -24,6 +24,7 @@ import {
   type Assignment,
 } from "../contract-team";
 import {
+  askFullText,
   askMeta,
   askSurfaceRole,
   designedFace,
@@ -490,7 +491,7 @@ export function AskView({
   const dueText = answered ? null : dueLabel(ask, now);
   if (answered && (surface === "tray" || surface === "today"))
     return (
-      <article className="team-ask" data-state="answered" aria-label={ask.title}>
+      <article className="team-ask" data-state="answered" aria-label={askFullText(ask)}>
         <AskReceipt ask={ask} member={member} actions={actions} now={now} />
         {actions.notice && (
           <p role="status" className="team-notice">
@@ -500,12 +501,12 @@ export function AskView({
       </article>
     );
   return (
-    <article className="team-ask" data-state={ask.state} aria-label={ask.title}>
+    <article className="team-ask" data-state={ask.state} aria-label={askFullText(ask)}>
       <div className="team-ask-heading">
         <TeamAvatar name={member?.name ?? "Team"} member={member} />
         <div className="min-w-0 flex-1">
-          <h3>
-            {ask.title}
+          <h3 title={askFullText(ask)}>
+            <span className="team-ask-title">{ask.title}</span>
             {dueText && (
               <span
                 className="team-due"
@@ -516,7 +517,9 @@ export function AskView({
               </span>
             )}
           </h3>
-          <p className={answered ? "hidden" : ""}>{askMeta(ask, member)}</p>
+          <p className={answered ? "hidden" : ""} title={askMeta(ask, member)}>
+            {askMeta(ask, member)}
+          </p>
         </div>
       </div>
 
@@ -583,11 +586,11 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
       <div
         className="team-strip-row"
         role="group"
-        aria-label={`Needs you: ${ask.title}`}
+        aria-label={`Needs you: ${askFullText(ask)}`}
       >
         <span className="team-dot" aria-hidden="true" />
         <span className="team-strip-label">needs you</span>
-        <span className="team-strip-text" title={`${ask.title} · ${meta}`}>
+        <span className="team-strip-text" title={`${askFullText(ask)} · ${meta}`}>
           <span className="team-strip-title">{ask.title}</span>
           <span
             className="team-strip-meta"

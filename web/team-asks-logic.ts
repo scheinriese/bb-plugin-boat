@@ -155,10 +155,24 @@ export function unblocksText(ask: Ask): string | null {
   if (!text || GENERIC_UNBLOCKS.has(text.toLowerCase())) return null;
   return /^[A-Z][a-z]*ing\b/.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
 }
+/**
+ * The row's 12/16 meta line. An adopted Harbormaster decision carries its own
+ * context line (or its task) rather than an unblock phrase, so it reads
+ * "<asker> · <line>".
+ */
 export function askMeta(ask: Ask, member: Member | undefined) {
   const what = unblocksText(ask);
   const who = member?.name ?? "Team";
-  return what ? `${who} · unblocks ${what}` : who;
+  if (!what) return who;
+  return ask.legacyDecisionId ? `${who} · ${what}` : `${who} · unblocks ${what}`;
+}
+/**
+ * The ask's full wording, for its tooltip and accessible label: an adopted
+ * decision's whole question and context line, else its title (asks Team
+ * writes itself are never shortened).
+ */
+export function askFullText(ask: Ask) {
+  return (ask.legacyDecisionId && ask.context.trim()) || ask.title;
 }
 
 /** The designed H3 faces, keyed as in docs/team/design/avatars. */

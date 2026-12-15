@@ -40,6 +40,10 @@
   sandbox deadline, never "Continuing the project work". Asks adopted
   earlier are rewritten once while still open; their options, answers and
   grants are unchanged, and a tap on the old wording is refused as stale.
+- Tray titles stay on one 13/18 line and end in a CSS ellipsis, with the due
+  part always visible; the meta line is one 12/16 line. The full wording of an
+  adopted decision (its question and context line) is the row's tooltip and
+  accessible label on the tray, Today and the strip.
 
 ## 0.3.0 (release candidate, not tagged)
 

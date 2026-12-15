@@ -173,12 +173,27 @@
   margin: 0;
   background: none;
 }
+/* One line: the title ends in an ellipsis (full text on hover), the due part
+   always shows. Width 0 with min-width 100% fills the row without letting a
+   long title widen a narrow pane. */
 .team-ask-tray .team-ask h3 {
+  display: flex;
+  width: 0;
+  min-width: 100%;
   font-size: 13px;
   line-height: 18px;
   font-weight: 500;
   color: var(--tt-ink);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+}
+.team-ask-tray .team-ask-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-ask-tray .team-ask h3 .team-due {
+  flex-shrink: 0;
+  white-space: pre;
 }
 .team-ask-tray .team-due {
   font-weight: 400;
@@ -188,11 +203,15 @@
   color: var(--tt-amber);
 }
 .team-ask-tray .team-ask-heading p {
+  width: 0;
+  min-width: 100%;
   margin-top: 2px;
   font-size: 12px;
   line-height: 16px;
   color: var(--tt-meta);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .team-ask-tray .team-actions,
 .team-ask-tray .team-confirm,
