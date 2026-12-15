@@ -42,8 +42,14 @@ type TeamMember = {
 };
 ```
 
-`yourMove` counts open, confirming and verifying asks, including adopted
-Harbormaster decisions and PR review asks for work becoming ready after Team enable. It belongs only on the chief tile.
+`yourMove.count` is the number of rows in Today's Your move (SPEC §5.9, "Your
+move: one list"), the same list `teamState.yourMove` returns: open, confirming
+and verifying asks (including adopted Harbormaster decisions and PR review
+asks), open decisions no ask adopted, overview work ready to ship or merge
+across every project, tasks that need the user or stopped on an expired
+sign-in, and the missing sign-ins from the last setup reading. `overdue`
+counts the listed asks past due; `confirm` counts the listed Confirm asks plus
+the Ship and Merge rows. It belongs only on the chief tile.
 When Workbench is the selected thread-list provider, the native navigation
 badge is suppressed. No custom thread list is registered by Harbormaster.
 
@@ -66,10 +72,11 @@ names are at most 40, preview text 160, avatar initials 8, avatar colour 32,
 project glyph 64 and revision 64. Oversized arrays are sliced and
 `truncated: true` reports omitted rows or background threads. The chief is
 retained independently of the member cap. `yourMove` always counts **all**
-open asks, including those whose member row was omitted.
+Your move rows, including asks whose member row was omitted.
 
-Reading `sidebarState` only reads the bounded Team projection. It never
-mirrors native tasks or performs setup. Workbench detection reads the selected
+Reading `sidebarState` only reads: the bounded Team projection, Harbormaster's
+open tasks and decisions, and the setup reading bb last showed. It never
+mirrors native tasks, opens a confirmation or performs setup. Workbench detection reads the selected
 `sidebar.threadListProvider`, which bb stores as `<pluginId>/<registrationId>`.
 Workbench's plugin id is `workbench-sidebar` (`workbench-sidebar/thread-list`);
 the earlier bare `workbench` and colon forms are still accepted. With bb's
@@ -95,12 +102,13 @@ archived in place; native chats and native registrations are unchanged. Active
 work and ask member references move to the current lead; existing scoped grants
 are never transferred.
 
-Only Review asks for work becoming ready after the first successful Team enable
-contribute to `yourMove`. All legacy open decisions still count. Existing installs
-recover the cutoff from the chief's earliest home-moved event (or chief creation
-if that event is unavailable); off/on and reloads preserve it. Historical ready
-work appears in Today’s collapsed **From before Team** group, outside the sidebar
-counts. `teamState` exposes `enabledAt: string | null` and
+Only work becoming ready after the first successful Team enable gets a Review
+ask. All legacy open decisions still count. Existing installs recover the
+cutoff from the chief's earliest home-moved event (or chief creation if that
+event is unavailable); off/on and reloads preserve it. Historical ready work
+that you can ship or merge from the overview is in Your move as a Ship or Merge
+row (no ask) and counts. The rest stays in Today’s collapsed **From before
+Team** group, outside the sidebar counts. `teamState` exposes `enabledAt: string | null` and
 `beforeTeam: { taskId: string; title: string; threadId: string | null; readyAt: string }[]`.
 The active task projection includes open work and activity updated in the last
 24 hours; older native projection records remain stored for audit but are hidden

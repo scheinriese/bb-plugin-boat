@@ -107,7 +107,7 @@ failures go unnoticed.
 | **Memory layers** | *About me* (shared, owned by the user), *member memory*, *topic notes*, and a *journal* with Undo. |
 | **Source** | Where a request comes from: the user in the app, a member on a cloud sandbox, a member on this Mac or another bb machine, a routine, or external content. Each source has a trust level for handoffs. |
 | **Ask** | Anything that waits on the user, as one ledger record: a verb (Do, Decide, Approve, Review), what it blocks and unblocks, a due time, a risk tier (Contained or Confirm) and its answer. Cards, proposals and Needs you decisions are all asks (§5.9). |
-| **Inbox ("Your move")** | Harbormaster's existing Needs you list, extended with all asks and the problems that need the user. In the UI it's the Today list on the Team page, "Your move". There is one inbox, and its count shows in one place: the Nora tile (§5.9). |
+| **Inbox ("Your move")** | Harbormaster's existing Needs you list, extended with all asks, the overview's work ready to ship or merge, and the sign-in problems that need the user. In the UI it's the Today list on the Team page, "Your move". There is one inbox, and its count shows in one place: the Nora tile (§5.9, "Your move: one list"). |
 | **Problems thread** | A thread owned by the lead where every health incident lands, one message per incident. |
 
 ## 3. Data model
@@ -833,6 +833,54 @@ the check-in, sidebar rows, other chats and desktop notifications.
 - **Check-ins name the asks** by title, with a link to each ("Waiting on
   you: Restart the staging API; Pick a pricing page layout"). They never
   repeat the count.
+
+**Your move: one list of everything waiting on you.** Today's Your move,
+the Nora tile's count and the nav badge read the same rows from `teamState`'s
+`yourMove` (the sidebar counts them in `sidebarState.team.yourMove.count`). The
+rows are read, never stored: the Team runtime gathers them from the ledgers
+that already exist each time the state is read.
+
+- **Sources.** Every open, confirming or verifying Team ask (all verbs, all
+  members). Every open Harbormaster decision (`boat_needs_you`, wake retries,
+  retention warnings) that no Team ask adopted. Every overview task across all
+  orchestrators and projects that is Ready to review with work to ship
+  (**Ship to `<base>`…**) or a pull request (**Merge PR #n…**), including work
+  that was ready before Team was on. Every task whose status needs you (a
+  provider key, logins left behind, a rental choice) or that stopped on an
+  expired sign-in (read from the error's words; the error itself is never
+  shown). The missing sign-ins from the last setup reading (boat.dev, a coding
+  agent, GitHub access, the GitHub CLI); reading never runs a setup check.
+- **Dedupe.** One row per thing. A decision a Team ask adopted
+  (`legacyDecisionId`) is that ask, whatever its state. A task with a live
+  Team ask, or named by an open decision, is that ask or decision. Each task
+  gives at most one row: Ship or Merge when it's ready, else its problem.
+- **Order.** Grouped by lead: the chief's group first (her own asks, the
+  specialists' and Harbormaster's setup sign-ins), then each project lead's,
+  by name; newest first inside a group. A specialist's ask sits with the
+  project lead that asked for the work. The tray keeps the urgency order
+  above.
+- **Rows.** The asker's face, a one-line title (cut with an ellipsis; the
+  full text is in the tooltip and the row's accessible name), then "asker ·
+  project · age". The group heading folds its rows; it has no count, because
+  the tile owns the count. An ask just answered keeps its place in its lead's
+  group for its 10 s receipt, and a held send stays there with its countdown
+  and Cancel; neither counts, and both then move to Answered today.
+- **Actions, on the paths that already exist.** An ask answers through
+  `answerAsk` and the Confirm state machine below, with its receipt, held
+  send and Undo, exactly as on the other surfaces; a Team merge ask opens
+  Harbormaster's shared merge confirmation in the task chat. **Ship…** and **Merge…**
+  are the owner's own requests, the same as the overview's buttons
+  (`requestShip` / `requestMerge` with `from: "page"`): they open the
+  confirmation in the task's chat, and nothing ships or merges until you
+  confirm there. **Open** goes to the place a blocker needs you (the sign-in
+  page, the task's chat, the project chat for a decision). No agent tool
+  reaches any of these; Team's tools are unchanged.
+- **Freshness.** `teamState` refreshes on Team, task and setup changes (its
+  tags are `boat:team`, `boat:tasks` and `boat:setup`); the tile follows the
+  sidebar's existing poll. No new polling. The ages re-render once a minute
+  without reading anything.
+- **Phone.** At 390 px a row's buttons move under its text with 44 px
+  targets; the lead headings stay and fold.
 
 **One state, cleared together.**
 
@@ -1810,7 +1858,7 @@ what it must offer.
 | Screen | Must show | Must offer | States |
 | --- | --- | --- | --- |
 | **Sidebar, top to bottom** | One large **Nora tile** (the chief) carrying the one needs-you count; compact member rows; then project sections, each with a small project icon, its lead (the orchestrator) and its task threads nested as today. Members' work for a project sits in that project's section, and the member row says "in <project>". One amber marker per ask, on the blocked thread's row (§5.9) | Open each; drag member rows to reorder; collapse the Team block; every native row behaviour (§11.3) | Team off (no block); no members (first run); Workbench absent (native fallback, §11.2); many members (>8: scroll or collapse) |
-| **Team page (full screen)** | Replaces Harbormaster's Cloud agents page. Tabs: **Today** ("Your move": open asks in the §5.9 order, then Answered today with receipts, then problems), **Board** (by flow: Queued, Running, Waiting, Needs you, Done today; or by project). Finished work waiting for your review sits in **Needs you** and moves to **Done today** only after it's merged or accepted. A paused (stopped-early) assignment sits in Needs you while its ask is open. Also **Sandboxes**, **Usage** and **Projects**. Answered today is ordered newest first | Answer asks in Today; switch the Board grouping; open the detail panel (with ask buttons); Pause and revoke from a receipt; Cancel a held send | Nothing waiting ("You're clear"); **overdue asks** (first, marked overdue); a Confirm ask mid-confirmation; a held send counting down; **≥20 asks** (grouped by due day, with the first 20 shown and "Show all") |
+| **Team page (full screen)** | Replaces Harbormaster's Cloud agents page. Tabs: **Today** ("Your move": everything waiting on you, grouped by lead and newest first, with Ship, Merge, answer and Open in place (§5.9); then Answered today with receipts, then problems), **Board** (by flow: Queued, Running, Waiting, Needs you, Done today; or by project). Finished work waiting for your review sits in **Needs you** and moves to **Done today** only after it's merged or accepted. A paused (stopped-early) assignment sits in Needs you while its ask is open. Also **Sandboxes**, **Usage** and **Projects**. Answered today is ordered newest first | Answer asks in Today; switch the Board grouping; open the detail panel (with ask buttons); Pause and revoke from a receipt; Cancel a held send | Nothing waiting ("You're clear"); **overdue asks** (first, marked overdue); a Confirm ask mid-confirmation; a held send counting down; **≥20 asks** (grouped by due day, with the first 20 shown and "Show all") |
 | **Nora's ask tray** (in Nora's chat, above the composer) | Every open ask: member, title, unblocks, due; the options with the recommended one first, if the member recommends one; a lock on actions that need the confirm step | Answer; Approve… or Merge… (with the lock), then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); one; many (the first 3, then "Show all"); **overdue** (first); **≥20 asks** (the first 3, then "Show all" to Today); a held send's pill |
 | **Composer strip** (the blocked thread) | The asks that block this thread | Answer; confirm step for short Confirm scopes; receipt with Undo or Pause and revoke; Cancel a held send | Open; overdue; confirming; held send ("Sending in 18 s · Cancel"); answered (receipt); stale ("Already answered…") |
 | **Ask Nora** (default ⌘⇧J, rebindable) | A one-line ask to Nora from anywhere, and the full list of waiting asks in the §5.9 order. mod+J stays bb's `panel.toggle` (`bb settings keyboard list`) | Send to Nora; answer any ask; jump to its thread | No asks; overdue first; ≥20 asks (searchable list); a Confirm ask (Approve… or Merge…, then the confirm step by the §5.9 rule) |
@@ -2051,7 +2099,7 @@ off by default behind a **Team** switch, in its own module (`src/team/`,
 | Field | Meaning |
 | --- | --- |
 | `enabled` | Team switch |
-| `yourMove` | `{count, overdue, confirm}`, drawn on the lead's tile only (§5.9); tapping the count opens the Team page's Today |
+| `yourMove` | `{count, overdue, confirm}`: `count` is the number of Your move rows (§5.9), drawn on the lead's tile only; tapping the count opens the Team page's Today |
 | `projects[]` | `{bbProjectId, icon (glyph name), leadThreadId}` for the project sections |
 | `lead`, `members[]` | `{memberId, threadId (an existing home chat, never synthetic), name, kind, avatar, status, preview: {kind: needs-you \| activity \| counts \| last-message, text, tone}, unread: {messages, cards}, order, backgroundThreadIds}` |
 | `hideFromSections` | Home chat ids to hide from their project or section |
