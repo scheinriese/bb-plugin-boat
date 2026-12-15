@@ -1,4 +1,10 @@
 import { syncProjectLeads } from "./leads.ts";
+import {
+  boundText,
+  NATIVE_ASK_LIMITS,
+  nativeAskText,
+  nativeOption,
+} from "./native-ask.ts";
 import type { Assignment, Ask, Member, Receipt } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
@@ -197,9 +203,32 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
       limit: 1000,
     });
     const decisionsById = new Map(decisions.map((d) => [d.id, d]));
+    const taskTitle = (decision: (typeof decisions)[number]) => {
+      const id = decision.askedByTaskId ?? decision.taskIds[0];
+      return id
+        ? (tasksById.get(id) ?? service.store.get(id))?.title ?? null
+        : null;
+    };
     for (const decision of decisions)
       guard("project decision", decision.id, () => {
-        if (byDecision.has(decision.id)) return;
+        const text = nativeAskText(decision, taskTitle(decision));
+        const adopted = byDecision.get(decision.id);
+        if (adopted) {
+          // Asks adopted before this mapping were cut mid-word. Rewrite only the
+          // words of an ask still open; its options, answer and grants stay put,
+          // and the new revision turns any tap on the old wording stale.
+          if (
+            adopted.state === "open" &&
+            (adopted.title !== text.title ||
+              adopted.unblocks !== text.unblocks ||
+              adopted.context !== text.context)
+          ) {
+            const next = engine.putAsk(adopted, text);
+            asks[asks.indexOf(adopted)] = next;
+            byDecision.set(decision.id, next);
+          }
+          return;
+        }
         const member = memberFor(decision.orchestratorThreadId);
         const options = decision.options.length
           ? decision.options
@@ -207,19 +236,14 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         const ask = engine.createAsk({
           memberId: member.id,
           threadId: decision.orchestratorThreadId,
-          title:
-            decision.question.trim().slice(0, 80) ||
-            "Answer this project question",
+          ...text,
           verb: "Decide",
-          unblocks: "Continuing the project work",
-          context: decision.context ?? decision.question,
           options: options.slice(0, 8).map((o, i) => ({
             id:
               !decision.options.length && !decision.recommendation.trim()
                 ? "free-text"
                 : String(i),
-            label: o.trim().slice(0, 100) || "Answer in your own words",
-            effect: (decision.question + "\n" + o).slice(0, 4000),
+            ...nativeOption(decision.question, o),
             tier: "confirm",
             recommended: false,
           })),
@@ -417,8 +441,13 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         if (ask.state !== "answered") return;
         // Closing and writing the outbox share a transaction. Restarting cannot lose
         // the relay or enqueue another answer for this decision.
+        // The lead gets its own question back, not the concise tray title.
         if (decision.orchestratorThreadId)
-          engine.queueDecisionAnswer(ask, decision.orchestratorThreadId);
+          engine.queueDecisionAnswer(
+            ask,
+            decision.orchestratorThreadId,
+            boundText(decision.question.trim(), NATIVE_ASK_LIMITS.effect),
+          );
         const answer =
           ask.answer?.text.trim() ||
           ask.options.find((o) => o.id === ask.answer?.option)?.label ||

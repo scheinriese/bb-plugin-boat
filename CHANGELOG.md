@@ -29,6 +29,17 @@
   list preference or plugin list fails. A transient error no longer brings
   back the native nav badge beside Workbench's tile, which counted every ask
   twice. Only a cold start with no successful read keeps the native count.
+- Harbormaster decisions adopted into Team get a concise, complete title
+  instead of the question cut at 80 characters mid-word: the decision's
+  short label, a short form such as "Ship or let go: <task>" for the
+  stale-sandbox question, the question itself or its first sentence. The
+  full question and context line are stored as the ask's context, bounded at
+  word boundaries to the limits 0.3.0 reads, and the native decision is never
+  changed; its answer goes back to the lead quoting its own question. The
+  meta line is the decision's context line, its task or the
+  sandbox deadline, never "Continuing the project work". Asks adopted
+  earlier are rewritten once while still open; their options, answers and
+  grants are unchanged, and a tap on the old wording is refused as stale.
 
 ## 0.3.0 (release candidate, not tagged)
 

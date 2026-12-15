@@ -471,7 +471,8 @@ export class TeamEngine {
       return a;
     });
   }
-  queueDecisionAnswer(ask: Ask, threadId: string) {
+  /** Relay a decision's answer to its chat, quoting the question as the asker wrote it. */
+  queueDecisionAnswer(ask: Ask, threadId: string, question = ask.title) {
     const receiptId = `r_decision_${ask.id}`;
     const existing = this.store
       .db()
@@ -490,7 +491,7 @@ export class TeamEngine {
       threadId,
       nonce,
       kind: "answer",
-      text: `[team · decision answer · ${ask.id} · ${nonce}]\n${CONSENT}. This is a labelled answer relay, not an independent user request.\nQuestion: ${safe(ask.title)}\nAnswer: ${safe(answer)}\nProvenance: ${ask.answer?.provenance ?? "unverified tap"}.\n[/team]`,
+      text: `[team · decision answer · ${ask.id} · ${nonce}]\n${CONSENT}. This is a labelled answer relay, not an independent user request.\nQuestion: ${safe(question)}\nAnswer: ${safe(answer)}\nProvenance: ${ask.answer?.provenance ?? "unverified tap"}.\n[/team]`,
       state: "pending",
       delivery: null,
       createdAt: at,

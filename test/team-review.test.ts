@@ -17,7 +17,7 @@ import { registerTools } from "../src/tools.ts";
 import { buildCli } from "../src/cli.ts";
 import { fidelityHandlers } from "../src/rpc-fidelity.ts";
 import type { Runtime } from "../src/runtime.ts";
-import type { Ask, TeamState } from "../contract-team.ts";
+import { askSchema, type Ask, type TeamState } from "../contract-team.ts";
 import {
   projectLeadInstructions,
   CONSENT,
@@ -140,6 +140,131 @@ test("optionless decisions and bad records cannot break enable, Team state, side
   assert.ok(
     (await fidelityHandlers(e.runtime).sidebarState({ version: 1 })).team,
   );
+});
+
+test("adopted Harbormaster decisions read as concise asks with their full question; asks cut by 0.3.0 are repaired while open", async (t) => {
+  const e = setup(t);
+  e.store.addOrchestrator("lead-chat", { id: "web", name: "Web app" });
+  const stale = (title: string) =>
+    `"${title}" hasn't shipped, and boat deletes its stopped sandbox in about 4 days. Ship it, or let it go?`;
+  const task =
+    "Fix the checkout total rounding and check every pricing layout on staging";
+  const d = e.store.addDecision({
+    question: stale(task),
+    recommendation: "Wake its preview to look once more, then ship it or close it.",
+    options: ["Ship it", "Let it go"],
+    taskIds: [],
+    orchestratorThreadId: "lead-chat",
+  });
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  const state = (await e.harness.behavior.callRpc("teamState", null)) as TeamState;
+  const ask = state.asks.find((a) => a.legacyDecisionId === d.id)!;
+  assert.equal(ask.title, `Ship: ${task}`, "a concise title, never cut mid-word");
+  assert.equal(ask.unblocks, "boat deletes its stopped sandbox in about 4 days");
+  assert.equal(ask.context, stale(task), "the full question is stored");
+  assert.deepEqual(ask.options.map((o) => o.label), ["Ship it", "Let it go"]);
+  assert.equal(
+    state.members.find((m) => m.id === ask.memberId)?.name,
+    "Web app lead",
+  );
+  assert.equal(e.store.decision(d.id)?.question, stale(task), "the native decision is untouched");
+  askSchema.parse(ask);
+
+  // Asks adopted by 0.3.0: cut at 80 characters, with the generic placeholder.
+  const legacy = (title: string, context: string | null) => {
+    const decision = e.store.addDecision({
+      question: stale(title),
+      recommendation: "Ship it",
+      options: ["Ship it", "Let it go"],
+      taskIds: [],
+      orchestratorThreadId: "lead-chat",
+      context,
+    });
+    return e.team.engine.createAsk({
+      memberId: ask.memberId,
+      threadId: "lead-chat",
+      title: stale(title).slice(0, 80),
+      verb: "Decide",
+      unblocks: "Continuing the project work",
+      context: context ?? stale(title),
+      options: ["Ship it", "Let it go"].map((label, i) => ({
+        id: String(i),
+        label,
+        effect: `${stale(title)}\n${label}`,
+        tier: "confirm",
+        recommended: false,
+      })),
+      secondary: "Not now",
+      confirmLabel: "Apply this project decision",
+      legacyDecisionId: decision.id,
+    });
+  };
+  const context = "Checking the checkout fix on staging before the sandbox expires.";
+  const cut = legacy("Fix the checkout total rounding on every pricing layout", context);
+  assert.match(cut.title, / bo$/, "the old row ends mid-word");
+  const busy = legacy("Fix the docs search index on every page", null);
+  const confirming = e.team.engine.answer({
+    askId: busy.id,
+    revision: busy.revision,
+    option: "0",
+    text: "",
+    surface: "tray",
+  }).ask;
+  assert.equal(confirming.state, "confirming");
+  await e.team.prepare();
+  const repaired = e.team.engine.store.get("ask", cut.id);
+  assert.equal(
+    repaired.title,
+    "Ship or let go: Fix the checkout total rounding on every pricing layout",
+  );
+  assert.equal(repaired.unblocks, context.replace(/\.$/, ""));
+  assert.equal(
+    repaired.context,
+    `${stale("Fix the checkout total rounding on every pricing layout")}\n\n${context}`,
+  );
+  assert.equal(repaired.revision, cut.revision + 1);
+  assert.deepEqual(repaired.options, cut.options, "options and effects are unchanged");
+  assert.equal(repaired.state, "open");
+  askSchema.parse(repaired);
+  assert.deepEqual(
+    e.team.engine.store.get("ask", busy.id),
+    confirming,
+    "an ask mid-confirmation is never rewritten",
+  );
+  assert.equal(
+    e.team.engine.answer({
+      askId: cut.id,
+      revision: cut.revision,
+      option: "0",
+      text: "",
+      surface: "tray",
+    }).message,
+    "This ask changed; check it again",
+    "a tap on the old wording is stale",
+  );
+  await e.team.prepare();
+  assert.equal(
+    e.team.engine.store.get("ask", cut.id).revision,
+    repaired.revision,
+    "the repair runs once",
+  );
+
+  // The answer goes back to the lead with its own question, not the tray title.
+  const chosen = e.team.engine.answer({
+    askId: ask.id,
+    revision: ask.revision,
+    option: "0",
+    text: "",
+    surface: "tray",
+  }).ask;
+  const { confirmToken } = e.team.engine.openConfirm(ask.id, chosen.revision);
+  e.team.engine.confirm(ask.id, chosen.revision, confirmToken);
+  await e.team.prepare();
+  await e.team.settle();
+  const relay = e.sent.find((m) => m.input[0].text.includes(ask.id))!;
+  assert.ok(relay.input[0].text.includes(`Question: ${JSON.stringify(stale(task))}`));
+  assert.match(relay.input[0].text, /Answer: "Ship it"/);
+  assert.equal(e.store.decision(d.id)?.answer, "Ship it");
 });
 
 test("Team decision answers are durably queued once and relayed with provenance; uncertain sends are visible", async (t) => {
