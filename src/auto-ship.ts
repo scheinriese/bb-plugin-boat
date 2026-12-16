@@ -187,7 +187,8 @@ export interface AutoShipDeps {
     api(args: string[], signal?: AbortSignal): Promise<unknown>;
   };
   /** src/merge.ts mergeTaskPullRequest: --match-head-commit under the task's claim. */
-  merge(id: string, facts: PullRequestFacts, signal: AbortSignal | undefined, guard: (task: Task) => Promise<void>, approval: string): Promise<"merged" | "queued">;
+  /** The guard may return its last word, called right before the merge request with nothing awaited between. */
+  merge(id: string, facts: PullRequestFacts, signal: AbortSignal | undefined, guard: (task: Task) => Promise<void | (() => void)>, approval: string): Promise<"merged" | "queued">;
 }
 
 /**
@@ -721,10 +722,12 @@ export class AutoShip {
       outcome = await this.deps.merge(task.id, pinned, signal, async (current) => {
         const again = await verify(current);
         if (again.head !== pinned.head) throw new TaskError("Not merged: the pull request's head changed.", "approval_stale", REREVIEW);
-        // The last word, with nothing awaited before the merge.
-        live();
-        started = true;
-        this.endFlight(flight);
+        // The last word, called right before the merge request with nothing awaited in between.
+        return () => {
+          live();
+          started = true;
+          this.endFlight(flight);
+        };
       }, `merged automatically after independent review ${review.reviewId};`);
     } catch (error) {
       if (started) this.failure(project, task, error instanceof Error ? error.message : String(error), { reviewTaskId: review.reviewId, policyId: policy.id });
@@ -882,9 +885,12 @@ export class AutoShip {
       outcome = await this.deps.merge(task.id, pinned, signal, async (current) => {
         const again = await verify(current);
         if (again.head !== pinned.head) throw new TaskError("Not merged: the pull request's head changed.", "approval_stale", ASK_AGAIN);
-        // The last word, with nothing awaited before the merge: spend the approval.
-        work.spend();
-        started = true;
+        // The last word, called right before the merge request with nothing awaited in between:
+        // the final consent gate and the spend (ApprovedWork.spend).
+        return () => {
+          work.spend();
+          started = true;
+        };
       }, `merged with the owner's OK in the chief's chat (${work.id}) after independent review ${bound.reviewId};`);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

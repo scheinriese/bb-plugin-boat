@@ -10,7 +10,8 @@
 //   (docs/team/SPEC.md §5.13): team_owner_approve checks bb's record of
 //   their turn and that the whole message names the item, then stores an
 //   approval bound to the head an independent review approved; the guard
-//   accepts it while it's unused and that head is still the work
+//   accepts it while it's unused and that head is still the work, through
+//   the final gate (src/team/consent-gate.ts) in the step that spends it
 //   (src/team/chief-consent.ts, AutoShip.approvedShip);
 // - a Team grant the owner confirmed in the tray, or approved by naming its
 //   ask in the chief's chat.
@@ -23,6 +24,7 @@
 // the guards read the same record.
 import type { Ask, Grant, Member, OwnerApproval, RepoHead, ShipWork } from "../../contract-team.ts";
 import type { ApprovedWork } from "../auto-ship.ts";
+import { assertConsentStillValid, consentProblem, leadContext, type ConsentContext } from "./consent-gate.ts";
 import type { ShipPin } from "../providers/types.ts";
 import { affirmative } from "../owner-intent.ts";
 import { notOwnersTurn } from "../turn-origins.ts";
@@ -50,19 +52,24 @@ export const perItem = (scope: { targets: readonly string[]; uses: number }) => 
 
 /**
  * An approval said in the chief's chat, as the ship and merge guards use it
- * (AutoShip.approvedShip / approvedMerge), for the member acting on it: the
- * chief for its own ships, the task's lead for its boat_ship. Every check,
- * the last one in the same step that spends it, reads Team, the record and
- * whether the chief and that member are paused, as they are then.
+ * (AutoShip.approvedShip / approvedMerge), under `ctx`: the chief acting
+ * within the owner's turn, or the task's lead acting later. Every check goes
+ * through the final gate (src/team/consent-gate.ts), and spend() is the gate
+ * and the spend in one synchronous step, called right before the push or
+ * merge with nothing awaited in between.
  */
-export function approvedWork(engine: TeamEngine, approval: OwnerApproval, actorId: string): ApprovedWork {
+export function approvedWork(runtime: Pick<Runtime, "turnOrigins">, engine: TeamEngine, approval: OwnerApproval, ctx: ConsentContext): ApprovedWork {
   const subject = approval.consent.subject;
   if (subject.kind !== "ship" && subject.kind !== "merge") throw new Error("This approval isn't for a ship or merge");
+  const not = subject.kind === "merge" ? "Not merged" : "Not shipped";
   return {
     id: approval.id,
     subject,
-    problem: () => engine.approvalProblem(approval.id, actorId),
-    spend: () => void engine.spendApproval(approval.id, actorId),
+    problem: () => consentProblem(runtime, engine, ctx, approval.id),
+    spend: () => {
+      assertConsentStillValid(runtime, engine, ctx, approval.id, not);
+      engine.spendApproval(approval.id, ctx.actorId);
+    },
     settle: (outcome) => engine.settleApproval(approval.id, outcome),
   };
 }
@@ -78,7 +85,7 @@ function chiefApproved(runtime: Runtime, threadId: string | null | undefined, ta
   const lead = engine?.enabled() && runtime.autoShip && threadId && threadId === task.orchestratorThreadId ? activeLead(engine, threadId) : null;
   if (!engine || !lead) return null;
   const approval = engine.liveApproval("ship", task.id);
-  return approval ? runtime.autoShip!.approvedShip(task, approvedWork(engine, approval, lead.id), signal) : null;
+  return approval ? runtime.autoShip!.approvedShip(task, approvedWork(runtime, engine, approval, leadContext(approval, lead.id)), signal) : null;
 }
 
 /**
@@ -109,7 +116,7 @@ export async function mergeTask(runtime: Runtime, threadId: string | null | unde
   const lead = auto.target(task, threadId).kind !== "auto" && engine?.enabled() && threadId && threadId === task.orchestratorThreadId ? activeLead(engine, threadId) : null;
   if (engine && lead) {
     const approval = engine.liveApproval("merge", task.id);
-    if (approval) return auto.approvedMerge(task, approvedWork(engine, approval, lead.id), signal);
+    if (approval) return auto.approvedMerge(task, approvedWork(runtime, engine, approval, leadContext(approval, lead.id)), signal);
   }
   return auto.merge(task, threadId, signal);
 }

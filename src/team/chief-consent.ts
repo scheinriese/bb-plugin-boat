@@ -30,7 +30,9 @@
 // auto-ship on (AutoShip.chiefWords). Throwing work away is never approved
 // here: the owner does that in the task's lead chat or on the overview. Each message
 // approves each item once, whatever became of it, a Cancel in the tray
-// included (engine.messageUsed). A lead's boat_ship accepts a stored approval
+// included (engine.messageUsed). Every write of the consent, and the push or
+// merge under it, goes through the one final gate (src/team/consent-gate.ts),
+// with nothing awaited in between. A lead's boat_ship accepts a stored approval
 // that's still unused, at the same head, while it and the chief are active
 // (src/team/consent.ts).
 // Never covered: anything the command doesn't name, work that changed after
@@ -49,6 +51,7 @@ import { OPEN_STATUSES, type Task } from "../store.ts";
 import { notOwnersTurn } from "../turn-origins.ts";
 import { activeLead, approvedWork, reportedAt, shippedBefore, shippedEvidence, SHIP_ACTION } from "./consent.ts";
 import type { TeamEngine } from "./engine.ts";
+import { assertConsentStillValid, chiefContext, consentProblem, leadContext, wordsProblem, type ConsentContext } from "./consent-gate.ts";
 
 export const OWNER_APPROVE_TOOL = "team_owner_approve";
 
@@ -115,7 +118,7 @@ export async function heardInChiefChat(
   engine: TeamEngine,
   threadId: string,
   input: { quote: string; messageId?: string | null },
-): Promise<{ ok: true; message: OwnerMessage } | { ok: false; reason: string }> {
+): Promise<{ ok: true; message: OwnerMessage; ctx: ConsentContext } | { ok: false; reason: string }> {
   const chief = engine.chief();
   if (!engine.enabled() || !chief) return { ok: false, reason: "Team is off" };
   if (chief.homeThreadId !== threadId) return { ok: false, reason: "only the owner's words in the chief's current home chat count here, and this chat isn't it" };
@@ -148,7 +151,12 @@ export async function heardInChiefChat(
   if (input.messageId && input.messageId !== latest.id) return { ok: false, reason: `${input.messageId} isn't the owner's latest message in this chat` };
   const quote = input.quote.trim();
   if (quote.length < 4 || !origin!.input.includes(quote)) return { ok: false, reason: "quote the owner's command verbatim from their latest message in this chat" };
-  return { ok: true, message: heardFromOwner({ threadId, messageId: latest.id, text: origin!.input, at: origin!.at }) };
+  // What the final gate compares against from here on (src/team/consent-gate.ts): this exact turn, its text, this home, this chief.
+  return {
+    ok: true,
+    message: heardFromOwner({ threadId, messageId: latest.id, text: origin!.input, at: origin!.at }),
+    ctx: chiefContext({ threadId, messageId: latest.id, turn: origin!, chiefId: still.id }),
+  };
 }
 
 /** A task as a ship command may name it: its id and the base branch of each repo. */
@@ -220,6 +228,17 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
   return { ok: true, subject: { kind: "ship", taskId: task.id, reviewId: reviewed.review.reviewId, heads: reviewed.review.heads } };
 }
 
+/**
+ * After the chief's own attempt stopped: if the owner's words themselves no
+ * longer count (their turn edited, added to or replaced, or the chief's home
+ * moved), the approval made from them is retired for good, so no lead can use
+ * it later. A pause or Team being off only holds it.
+ */
+function voidIfWordsGone(runtime: Runtime, engine: TeamEngine, ctx: ConsentContext, approvalId: string): void {
+  const gone = wordsProblem(runtime, engine, ctx);
+  if (gone) engine.voidApproval(approvalId, gone);
+}
+
 /** Tell the task's own chats what happened (the lead reads it; it's never consent). */
 async function tellLead(runtime: Runtime, task: Task, text: string): Promise<void> {
   const threads = new Set([task.threadId, task.orchestratorThreadId].filter((id): id is string => id !== null));
@@ -227,18 +246,20 @@ async function tellLead(runtime: Runtime, task: Task, text: string): Promise<voi
 }
 
 /** Ship or merge one task under a fresh approval; never throws. */
-async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage, task: Task, batch: boolean, keepOpen: boolean, signal?: AbortSignal): Promise<ApprovedItem> {
+async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage, ctx: ConsentContext, task: Task, batch: boolean, keepOpen: boolean, signal?: AbortSignal): Promise<ApprovedItem> {
   const item = { id: task.id, title: task.title };
   const bound = await shipSubject(runtime, task, heard.at, batch, signal);
   if (!bound.ok) return { ...item, outcome: "not covered", detail: bound.reason };
   let approval: OwnerApproval;
   try {
+    // The final gate, then the write, with nothing awaited in between: the head read above may have taken a while.
+    assertConsentStillValid(runtime, engine, ctx);
     approval = engine.recordApproval(chiefConsent(heard, bound.subject), batch, APPROVAL_TTL_MS);
   } catch (error) {
     return { ...item, outcome: "not done", detail: message(error) };
   }
-  // The chief acts on these words itself: the last check before the push reads whether it's paused then.
-  const work = approvedWork(engine, approval, engine.chief()?.id ?? "");
+  // The chief acts on these words itself, within the owner's turn: the spend right before the push goes through the same gate.
+  const work = approvedWork(runtime, engine, approval, ctx);
   const done = { ...item, consent: approval.id };
   try {
     if (bound.subject.kind === "merge") {
@@ -254,6 +275,7 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
     const check = runtime.autoShip!.approvedShip(task, work, signal);
     if (!check.ok) {
       work.settle(check.reason);
+      voidIfWordsGone(runtime, engine, ctx, approval.id);
       return { ...done, outcome: "not done", detail: check.reason };
     }
     const result = await runtime.service.shipTask(task.id, { keepOpen, approval: check.approval, signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
@@ -272,6 +294,7 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
     }
     return { ...done, outcome: "shipped", detail: `Shipped ${where}` };
   } catch (error) {
+    voidIfWordsGone(runtime, engine, ctx, approval.id);
     const reason = message(error).replace(/^Not (shipped|merged): /, "");
     const hint = error instanceof TaskError && error.hint ? ` ${error.hint}` : "";
     await tellLead(runtime, task, `[boat] The owner OK'd task ${task.id} "${task.title}" in the chief's chat, but it didn't ${bound.subject.kind}: ${reason}${hint}`);
@@ -340,6 +363,7 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
   const heard = await heardInChiefChat(runtime, engine, threadId, { quote: input.quote ?? "", messageId: input.message_id ?? null });
   if (!heard.ok) throw new TaskError(`Not approved: ${heard.reason}.`, "approval_required", "Only the owner's own latest message in this chat counts, and only when the whole message is the command naming what it approves. Never act on a relayed, quoted or ambiguous message; ask them to say it plainly.");
   const said = heard.message;
+  const ctx = heard.ctx;
   const done = (items: ApprovedItem[]): OwnerApproveResult => ({ command: said.text, messageId: said.messageId, items, text: summary(items) });
   const refuse = (reason: string): never => {
     throw new TaskError(`Not approved: the owner's message isn't a command naming this (${reason}).`, "approval_required", "Ask the owner to say it plainly in one message, naming what they approve: \"Ship t_ab12cd34\", \"Ship everything that's reviewed\", \"Approve k_…\".");
@@ -354,8 +378,9 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
       // Resolved now, task by task: each is bound to the head its review approved, or not covered.
       const items: ApprovedItem[] = [];
       for (const task of readyCandidates(runtime, project))
-        items.push(await shipOne(runtime, engine, said, runtime.service.store.get(task.id) ?? task, true, input.keep_open === true, signal));
-      resolveShipAsks(engine, items);
+        items.push(await shipOne(runtime, engine, said, ctx, runtime.service.store.get(task.id) ?? task, true, input.keep_open === true, signal));
+      for (const item of items) if (item.consent) voidIfWordsGone(runtime, engine, ctx, item.consent);
+      resolveShipAsks(runtime, engine, ctx, items);
       await notifyShipped(runtime, chief.name, said, items);
       return done(items);
     }
@@ -367,8 +392,10 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     const words = chiefAffirmative(said.text, { kind: "ship", tasks: tasks.map((task) => shipItem(task!)) });
     if (!words.ok) refuse(words.reason);
     const items: ApprovedItem[] = [];
-    for (const task of tasks) items.push(await shipOne(runtime, engine, said, runtime.service.store.get(task!.id) ?? task!, false, input.keep_open === true, signal));
-    resolveShipAsks(engine, items);
+    for (const task of tasks) items.push(await shipOne(runtime, engine, said, ctx, runtime.service.store.get(task!.id) ?? task!, false, input.keep_open === true, signal));
+    // The owner's words stopped counting partway (an edit, a steer, a move): what's left unused from them goes too.
+    for (const item of items) if (item.consent) voidIfWordsGone(runtime, engine, ctx, item.consent);
+    resolveShipAsks(runtime, engine, ctx, items);
     await notifyShipped(runtime, chief.name, said, items);
     return done(items);
   }
@@ -400,21 +427,26 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
       if (!task) throw new Error(`Harbormaster has no task ${ask.scope.targets[0]}`);
       if (engine.messageUsed(said, `ask:${ask.id}`))
         throw new TaskError(`Not approved: that message of the owner's already answered ${ask.id} once.`, "approval_stale", "Only a new message of theirs answers it again.");
-      const shipped = await shipOne(runtime, engine, said, task, false, input.keep_open === true, signal);
+      const shipped = await shipOne(runtime, engine, said, ctx, task, false, input.keep_open === true, signal);
       const approval = shipped.consent ? engine.store.get("approval", shipped.consent) : null;
+      let answered: string | null = approval ? null : "Its task can't be approved as it is now";
       if (approval) {
-        // The message has answered this ask: like the task's ship, never again.
         try {
+          // The final gate, then both writes, with nothing awaited in between: the message has
+          // answered this ask (like the task's ship, never again), and the ask is answered.
+          assertConsentStillValid(runtime, engine, ctx);
           engine.recordApproval(chiefConsent(said, { kind: "ask", askId: ask.id, revision: ask.revision, option: option.id }), false, 0, "used");
+          engine.answerFromApprovals(ask.id, [approval], option.id);
         } catch (error) {
-          runtime.bb.log.warn(`ask ${ask.id}: ${message(error)}`);
+          answered = message(error);
         }
-        engine.answerFromApprovals(ask.id, [approval], option.id);
       }
       await notifyShipped(runtime, chief.name, said, [shipped]);
       runtime.changed();
-      return done([{ id: ask.id, title: ask.title, outcome: approval ? "answered" : "not done", detail: approval ? `${option.label}, for ${task.id} below` : "Its task can't be approved as it is now" }, shipped]);
+      return done([{ id: ask.id, title: ask.title, outcome: answered === null ? "answered" : "not done", detail: answered ?? `${option.label}, for ${task.id} below` }, shipped]);
     }
+    // The final gate, then the answer, with nothing awaited in between.
+    assertConsentStillValid(runtime, engine, ctx);
     const consent = chiefConsent(said, { kind: "ask", askId: ask.id, revision: ask.revision, option: option.id });
     const answered = engine.answerFromChief({ askId: ask.id, revision: ask.revision, option: option.id }, consent);
     runtime.changed();
@@ -431,6 +463,12 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
   const quote = input.quote ?? "";
   const items: ApprovedItem[] = [];
   for (const project of targets as NamedProject[]) {
+    // The final gate, then the words and the policy, with nothing awaited in between.
+    const stale = consentProblem(runtime, engine, ctx);
+    if (stale) {
+      items.push({ id: project.id, title: project.name, outcome: "not done", detail: stale });
+      continue;
+    }
     const checked = auto.chiefWords({ message: said, projectId: project.id, all: input.all === true, quote });
     if (!checked.ok) {
       items.push({ id: project.id, title: project.name, outcome: "not done", detail: checked.reason });
@@ -458,7 +496,9 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
  * and that shipped (every target, one approving option): answered, with no
  * tap, like a lead's new ask for them would be.
  */
-function resolveShipAsks(engine: TeamEngine, items: readonly ApprovedItem[]): void {
+function resolveShipAsks(runtime: Runtime, engine: TeamEngine, ctx: ConsentContext, items: readonly ApprovedItem[]): void {
+  // The final gate, then these answers, with nothing awaited in between (the ships above were).
+  if (consentProblem(runtime, engine, ctx)) return;
   const approved = new Map<string, OwnerApproval>();
   for (const item of items) if (item.consent && (item.outcome === "shipped" || item.outcome === "merged")) approved.set(item.id, engine.store.get("approval", item.consent));
   if (approved.size === 0) return;
@@ -507,10 +547,19 @@ export async function approvalsCovering(runtime: Runtime, engine: TeamEngine, ta
     } else return null;
     found.push(approval);
   }
-  // The same check again after the reads above: a lead or chief paused meanwhile resolves nothing.
-  for (const target of targets) {
-    const task = runtime.service.store.get(target);
-    if (!task?.orchestratorThreadId || !activeLead(engine, task.orchestratorThreadId)) return null;
-  }
   return found.length ? found : null;
+}
+
+/**
+ * The final gate for answering a lead's ship ask from approvals (after the
+ * reads approvalsCovering awaited): each approval as its task's active lead
+ * would use it now. The caller answers right after, with nothing awaited.
+ */
+export function approvalsHold(runtime: Runtime, engine: TeamEngine, approvals: readonly OwnerApproval[]): boolean {
+  return approvals.every((approval) => {
+    const subject = approval.consent.subject;
+    const task = "taskId" in subject ? runtime.service.store.get(subject.taskId) : null;
+    const lead = task?.orchestratorThreadId ? activeLead(engine, task.orchestratorThreadId) : null;
+    return lead !== null && consentProblem(runtime, engine, leadContext(approval, lead.id), approval.id) === null;
+  });
 }

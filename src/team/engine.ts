@@ -1243,6 +1243,18 @@ export class TeamEngine {
       return this.store.put("approval", { ...p, status: "used", usedAt: at, revision: p.revision + 1, updatedAt: at }, p.revision);
     });
   }
+  /** Retire an unused approval for good (the owner's words stopped counting before it was used). */
+  voidApproval(id: string, reason: string) {
+    if (!this.enabled()) return;
+    this.store.transaction(() => {
+      const p = this.store.list("approval").find((x) => x.id === id);
+      if (p?.status === "active") {
+        this.store.event(p.id, "approval-void", "Harbormaster", this.at(), { reason });
+        this.store.put("approval", { ...p, status: "void", outcome: reason.slice(0, 600), revision: p.revision + 1, updatedAt: this.at() }, p.revision);
+      }
+    });
+    this.changed();
+  }
   /** Note what became of an approval (shipped, refused, failed). */
   settleApproval(id: string, outcome: string) {
     if (!this.enabled()) return;

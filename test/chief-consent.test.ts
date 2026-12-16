@@ -62,11 +62,13 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const notices: { title: string; body: string }[] = [];
   const told: { threadId: string; text: string }[] = [];
   // The pull request GitHub shows now, and what was merged (or queued).
-  const pr = { facts: null as PullRequestFacts | null, merges: [] as string[], outcome: "merged" as "merged" | "queued" };
+  const pr = { facts: null as PullRequestFacts | null, merges: [] as string[], outcome: "merged" as "merged" | "queued", reads: 0, onRead: null as null | ((n: number) => void) };
   const autoShip = new AutoShip({
     db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
     github: {
       pullRequest: async () => {
+        pr.reads += 1;
+        pr.onRead?.(pr.reads);
         if (!pr.facts) throw new Error("no pull requests here");
         return structuredClone(pr.facts);
       },
@@ -74,7 +76,9 @@ async function setup(t: { after(fn: () => unknown): void }) {
       api: async () => ({}),
     },
     merge: async (id, facts, _signal, guard) => {
-      await guard(store.get(id)!);
+      // As mergeTaskPullRequest does: the guard, then its last word right before the merge.
+      const last = await guard(store.get(id)!);
+      last?.();
       pr.merges.push(`${id}@${facts.head}`);
       return pr.outcome;
     },
@@ -99,11 +103,11 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const heads = new Map<string, string | null>();
   // failHeadReads: how many of the next head reads fail (a stopped sandbox, until the ship wakes it).
   // onChecks and onHeadRead: something that happens while the checks or a head read run (a pause, say).
-  const sandbox = { checks: "0", failHeadReads: 0, onChecks: null as null | (() => void), onHeadRead: null as null | (() => void) };
+  const sandbox = { checks: "0", failHeadReads: 0, onChecks: null as null | (() => void), onHeadRead: null as null | ((path: string | undefined) => void) };
   const previous = env.boat.execResult;
   env.boat.execResult = (script) => {
     if (script.includes("BOAT_HEAD")) {
-      sandbox.onHeadRead?.();
+      sandbox.onHeadRead?.([...heads.keys()].find((p) => script.includes(`'${p}'`)));
       if (sandbox.failHeadReads > 0) {
         sandbox.failHeadReads -= 1;
         return { exitCode: 1, stdout: "", stderr: "the sandbox is stopped" };
@@ -994,4 +998,128 @@ test("a lead paused while its new ship ask is checked against the owner's approv
   const body = JSON.parse(created.content[0]!.text) as { ask: Ask; approved?: string };
   assert.equal(body.ask.state, "open");
   assert.equal(body.approved, undefined);
+});
+
+// ---------------------------------------------------------------- review t_119da864: one final gate
+
+/** The owner edits their approving message: bb dispatches the edited turn again. */
+const edited = (e: Env, text = "Do not ship t_one") => e.says(CHIEF, text);
+
+test("the owner's approving turn edited while the head is read: no consent is recorded and nothing ships (review repro)", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  e.sandbox.onHeadRead = () => {
+    e.sandbox.onHeadRead = null;
+    edited(e);
+  };
+  const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /the owner's turn changed since their words were read/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0, "no consent recorded");
+  // The same, when the turn's text itself changes under the same record (its hash is compared).
+  e.says(CHIEF, "Ship t_one");
+  e.sandbox.onHeadRead = () => {
+    e.sandbox.onHeadRead = null;
+    e.turnOrigins.get(CHIEF)!.input = "Do not ship t_one";
+  };
+  const inPlace = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.match(inPlace.result!.items[0]!.detail, /the owner's turn changed since their words were read/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("the chief's home moved while the head is read: no consent is recorded and nothing ships (review repro)", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  e.sandbox.onHeadRead = () => {
+    e.sandbox.onHeadRead = null;
+    e.engine.home(e.engine.chief()!, "home-chief-2", "proj_personal");
+  };
+  const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /the chief's home chat changed since the owner wrote there/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("a batch item whose head is read after the owner's turn was edited isn't approved; the items before it stand", async (t) => {
+  const e = await setup(t);
+  await e.task("t_aaa1");
+  await e.review("t_aaa1", "t_rev_a");
+  await e.task("t_bbb2");
+  await e.review("t_bbb2", "t_rev_b");
+  e.says(CHIEF, "Ship everything that's reviewed");
+  e.sandbox.onHeadRead = (path) => {
+    if (path !== pathOf("t_bbb2")) return;
+    e.sandbox.onHeadRead = null;
+    edited(e, "Do not ship t_bbb2");
+  };
+  const { result } = await e.approve({ action: "ship", all: true, quote: "Ship everything that's reviewed" });
+  assert.deepEqual(result?.items.map((item) => [item.id, item.outcome]), [["t_aaa1", "shipped"], ["t_bbb2", "not done"]]);
+  assert.match(result!.items[1]!.detail, /the owner's turn changed/);
+  assert.deepEqual([e.shipsOf("t_aaa1").length, e.shipsOf("t_bbb2").length], [1, 0]);
+  assert.deepEqual(approvals(e).map((p) => [p.consent.subject.kind === "ship" ? p.consent.subject.taskId : "", p.status]), [["t_aaa1", "used"]]);
+});
+
+test("the owner's turn edited while the checks run: the push is refused at the last gate and the approval is voided for good", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    edited(e);
+  };
+  const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /the owner's turn changed/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e)[0]?.status, "void", "no lead can use it later");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+});
+
+test("a lead can't use an approval once the chief's home has moved: its gate reads the home again at the push", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.sandbox.checks = "1";
+  e.says(CHIEF, "Ship t_one");
+  await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  e.sandbox.checks = "0";
+  assert.equal(approvals(e)[0]?.status, "active");
+  // Mid-ship: the checks run, then the chief's home moves before the push.
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    e.engine.home(e.engine.chief()!, "home-chief-2", "proj_personal");
+  };
+  await assert.rejects(e.leadShips("t_one"), /the chief's home chat changed since the owner wrote there/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+});
+
+test("a merge's last word is the final gate, right before the merge request: an edit during the last GitHub read stops it", async (t) => {
+  const e = await setup(t);
+  await e.task("t_pr1", { delivery: "pr", prUrl: PR_URL });
+  const parent = e.store.get("t_pr1")!;
+  e.store.insert({ ...parent, id: "t_pr1rev", role: "review", parentTaskId: "t_pr1", status: "done", title: "Review" });
+  e.store.addEvent("t_pr1", "review-head", JSON.stringify({ reviewId: "t_pr1rev", heads: null, pr: { url: PR_URL, head: HEAD_A, base: BASE, baseBranch: "main" }, reason: null }));
+  e.store.addEvent("t_pr1", "review", "Review t_pr1rev: approve");
+  await sleep(2);
+  e.pr.facts = prFacts();
+  e.says(CHIEF, "Merge t_pr1");
+  // The second read is inside the merge's own guard, after which only its last word comes before the merge.
+  const start = e.pr.reads;
+  e.pr.onRead = (n) => {
+    if (n === start + 2) edited(e, "Do not merge t_pr1");
+  };
+  const { result } = await e.approve({ action: "ship", targets: ["t_pr1"], quote: "Merge t_pr1" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /the owner's turn changed/);
+  assert.deepEqual(e.pr.merges, [], "nothing merged");
+  assert.equal(approvals(e)[0]?.status, "void");
 });

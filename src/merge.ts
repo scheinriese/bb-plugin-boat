@@ -13,15 +13,20 @@ import { waitOut } from "./team/consent.ts";
  * Merge a task's pull request at exactly `facts.head` (gh's
  * --match-head-commit; never --admin, --auto or --delete-branch) under the
  * task's claim, after `guard`, and close it once GitHub says MERGED. The
- * owner's Merge and auto delivery (src/auto-ship.ts) both come here.
+ * owner's Merge and auto delivery (src/auto-ship.ts) both come here. A guard
+ * may return its last word, a synchronous check called with nothing awaited
+ * between it and the merge request (auto-ship's kill switch, the final
+ * consent gate for an approval from the chief's chat).
  */
-export async function mergeTaskPullRequest(runtime: Pick<Runtime, "service" | "changed">, id: string, facts: PullRequestFacts, signal: AbortSignal | undefined, guard: (task: Task) => Promise<void>, approval = "approved"): Promise<"merged" | "queued"> {
+export async function mergeTaskPullRequest(runtime: Pick<Runtime, "service" | "changed">, id: string, facts: PullRequestFacts, signal: AbortSignal | undefined, guard: (task: Task) => Promise<void | (() => void)>, approval = "approved"): Promise<"merged" | "queued"> {
   const { service } = runtime;
   let generation = "";
   let confirmedMerged = false;
   await service.withMergeClaim(id, async (task) => {
-    await guard(task);
+    const last = await guard(task);
     generation = mergeGeneration(task);
+    // The guard's last word, then the merge request, with nothing awaited in between.
+    if (last) last();
     await mergePullRequest(facts, signal);
     service.store.addEvent(id, "merge-submitted", `GitHub accepted the merge request for PR #${facts.number}; ${approval} HEAD ${facts.head}`);
     // gh can enqueue a PR under repository rules. Only actual MERGED is shipped.

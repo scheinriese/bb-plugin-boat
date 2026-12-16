@@ -78,7 +78,9 @@ async function setup(t: { after(fn: () => unknown): void }) {
       api: async (args) => { api.push(args); return apiAnswer(args); },
     },
     merge: async (id, facts, _signal, guard) => {
-      await guard(store.get(id)!);
+      // As mergeTaskPullRequest does: the guard, then its last word right before the merge.
+      const last = await guard(store.get(id)!);
+      last?.();
       pr.merges.push({ id, head: facts.head });
       return "merged";
     },

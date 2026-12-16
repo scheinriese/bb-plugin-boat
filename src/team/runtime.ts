@@ -28,7 +28,7 @@ import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { staleRecommendations } from "./review-recommendation.ts";
 import { sameHeads } from "../review-heads.ts";
-import { approvalsCovering, OWNER_APPROVE_TOOL, ownerApprove } from "./chief-consent.ts";
+import { approvalsCovering, approvalsHold, OWNER_APPROVE_TOOL, ownerApprove } from "./chief-consent.ts";
 import { TaskError } from "../service.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
@@ -742,7 +742,8 @@ export function createTeamRuntime(runtime: Runtime) {
       // Already approved in the chief's chat, for these exact tasks as they are now (§5.13): no new tap.
       if (v.scope?.actionClass === SHIP_ACTION) {
         const approvals = await approvalsCovering(runtime, engine, v.scope.targets);
-        if (approvals) {
+        // The final gate, then the answer, with nothing awaited in between.
+        if (approvals && approvalsHold(runtime, engine, approvals)) {
           result = engine.answerFromApprovals(result.id, approvals);
           // Answered only with one approving option; otherwise the ask waits for the owner as usual.
           if (result.state === "answered")
