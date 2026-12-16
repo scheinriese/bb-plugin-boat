@@ -1,7 +1,7 @@
 import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
-import { headsScript, parseHeads, sameHeads } from "./review-heads.ts";
+import { headsScript, parseHeads, parseWork, sameHeads, workScript, type WorkSnapshot } from "./review-heads.ts";
 import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -5995,12 +5995,22 @@ export class BoatService {
    * sandbox says so, null when it can't tell (stopped, unreachable).
    */
   private async unshippedCommits(task: Task, signal?: AbortSignal, known?: Sandbox): Promise<number | null> {
+    return (await this.unshippedRead(task, false, signal, known)).unshipped;
+  }
+
+  /**
+   * One read in the task's sandbox: its unshipped count (commits not on each
+   * repo's base, plus 1 when files aren't committed, untracked too) and, with
+   * `withWork`, the exact work there (workScript). No sandbox or checkout:
+   * nothing (0, []); a sandbox that isn't running or can't be read: null.
+   */
+  private async unshippedRead(task: Task, withWork: boolean, signal?: AbortSignal, known?: Sandbox): Promise<{ unshipped: number | null; work: WorkSnapshot[] | null }> {
     const targets = this.shipTargets(task);
-    if (task.sandboxId === null || targets.length === 0) return 0;
+    if (task.sandboxId === null || targets.length === 0) return { unshipped: 0, work: [] };
     try {
       const sandbox = known ?? (await this.sandboxProvider(task).findInfo(task.sandboxId, signal));
-      if (sandbox === null) return 0;
-      if (!ACTIVE_STATES.has(sandbox.state)) return null;
+      if (sandbox === null) return { unshipped: 0, work: [] };
+      if (!ACTIVE_STATES.has(sandbox.state)) return { unshipped: null, work: null };
       // Per repo: commits not on its base, plus 1 when files aren't committed (untracked too).
       const script = targets
         .map(
@@ -6008,19 +6018,30 @@ export class BoatService {
             `cd ${shellQuote(target.path)} 2>/dev/null && echo "BOAT_AHEAD $(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..HEAD 2>/dev/null || echo x) $([ -z "$(git status --porcelain 2>/dev/null)" ] && echo clean || echo dirty)" || echo "BOAT_AHEAD x x"`,
         )
         .join("\n");
-      const result = await this.sandboxProvider(task).exec(task.sandboxId, script, { timeoutMs: 30_000, signal });
+      const result = await this.sandboxProvider(task).exec(task.sandboxId, withWork ? `${script}\n${workScript(targets)}` : script, { timeoutMs: 30_000, signal });
+      const work = withWork ? parseWork(result.stdout, targets) : null;
       const rows = [...result.stdout.matchAll(/BOAT_AHEAD (\S+) (\S+)/g)];
-      if (rows.length !== targets.length) return null;
+      if (rows.length !== targets.length) return { unshipped: null, work };
       let total = 0;
       for (const row of rows) {
         const count = Number(row[1]);
-        if (!Number.isFinite(count) || row[2] === "x") return null;
+        if (!Number.isFinite(count) || row[2] === "x") return { unshipped: null, work };
         total += count + (row[2] === "dirty" ? 1 : 0);
       }
-      return total;
+      return { unshipped: total, work };
     } catch {
-      return null;
+      return { unshipped: null, work: null };
     }
+  }
+
+  /**
+   * The exact work in the task's sandbox now (workScript): each repo's head
+   * and a digest of its local refs and uncommitted files. Empty when it has
+   * no sandbox or checkout; null when the sandbox isn't running or can't be
+   * read. Read-only. A discard approved in the chief's chat is bound to it.
+   */
+  async readWork(task: Task, signal?: AbortSignal): Promise<WorkSnapshot[] | null> {
+    return (await this.unshippedRead(task, true, signal)).work;
   }
 
   /**
@@ -6029,9 +6050,12 @@ export class BoatService {
    */
   private async noteUnshipped(task: Task, known?: Sandbox): Promise<void> {
     if (task.delivery !== "push" || task.role === "review") return;
-    const unshipped = await this.unshippedCommits(task, this.hooks.lifecycle, known);
+    // The same one read also takes the exact work this turn left, which a discard
+    // approved later in the chief's chat must still find (src/team/chief-consent.ts).
+    const { unshipped, work } = await this.unshippedRead(task, true, this.hooks.lifecycle, known);
     // Only for the turn it checked: a newer turn or a close wins.
-    this.store.transition(task.id, ["idle", "failed"], { unshipped }, { promptId: task.promptId });
+    const noted = this.store.transition(task.id, ["idle", "failed"], { unshipped }, { promptId: task.promptId });
+    if (noted !== null) this.store.addEvent(task.id, "turn-work", JSON.stringify({ turns: task.turns, work }));
     // The turn after a ship conflict: what changed since the user approved.
     const current = this.store.get(task.id);
     if (current !== null && this.needsComparison(current)) await this.compareSinceApproval(current, known);

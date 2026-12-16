@@ -45,3 +45,56 @@ export function sameHeads(a: readonly Pick<RepoHead, "path" | "head" | "branch">
 }
 
 export const shortSha = (sha: string) => sha.slice(0, 7);
+
+/**
+ * The exact work in one repository of a task's sandbox, as the plugin read
+ * it: HEAD, and `work`, a digest of everything a discard would throw away
+ * (the branch HEAD is on, every local branch, tag and stash, `git status`
+ * with untracked files, and the content of every modified or untracked
+ * file). Ignored files (build output, node_modules) aren't in it.
+ */
+export interface WorkSnapshot {
+  path: string;
+  head: string;
+  work: string;
+}
+
+/**
+ * Read-only: prints `BOAT_WORK <i> <head> <digest>` per repo, or
+ * `BOAT_WORK <i> x x` when that repo can't be read. Nothing is written: no
+ * index refresh (GIT_OPTIONAL_LOCKS=0), no objects (hash-object without -w).
+ */
+export function workScript(targets: readonly Pick<HeadTarget, "path">[]): string {
+  return `export GIT_TERMINAL_PROMPT=0
+export GIT_OPTIONAL_LOCKS=0
+export GIT_NO_REPLACE_OBJECTS=1
+set -o pipefail
+boat_work() {
+  set -e
+  git symbolic-ref -q HEAD || echo detached
+  git rev-parse --verify HEAD
+  git for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags refs/stash
+  git status --porcelain=v2 --untracked-files=all -z | tr '\\0' '\\n'
+  git ls-files -z --modified --others --exclude-standard | while IFS= read -r -d '' f; do
+    if [ -f "$f" ] || [ -L "$f" ]; then printf '%s %s\\n' "$(git hash-object --no-filters -- "$f")" "$f"; else printf 'gone %s\\n' "$f"; fi
+  done
+}
+${targets.map((target, index) => `( cd ${shellQuote(target.path)} && HEAD_SHA=$(git rev-parse --verify HEAD) && DIGEST=$(boat_work | git hash-object --stdin) && printf 'BOAT_WORK ${index} %s %s\\n' "$HEAD_SHA" "$DIGEST" ) 2>/dev/null || echo "BOAT_WORK ${index} x x"`).join("\n")}
+`;
+}
+
+/** Every target's work, in order, or null when any repo couldn't be read. */
+export function parseWork(stdout: string, targets: readonly Pick<HeadTarget, "path">[]): WorkSnapshot[] | null {
+  const work: WorkSnapshot[] = [];
+  for (const [index, target] of targets.entries()) {
+    const match = new RegExp(`^BOAT_WORK ${index} ([a-f0-9]{40,64}) ([a-f0-9]{40,64})$`, "m").exec(stdout);
+    if (!match) return null;
+    work.push({ path: target.path, head: match[1]!, work: match[2]! });
+  }
+  return work;
+}
+
+/** The same work in the same repos: every head and digest equal. */
+export function sameWork(a: readonly WorkSnapshot[], b: readonly WorkSnapshot[]): boolean {
+  return a.length === b.length && a.every((repo) => b.some((other) => other.path === repo.path && other.head === repo.head && other.work === repo.work));
+}
