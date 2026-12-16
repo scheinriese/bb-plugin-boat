@@ -37,7 +37,8 @@ export type OwnerWordsRecord = z.infer<typeof ownerWordsSchema>;
  * another member's message. It names exactly what the owner chose: an ask
  * at one revision and option, one task's ship or merge request, one
  * decision's answer, or (chief-chat) one task's ship or merge bound to the
- * head its approving review recorded, or one task's discard.
+ * head its approving review recorded. Throwing work away has no chief-chat
+ * subject: the owner does that in the task's own chat.
  */
 export const ownerConsentSchema = z.object({
   id: z.string(),
@@ -57,17 +58,6 @@ export const ownerConsentSchema = z.object({
     z.object({ kind: z.literal("ship"), taskId: z.string(), reviewId: z.string(), heads: z.array(boundHeadSchema).min(1) }),
     /** chief-chat: merge one task's pull request at the head its approving review recorded. */
     z.object({ kind: z.literal("merge"), taskId: z.string(), reviewId: z.string(), prUrl: z.string(), head: z.string(), base: z.string() }),
-    /**
-     * chief-chat: throw away one task's unshipped work, bound to its exact
-     * content (src/review-heads.ts workScript): as its latest turn left it,
-     * read again right before the close. Different work is never discarded.
-     */
-    z.object({
-      kind: z.literal("discard"),
-      taskId: z.string(),
-      turns: z.number().int(),
-      work: z.array(z.object({ path: z.string(), head: z.string(), work: z.string() })),
-    }),
   ]),
   at: z.string(),
   /** chief-chat: the owner's message (null for a tap). */

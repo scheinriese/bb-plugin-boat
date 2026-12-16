@@ -333,8 +333,9 @@ export type Grant = z.infer<typeof grantSchema>;
  * consent record (channel chief-chat, with the message it came from), whether
  * a batch ("everything that's reviewed") resolved to it, and its one use.
  * Its subject binds it: a ship to the head its approving review recorded, a
- * discard to the task's turn. Written only by team_owner_approve; the ship
- * guard, the merge and the discard spend it once, right before they act.
+ * merge to its reviewed pull request head, an ask to its id. Written only by
+ * team_owner_approve; the ship guard and the merge spend it once, right
+ * before they act, and one message approves each item once.
  */
 export const ownerApprovalSchema = z.object({
   id: z.string(),

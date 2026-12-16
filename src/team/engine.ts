@@ -85,12 +85,12 @@ function capMessage(held: Assignment[]) {
 }
 /**
  * What a chief-chat consent approves, as its message's consumption key: an
- * ask (any revision or option), or one task's ship, merge or discard.
+ * ask (any revision or option), or one task's ship or merge.
  */
 export const approvalItem = (subject: OwnerConsent["subject"]): string | null =>
   subject.kind === "ask"
     ? `ask:${subject.askId}`
-    : subject.kind === "ship" || subject.kind === "merge" || subject.kind === "discard"
+    : subject.kind === "ship" || subject.kind === "merge"
       ? `${subject.kind}:${subject.taskId}`
       : null;
 /** A guarded ship's or merge's hold: 30 s, as a held send's. */
@@ -1189,7 +1189,7 @@ export class TeamEngine {
       .some((old) => old.consent.words?.threadId === words.threadId && old.consent.words?.messageId === words.messageId && approvalItem(old.consent.subject) === item);
   }
   /** The live approval said in the chief's chat for this task and action, if any (newest first). */
-  liveApproval(kind: "ship" | "merge" | "discard", taskId: string): OwnerApproval | null {
+  liveApproval(kind: "ship" | "merge", taskId: string): OwnerApproval | null {
     if (!this.enabled()) return null;
     const now = this.now().getTime();
     return (
@@ -1221,17 +1221,12 @@ export class TeamEngine {
       return this.store.put("approval", { ...p, status: "used", usedAt: at, revision: p.revision + 1, updatedAt: at }, p.revision);
     });
   }
-  /** Note what became of an approval (shipped, refused, failed); `void` retires an unused one that can't be used any more. */
-  settleApproval(id: string, outcome: string, status?: "void") {
+  /** Note what became of an approval (shipped, refused, failed). */
+  settleApproval(id: string, outcome: string) {
     if (!this.enabled()) return;
     this.store.transaction(() => {
       const p = this.store.list("approval").find((x) => x.id === id);
-      if (p)
-        this.store.put(
-          "approval",
-          { ...p, outcome: outcome.slice(0, 600), status: status && p.status === "active" ? status : p.status, revision: p.revision + 1, updatedAt: this.at() },
-          p.revision,
-        );
+      if (p) this.store.put("approval", { ...p, outcome: outcome.slice(0, 600), revision: p.revision + 1, updatedAt: this.at() }, p.revision);
     });
     this.changed();
   }

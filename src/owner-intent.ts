@@ -151,7 +151,8 @@ export function affirmative(message: string, intent: Intent, item?: ShipItem): I
 // here: the chief's chat has no one report in question. A risky ask (money,
 // messages to people, personal uploads, deletions, full access on the Mac)
 // counts only when the command also names what it is ("Approve the spend
-// k_…"), and nothing approves more than one ask at a time.
+// k_…"), and nothing approves more than one ask at a time. There's no
+// command to throw work away here: that's only in the task's lead chat.
 
 /** A project as the owner may name it in the chief's chat: its id or its whole name, any case. */
 export interface NamedProject {
@@ -173,8 +174,6 @@ export type ChiefItem =
    * so "Approve k_…" picks it. `actionClass`: its scope's class, if any.
    */
   | { kind: "answer"; askId: string; option: { id: string; label: string }; sole: boolean; actionClass: string | null }
-  /** Throw away these tasks' unshipped work: the command names each by its id, never "all". */
-  | { kind: "discard"; ids: readonly string[] }
   /** Turn auto-ship on for these projects, or every project ("all"). */
   | { kind: "auto"; projects: readonly NamedProject[] | "all"; known: readonly NamedProject[] };
 
@@ -215,12 +214,6 @@ const askNoun = () => {
 const ASK_APPROVE = new RegExp(`^${OPENER}${PLEASE}${APPROVE_VERB} (?:the )?(?:${askNoun()} )?(?:ask )?(?<id>${ASK_ID})${TAIL}$`, "i");
 const ASK_ANSWER = new RegExp(`^${OPENER}${PLEASE}(?:answer|reply to) (?:the )?(?:ask )?(?<id>${ASK_ID})(?: with|:) (?<label>.+?)${TAIL}$`, "i");
 const ASK_CHOOSE = new RegExp(`^${OPENER}${PLEASE}(?:go with|choose|pick) (?<label>.+?) (?:for|on) (?:the )?(?:ask )?(?<id>${ASK_ID})${TAIL}$`, "i");
-const WORK = "(?:unshipped )?(?:work|commits|changes)";
-const DISCARD_VERB = "(?:discard|throw away|scrap)";
-const DISCARD = new RegExp(
-  `^${OPENER}${PLEASE}(?:${DISCARD_VERB}(?: (?:the )?${WORK} (?:of|in|on|from))?(?: (?:the )?tasks?)? (?<ids>${list(`(?:task )?${TASK_ID}(?:'s)?`)})(?: ${WORK})?|close (?<closing>${list(`(?:task )?${TASK_ID}`)}) and ${DISCARD_VERB} (?:its|their|the) ${WORK})${TAIL}$`,
-  "i",
-);
 const AUTO_EVERY = "(?:for|on|in|across) (?:all|every|each)(?: of)?(?: (?:the|my))? projects?|everywhere";
 const CHIEF_AUTO = new RegExp(`^${OPENER}${PLEASE}(?:${AUTO_COMMAND})(?: (?<every>${AUTO_EVERY})| (?:for|on|in) (?:the )?(?:projects? )?(?<names>.+?)(?: projects?)?)${AUTO_TAIL}${THANKS}$`);
 
@@ -308,13 +301,6 @@ export function chiefAffirmative(message: string, item: ChiefItem): ChiefCheck {
         return approving ? yes : { ok: false, reason: `"Approve" doesn't say which of ${item.askId}'s options; say "Answer ${item.askId} with ${item.option.label}"` };
       }
       return plain(labelled!.groups!.label!) === plain(item.option.label) ? yes : { ok: false, reason: `it chooses "${labelled!.groups!.label!.slice(0, 80)}", not "${item.option.label}"` };
-    }
-    case "discard": {
-      const match = DISCARD.exec(bare);
-      if (!match) return { ok: false, reason: `the whole message must be the command to throw the work away and name each task by its id, like "Discard ${item.ids.join(" and ")}"` };
-      const named = idsIn(match.groups?.ids ?? match.groups?.closing ?? "", TASK_ID);
-      const missing = item.ids.filter((id) => !named.includes(id.toLowerCase()));
-      return missing.length ? { ok: false, reason: `it doesn't name ${missing.join(", ")}: throwing work away covers only the tasks the command names by id` } : yes;
     }
     case "auto": {
       const match = CHIEF_AUTO.exec(bare.toLowerCase());

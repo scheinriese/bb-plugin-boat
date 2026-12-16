@@ -289,13 +289,11 @@ test("the chief's chat: an ask by its id; a risky one only when the command name
     chiefNo(message, item, why);
 });
 
-test("the chief's chat: discarding names each task, never all", () => {
-  for (const message of ["Discard t_ab12cd34", "Throw away t_ab12cd34's work", "Discard the work of t_ab12cd34", "Close t_ab12cd34 and throw away its work", "Scrap t_ab12cd34 and t_ef56ab78"])
-    chiefYes(message, { kind: "discard", ids: ["t_ab12cd34"] });
-  chiefNo("Discard everything", { kind: "discard", ids: ["t_ab12cd34"] }, /name each task by its id/);
-  chiefNo("Close t_ab12cd34", { kind: "discard", ids: ["t_ab12cd34"] }, /throw the work away/);
-  chiefNo("Discard t_ef56ab78", { kind: "discard", ids: ["t_ab12cd34"] }, /doesn't name t_ab12cd34/);
-  chiefNo("Don't discard t_ab12cd34", { kind: "discard", ids: ["t_ab12cd34"] }, /says not to/);
+test("the chief's chat has no command to throw work away: \"Discard t_…\" approves nothing", () => {
+  for (const message of ["Discard t_ab12cd34", "Throw away t_ab12cd34's work", "Close t_ab12cd34 and throw away its work"]) {
+    chiefNo(message, shipIds("t_ab12cd34"), /the whole message must be the command to ship/);
+    chiefNo(message, answer(null), /name the ask by its id/);
+  }
 });
 
 test("the chief's chat: auto-ship turns on for the projects the command names, or all of them", () => {

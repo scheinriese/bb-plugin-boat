@@ -1,7 +1,7 @@
 // Owner consent through the chief's chat (docs/team/SPEC.md §5.13). The owner
 // approves work by telling the chief so in its home chat, in their own words:
 // "Ship t_ab12cd34", "Ship everything that's reviewed", "Approve k_…",
-// "Discard t_…", "Turn on auto-ship for all projects". The chief passes that
+// "Turn on auto-ship for all projects". The chief passes that
 // to team_owner_approve, and the plugin reads for itself, never from the
 // tool's input:
 //
@@ -26,9 +26,9 @@
 // Only then does it mint a consent record (channel chief-chat, with the
 // message's id and text: src/owner-consent.ts) and act: ship or merge
 // (AutoShip.approvedShip / approvedMerge: the review at that head, the checks,
-// a pinned push, an audit entry with Undo), answer the named ask, discard
-// (bound to the exact work the task's latest turn left, read again right
-// before the close), or turn auto-ship on (AutoShip.chiefWords). Each message
+// a pinned push, an audit entry with Undo), answer the named ask, or turn
+// auto-ship on (AutoShip.chiefWords). Throwing work away is never approved
+// here: the owner does that in the task's lead chat or on the overview. Each message
 // approves each item once, whatever became of it, a Cancel in the tray
 // included (engine.messageUsed). A lead's boat_ship accepts a stored approval
 // that's still unused, at the same head, while it and the chief are active
@@ -43,7 +43,7 @@ import { describeClose } from "../close-outcome.ts";
 import { chiefAffirmative, normalizeIntent, type NamedProject, type ShipItem } from "../owner-intent.ts";
 import { chiefConsent, heardFromOwner, type OwnerMessage } from "../owner-consent.ts";
 import type { Runtime } from "../runtime.ts";
-import { sameHeads, sameWork, type WorkSnapshot } from "../review-heads.ts";
+import { sameHeads } from "../review-heads.ts";
 import { TaskError } from "../service.ts";
 import { OPEN_STATUSES, type Task } from "../store.ts";
 import { notOwnersTurn } from "../turn-origins.ts";
@@ -52,13 +52,18 @@ import type { TeamEngine } from "./engine.ts";
 
 export const OWNER_APPROVE_TOOL = "team_owner_approve";
 
+/** Throwing work away isn't something the owner approves in the chief's chat. */
+export const DISCARD_REFUSAL = "Not discarded: throwing work away isn't approved in the chief's chat.";
+export const DISCARD_HINT = "The owner discards it in the task's lead chat (their own words there) or with Close on the overview; tell them so.";
+
 /** How long an approval said in the chief's chat stays usable by a lead (it's bound to its head either way). */
 export const APPROVAL_TTL_MS = 24 * 60 * 60_000;
 
 /** What the chief passes: the action, what it names, and the owner's words. Never anything that proves consent. */
 export interface OwnerApproveInput {
+  /** discard is always refused: throwing work away isn't approved in the chief's chat. */
   action: "ship" | "answer" | "discard" | "auto-ship-on" | "auto-ship-off";
-  /** ship, discard: task ids; auto-ship: project ids or names. */
+  /** ship: task ids; auto-ship: project ids or names. */
   targets?: string[];
   /** ship: everything ready with an approving review at its head; auto-ship: every project. */
   all?: boolean;
@@ -79,7 +84,7 @@ export interface ApprovedItem {
   /** A task, an ask or a project id. */
   id: string;
   title: string;
-  outcome: "shipped" | "merged" | "answered" | "discarded" | "auto-ship on" | "auto-ship off" | "not done" | "not covered";
+  outcome: "shipped" | "merged" | "answered" | "auto-ship on" | "auto-ship off" | "not done" | "not covered";
   detail: string;
   /** The consent record, when one was made. */
   consent?: string;
@@ -211,31 +216,6 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
   return { ok: true, subject: { kind: "ship", taskId: task.id, reviewId: reviewed.review.reviewId, heads: reviewed.review.heads } };
 }
 
-/**
- * The exact work a discard covers: the work the task's latest turn left, as
- * Harbormaster read it when that turn ended (what the owner was shown), and
- * still exactly that in the sandbox now. Content, never turn counts or times:
- * a commit or a file added since, in a turn or not, isn't covered.
- */
-async function discardWork(runtime: Runtime, task: Task, signal?: AbortSignal): Promise<{ ok: true; work: WorkSnapshot[] } | { ok: false; reason: string }> {
-  if (task.delivery !== "push") return { ok: false, reason: `${task.id}'s work is in its pull request, so there's nothing to throw away; the chief can close it instead` };
-  if (task.sandboxId === null) return { ok: false, reason: `${task.id} has no sandbox, so there's nothing to throw away; the chief can close it instead` };
-  const recorded = runtime.service.store.latestEvent(task.id, "turn-work");
-  let left: { turns?: unknown; work?: unknown } = {};
-  try {
-    left = recorded ? (JSON.parse(recorded.text) as typeof left) : {};
-  } catch {
-    left = {};
-  }
-  if (left.turns !== task.turns || !Array.isArray(left.work))
-    return { ok: false, reason: `Harbormaster has no exact record of ${task.id}'s work as its latest turn left it, so it can't tell the owner's words cover all of it; nothing was discarded` };
-  const now = await runtime.service.readWork(task, signal);
-  if (now === null) return { ok: false, reason: `Harbormaster couldn't read ${task.id}'s work in its sandbox (it may be stopped), so nothing was discarded; wake it and ask again` };
-  if (!sameWork(left.work as WorkSnapshot[], now))
-    return { ok: false, reason: `${task.id}'s work changed after its latest turn was reported (a commit or files the owner wasn't shown), so their words don't cover it; nothing was discarded` };
-  return { ok: true, work: now };
-}
-
 /** Tell the task's own chats what happened (the lead reads it; it's never consent). */
 async function tellLead(runtime: Runtime, task: Task, text: string): Promise<void> {
   const threads = new Set([task.threadId, task.orchestratorThreadId].filter((id): id is string => id !== null));
@@ -332,6 +312,9 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
   const chief = engine.chief();
   if (!chief || chief.homeThreadId !== threadId) throw new Error("Only the chief, in its current home chat, acts on the owner's words here");
   const projects = runtime.projects.list().map((project) => ({ id: project.id, name: project.name }));
+
+  // Deleting work that wasn't archived first stays the owner's, in the task's own chat.
+  if (input.action === "discard") throw new TaskError(DISCARD_REFUSAL, "approval_required", DISCARD_HINT);
 
   if (input.action === "auto-ship-off") {
     const auto = runtime.autoShip;
@@ -432,70 +415,6 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     runtime.changed();
     const ok = answered.ask.answer?.consent?.id === consent.id;
     return done([{ id: ask.id, title: ask.title, outcome: ok ? "answered" : "not done", detail: ok ? `${option.label}: ${answered.message}` : answered.message, consent: consent.id }]);
-  }
-
-  if (input.action === "discard") {
-    const ids = [...new Set(input.targets ?? [])];
-    if (ids.length === 0 || input.all) throw new Error("Name each task to discard (targets); throwing work away is never for all");
-    const tasks = ids.map((id) => runtime.service.store.get(id));
-    const missing = ids.filter((_, index) => !tasks[index]);
-    if (missing.length) throw new Error(`Harbormaster has no task ${missing.join(", ")}`);
-    const words = chiefAffirmative(said.text, { kind: "discard", ids });
-    if (!words.ok) refuse(words.reason);
-    const items: ApprovedItem[] = [];
-    for (const listed of tasks as Task[]) {
-      const task = runtime.service.store.get(listed.id) ?? listed;
-      const changed = changedSince(task, said.at);
-      if (changed) {
-        items.push({ id: task.id, title: task.title, outcome: "not covered", detail: changed });
-        continue;
-      }
-      if (engine.messageUsed(said, `discard:${task.id}`)) {
-        items.push({ id: task.id, title: task.title, outcome: "not done", detail: "That message of the owner's already approved this once; only a new message of theirs approves it again" });
-        continue;
-      }
-      const bound = await discardWork(runtime, task, signal);
-      if (!bound.ok) {
-        items.push({ id: task.id, title: task.title, outcome: "not covered", detail: bound.reason });
-        continue;
-      }
-      let approval: OwnerApproval;
-      try {
-        approval = engine.recordApproval(chiefConsent(said, { kind: "discard", taskId: task.id, turns: task.turns, work: bound.work }), false, APPROVAL_TTL_MS);
-      } catch (error) {
-        items.push({ id: task.id, title: task.title, outcome: "not done", detail: message(error) });
-        continue;
-      }
-      try {
-        // Right before the close: the same task, still idle at that turn, with
-        // exactly the work the approval is bound to. Anything else, or work that
-        // can't be read, is refused and nothing is thrown away.
-        const work = await runtime.service.readWork(runtime.service.store.get(task.id) ?? task, signal);
-        const now = runtime.service.store.get(task.id);
-        const moved = !now
-          ? `${task.id} is gone`
-          : (changedSince(now, said.at) ??
-            (now.turns !== task.turns
-              ? `${task.id} had a newer turn`
-              : work === null
-                ? `Harbormaster couldn't read ${task.id}'s work right before the close, so nothing was discarded`
-                : !sameWork(bound.work, work)
-                  ? `${task.id}'s work changed after the owner's OK (a commit or files since), so nothing was discarded; ask them again`
-                  : null));
-        if (moved) throw new Error(moved);
-        engine.spendApproval(approval.id);
-        const result = await runtime.service.closeTask(task.id, { status: "cancelled", discard: true, signal });
-        const closed = (await describeClose(runtime.service, result)).text;
-        engine.settleApproval(approval.id, `Discarded: ${closed}`);
-        await tellLead(runtime, task, `[boat] Discarded task ${task.id} "${task.title}" with the owner's OK in the chief's chat (${approval.id}): ${closed}`);
-        items.push({ id: task.id, title: task.title, outcome: "discarded", detail: closed, consent: approval.id });
-      } catch (error) {
-        engine.settleApproval(approval.id, message(error), "void");
-        items.push({ id: task.id, title: task.title, outcome: "not done", detail: message(error), consent: approval.id });
-      }
-    }
-    runtime.changed();
-    return done(items);
   }
 
   // auto-ship-on: AutoShip checks the words for each project itself.
