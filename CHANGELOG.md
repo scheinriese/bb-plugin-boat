@@ -189,26 +189,40 @@
 - **Ships automatically after independent review.** A project's Delivery
   (Settings → Plugins → Harbormaster → Projects → <project> → Delivery) has
   a third choice: approve once and its work ships, or its pull requests
-  merge, without an OK per item. Only you turn it on: **Turn on auto-ship**
-  there, or your own message in the project's orchestrator chat, which the
-  orchestrator passes to the new `boat_delivery_policy` with your exact
-  words (a relayed or quoted message, another chat, an agent's turn or a
-  tool result never counts). It starts after 30 seconds with Cancel and a
-  push notice. Then `boat_ship` ships only when a separate review task
-  approved the exact head, the base hasn't moved, and the checks passed on
-  that head (GitHub's checks for pull requests; the review's new CHECKS
-  line for typecheck, tests and build otherwise), after a 30-second hold;
-  after a rebase, a new approving review is enough. It never goes past
-  branch rules or required reviews, never forces or deletes, and stays on
-  the project's base branch and repos; discards, paid starts, Frontier at
-  max and XLarge sandboxes still ask you. **Pause**, **Turn off** and
-  **Pause all auto-ships** stop it at once, even mid-hold. Every automatic
+  merge, without an OK per item. Only you turn it on, by saying so in your
+  own message in the project's orchestrator chat ("Turn on auto-ship"); the
+  orchestrator passes it to the new `boat_delivery_policy`. There's no
+  settings switch for it, because bb can't tell a tap in its app from an
+  agent using its CLI; Delivery explains how and links to the chat. The
+  plugin reads the message itself: a turn you started, your latest
+  message, used once and written after the last Pause, and an unambiguous
+  command (a negation, question, condition, quotation, "the reviewer said"
+  or a relay never counts). It starts after 30 seconds with Cancel and a
+  push notice, and covers the project's repos and base branches at that
+  moment: changing them turns it off and tells you. Then `boat_ship` ships
+  only when a separate review task approved the exact head and the base
+  hasn't moved, and the checks passed on that head: GitHub's for pull
+  requests; otherwise the plugin runs `npm test` (and `typecheck` and
+  `build` when package.json has them) itself in the sandbox at that commit,
+  and a review's own report of its checks never counts. After a 30-second
+  hold it pushes exactly that commit, never a rebased one; after a rebase,
+  a new approving review is enough. It never goes past branch rules or
+  required reviews, never forces or deletes, and stays on the project's
+  base branch and repos; discards, paid starts, Frontier at max and XLarge
+  sandboxes still ask you. **Pause**, **Turn off** and **Pause all
+  auto-ships** stop it at once, even while its checks run or right before
+  the push; resuming takes your new words in the chat. Every automatic
   ship is logged and shows in Your move as "Shipped automatically" with
   **Undo** (a revert commit or revert pull request) and a link to the
   settings; failures show as "Auto-ship failed" and reach your devices. In
-  those projects Your move asks nothing else about shipping, and
-  `boat_protocol` tells the orchestrator to ship after an approving review.
-  The project editor's "How work lands" is now "Delivery".
+  those projects Your move asks nothing else about shipping, a ship by hand
+  needs your explicit OK ("Ship it", not any message), and `boat_protocol`
+  tells the orchestrator to ship after an approving review. The project
+  editor's "How work lands" is now "Delivery".
+- **Approved ships push the approved commit.** A ship under your explicit
+  OK in an auto project, or under a Team grant, pushes exactly the head it
+  was approved at, without rebasing it; if the base moved past it, nothing
+  is pushed and the task rebases for a new approval.
 
 ## 0.3.0 (release candidate, not tagged)
 

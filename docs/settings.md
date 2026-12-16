@@ -65,13 +65,16 @@ inherits the global setting; an explicit native task drawer choice wins.
 
 **Delivery** (Settings → Plugins → Harbormaster → Projects → <project> →
 Delivery) is Pull request, Ship to main after your OK, or **Ships
-automatically after independent review**. Choosing that one asks first:
-**Turn on auto-ship** starts a 30-second hold with Cancel. Once on, it shows
-the state, a ship waiting out its hold, recent activity, **Pause**, **Turn
-off** and **Pause all auto-ships** (every project; Resume all is yours
-again). Resuming is a tap of yours, like turning it on. Saving the project
-with another delivery turns auto-ship off. Exports save an auto project as
-its underlying delivery, without the policy. See
+automatically after independent review**. Choosing that one explains it and
+how to turn it on: tell the project's orchestrator in its chat, in your own
+words ("Turn on auto-ship"); **Open its chat** goes there. Settings can't
+turn it on or resume it, because bb can't tell a tap here from an agent
+using its CLI. Once on, it shows the state, ships on their way (running the
+checks, or in their 30-second hold), recent activity, **Pause**, **Turn
+off** and **Pause all auto-ships** (every project; each resumes only when
+you say so in its chat). Saving the project with another delivery, or with
+other repos or base branches, turns auto-ship off. Exports save an auto
+project as its underlying delivery, without the policy. See
 [How work lands](features.md#how-work-lands-pull-requests-or-ship-after-approval).
 
 | Section | Setting | Key | Default |

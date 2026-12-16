@@ -93,26 +93,43 @@ bb's own app from a CLI client. When bb has it, `registerOwnerRpc`
 A project set to **Ships automatically after independent review**
 (Settings → Plugins → Harbormaster → Projects → <project> → Delivery)
 ships, or merges its pull requests, with no OK per item. What you trust
-then is the independent review's verdict, plus what the plugin checks
-itself right before every push or merge: the approving review is by a
+then is the independent review's verdict, plus what the plugin checks or
+runs itself right before every push or merge: the approving review is by a
 separate review task, the head it recorded is the current head (and the
 base hasn't moved), and the checks passed on that head. For pull requests
-the plugin reads GitHub's checks itself. For projects that ship without
-pull requests, the checks are what the review agent reports running (its
-CHECKS line): the plugin doesn't run them, so a review that's wrong or
-misled can ship broken or unwanted work. Keep CI and branch rules on the
-base branch.
+the plugin reads GitHub's checks on the head. For projects that ship
+without pull requests, the plugin runs the checks itself in the task's
+sandbox at that exact commit (`npm test`, plus `typecheck` and `build`
+when package.json has them; a test script is required) and records each
+exit code; a review's own report of its checks never counts. Those checks
+are only as good as the project's scripts, which live in the branch the
+task's agent wrote. Keep CI and branch rules on the base branch.
 
-Only you turn it on: the switch in Delivery (a UI handler, like your Ship
-click), or your own message in that project's orchestrator chat, which the
-plugin checks itself (a turn you started, no relay or other chat, your
-exact words, the project's own orchestrator). No agent tool can turn it on
-or widen it. It waits 30 seconds with Cancel, and your devices get the
-notice "Auto-ship turned on for <project>", always. The same caveat as
-above applies: an agent with `bb` CLI access can reach the Delivery switch
-as the app does, and an agent able to run `bb boat orchestrator on` can make
-its chat a project's orchestrator, though it still needs a turn you
-started with your words in it.
+The push sends exactly the approved commit, never a rebased one: the
+sandbox pushes it only if the base hasn't moved past it, else it refuses
+and pushes nothing. A ship under your explicit OK in the chat or a Team
+grant is pinned the same way, to the head it was approved at.
+
+Only you turn it on, and only by saying so in your own message in that
+project's orchestrator chat ("Turn on auto-ship"). There's no switch for it
+in settings: bb tells a plugin's settings handler only that "a client"
+called, and its CLI is a client too, so a tap can't be told from an agent
+using the CLI. Delivery shows how to turn it on and can only make delivery
+stricter. The plugin checks your message itself: a turn you started (no
+relay, other chat, agent or tool result), your latest message, not used
+before and written after the last Pause or Turn off, an unambiguous command
+(no negation, question, condition, quotation or "the reviewer said"), in
+the project's own orchestrator chat. It waits 30 seconds with Cancel, and
+your devices get the notice "Auto-ship turned on for <project>", always.
+The approval covers the project's repos and base branches at that moment:
+changing them (in settings, the CLI or an import) turns it off and tells
+you.
+
+What's left: bb's CLI can post a message into a chat, so your words are
+only as strong as bb's own record of who sent them (initiator and sending
+chat); and an agent able to run `bb boat orchestrator on` can make its chat
+a project's orchestrator, though it still needs a turn you started with
+your words in it.
 
 What it never does: push or merge outside the project's base branch and
 repos, force-push, delete branches, change hosting settings, or get past
@@ -120,9 +137,11 @@ branch protection and required reviews. Discards, paid starts, Frontier at
 max effort and XLarge sandboxes stay yours.
 
 To stop it: **Pause**, **Turn off** or **Pause all auto-ships** in Delivery
-(also reachable from Your move). They act at once, including on a ship
-waiting out its 30-second hold. Every automatic ship is logged (task, head,
-base, review, checks, time) and shows in Your move with **Undo**, which
+(also reachable from Your move), or say "stop auto-ship" in the chat. They
+act at once, including on a ship still running its checks, waiting out its
+30-second hold, or about to push. Resuming takes your new words in the
+project's chat. Every automatic ship is logged (task, head, base, review,
+checks with exit codes, time) and shows in Your move with **Undo**, which
 reverts with a new commit or a revert pull request, never by force.
 
 ## What the plugin can reach

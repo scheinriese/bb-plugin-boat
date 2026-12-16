@@ -1337,40 +1337,69 @@ finish the work, instead of an OK per item. Delivery gains a third mode,
 **Ships automatically after independent review**, next to pull requests and
 shipping after the owner's OK.
 
-**Turning it on, two ways, both the owner's.**
+**Turning it on: only the owner's words in the project's orchestrator chat.**
+No settings switch can turn it on or resume it. The Plugin SDK gives a UI
+RPC handler nothing that proves a person tapped it: its context has only
+`experimental_caller` (`plugin` or `client`, and the bb CLI is a `client`
+too), any client can answer a plugin's forms (`threads.interactions.respond`),
+an HTTP route's `local` auth is a header check a non-browser client can
+fake, and its `token` auth takes a token the CLI can get. With no gesture
+proof, the settings path fails closed: Delivery explains how to turn it on,
+links to the orchestrator chat, and holds only the switches that make
+delivery stricter. There is no `enableAutoShip`, `resumeAutoShip` or
+`resumeAllAutoShips` method, and no consent record can name a policy.
 
-- Project settings → Delivery (Settings → Plugins → Harbormaster →
-  Projects → <project> → Delivery). **Turn on auto-ship** calls
-  `enableAutoShip`, a UI handler (`ownerHandler`, §5.11) that mints a
-  consent record with subject `{kind: "policy", projectId, mode: "auto"}`.
-- The project's orchestrator chat: the owner says so, and the orchestrator
-  calls `boat_delivery_policy({mode: "auto", quote})`
-  (`src/delivery-policy-tool.ts`). It passes the same owner-message check
-  `boat_ship` trusts, read by the plugin, never from the tool's input:
-  - bb's dispatch record for the current turn (`TurnOrigins`, recorded in
-    the `message.dispatch` hook): initiator `user` and no sending thread. A
-    `[bb message from thread:…]`, a `[team …]` relay, another chat's
-    message, an agent's turn and a tool result never qualify;
-  - `quote` is verbatim in that turn's input and in the chat's latest user
-    message (bb's conversation outline), neither starts with a relay label,
-    and it names auto-ship;
-  - the chat is the orchestrator of the project being changed.
-  Only that check can make the token (`OwnerWords`) that `enableFromChat`
-  accepts.
-- Either way the project stores one **policy** record (`autoPolicySchema`):
-  project, mode, source (settings or chat, with the consent id or message
-  id and the quote), the time, `effectiveAt` 30 seconds later, and how its
-  tasks land (push or pull request). `ProjectStore.setAutoPolicy` is its
-  only writer. A project's input can't set it: the input schemas say only
-  `pr` or `push`; a save that names one turns auto-ship off, and a save
-  without a delivery keeps the policy as it is. No agent tool, CLI command
-  or config import sets it (an import keeps an existing one), and a chat's
-  metadata (what an orchestrator is told) never says auto. Tests check
-  that only the two paths above call `enableFromSettings` and
-  `enableFromChat`.
-- Turning on waits 30 seconds with **Cancel** in Delivery, and sends the
-  push notice "Auto-ship turned on for <project>" (always, like the ship
-  safety notices). `boat_ship` refuses during that hold.
+The owner says so in the project's orchestrator chat, and the orchestrator
+calls `boat_delivery_policy({mode: "auto", quote})`
+(`src/delivery-policy-tool.ts`). `AutoShip.ownerWords` checks, from what
+the plugin reads itself and never from the tool's input:
+
+- bb's dispatch record for the current turn (`TurnOrigins`, recorded in the
+  `message.dispatch` hook): initiator `user` and no sending thread. A
+  `[bb message from thread:…]`, a `[team …]` relay, another chat's message,
+  an agent's turn and a tool result never qualify;
+- that turn's input is the chat's latest user message (bb's conversation
+  outline, with its message id);
+- the message hasn't been used before (`auto_ship_state`
+  `used-message:<thread>:<message>`), and the turn started after the
+  project was last paused or turned off (by anyone, Pause all included);
+- the whole message is an unambiguous command to turn auto-ship on
+  (`src/owner-intent.ts`): whole words only ("automobile" isn't "auto"); no
+  negation anywhere in it ("Do not turn on auto-ship", "…Actually, no."); no
+  question or condition in a sentence that mentions it ("Should I…?", "if
+  the tests pass", "tomorrow"); no quotation of any kind (quote marks,
+  backticks, a code block, a `> ` line, a 'single-quoted' phrase); no
+  reported speech ("the reviewer said …"); no relay label. Anything
+  ambiguous is refused;
+- `quote` is verbatim in that message and is itself such a command;
+- the chat is the orchestrator of the project being changed.
+
+Only that check makes the token (`OwnerWords`) that `enableFromChat`
+accepts, once. It marks the message used even when auto-ship is already on,
+so no message can undo a later Pause. Tests check that only the chat tool
+calls `enableFromChat`.
+
+The project then stores one **policy** record (`autoPolicySchema`):
+project, mode, source `chat`, the message id, chat and quote, its
+**scope** (the project's repos and base branches, lowercased and sorted),
+the time, `effectiveAt` 30 seconds later, and how its tasks land (push or
+pull request). `ProjectStore.setAutoPolicy` is its only writer, called only
+from `src/auto-ship.ts`, and refuses a policy whose scope isn't the
+project's. A project's input can't set it: the input schemas say only `pr`
+or `push`, and no agent tool, CLI command or config import sets it. A
+chat's metadata (what an orchestrator is told) never says auto. Turning on
+waits 30 seconds with **Cancel** in Delivery, and sends the push notice
+"Auto-ship turned on for <project>". `boat_ship` refuses during that hold.
+
+**Scope.** A policy covers exactly the repos and base branches it was
+approved for. A save (Project settings, `bb boat project`, `saveProject`, a
+config import) that changes them turns auto off: the project goes back to
+how it landed, `ProjectStore.onAutoRevoked` stops any ship on its way, logs
+"off" by the plugin with the reason, and sends "Auto-ship turned off for
+<project>". A save that names `pr` or `push` turns it off the same way; a
+save that leaves delivery and the repos alone keeps it. A stored policy
+whose scope doesn't match (a write that skipped `save`) reads as the
+project's landing, never as auto.
 
 **What an automatic ship checks, right before it pushes or merges.** No
 per-item OK; instead, for a task of an auto project, in its own
@@ -1378,27 +1407,50 @@ orchestrator chat:
 
 - **An independent review approved it.** The task's latest review is an
   approving review by a separate review task (role review, its own id),
-  and it recorded what it approved:
-  - push projects: the task's head in every repo and the fetched base
-    (`review-head`), and its CHECKS line (`typecheck`, `tests`, `build`:
-    pass, fail or none). Tests must pass; typecheck and build must pass or
-    be `none` (the repo has none);
-  - pull request projects: the pull request's head and base when the review
-    started (`review-pr-start`).
+  and it recorded what it approved: for push projects the task's head in
+  every repo and the fetched base (`review-head`); for pull request
+  projects the pull request's head and base when the review started
+  (`review-pr-start`).
 - **The head is the reviewed head.** The plugin fetches and reads the heads
   again; a different head or a moved base refuses. After a rebase or new
   commits, a new approving review at the new head is enough: no owner OK.
-- **Checks are green.** Pull requests: every check GitHub reports on that
-  head passed (not only the required ones; none at all refuses). Push
-  projects: the review's recorded run passed at that head.
-- **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s") and
-  stopped by any kill switch, and checks everything again. The push itself
-  is pinned (`ShipTarget.expect`): the sandbox pushes only if HEAD and the
-  fetched base still equal what was checked, else it reports "moved" and
+- **The checks passed, as the plugin saw them.** Pull requests: every check
+  GitHub reports on that head passed (not only the required ones; none at
+  all refuses). Push projects: the plugin runs the checks itself in the
+  task's sandbox at the reviewed head (`src/auto-checks.ts`, through its
+  own sandbox exec): it confirms `git rev-parse HEAD` is that commit and
+  the tree is clean, runs `npm run test`, and runs `typecheck` and `build`
+  when package.json defines them, recording each exit code (20 minutes
+  each), then confirms HEAD again. A check counts as "none" only when the
+  plugin finds no such script; the test script is required. A failure, a
+  missing test script, or a run that can't happen (no node, no
+  package.json, another HEAD, a dirty tree, an exec error, no end marker)
+  refuses with an "Auto-ship failed" row and notice. The review's own
+  CHECKS line is kept for information and never counts.
+- **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
+  checks the review and heads again.
+- **The push is pinned** (`ShipTarget.expect`): the sandbox fetches, and
+  pushes only if HEAD is the reviewed commit, the fetched base is the
+  reviewed base, and that base is an ancestor of the commit. It never
+  rebases: it pushes the literal commit (`<sha>:refs/heads/<base>`, a
+  fast-forward, never forced), else reports `moved` or `diverged` and
   pushes nothing. A merge re-reads the pull request inside the merge's own
   guard and refuses if its head changed.
 - Each refusal names what failed and what to do ("request a new review at
-  the new head", "the checks didn't pass: …", "auto-ship is paused for …").
+  the new head", "the checks the plugin ran failed: test exited 1",
+  "auto-ship is paused for …").
+
+**Ships on their way.** From its first check until the push or merge is
+submitted, a ship is a *flight* (shown in Delivery as "Running the checks",
+"Shipping in N s" or "Shipping now"). Every kill switch aborts the flights
+of the project it stops (Pause all: every project's), and the guard
+rechecks the policy after every awaited step: after each head read, after
+the checks, after the hold, after each GitHub read, and last with nothing
+awaited between it and the push (`beforeShip` returns `live`, which
+`shipTask` calls right before `repos.ship`; for a merge, inside the merge
+guard right before the merge is submitted). A Pause during any of them
+stops it and logs "stopped". Once submitted, a merge isn't torn down
+halfway.
 
 **Hard limits auto never overrides.**
 
@@ -1406,6 +1458,10 @@ orchestrator chat:
   touching another repo needs the owner's OK). Branch protection and
   required reviews apply: the merge needs GitHub's `CLEAN` merge state and
   no missing or changes-requested reviews; a push a ruleset refuses fails.
+- A draft pull request is marked ready only after everything that doesn't
+  need it out of draft checks out: its head and base, its checks,
+  conflicts (`MERGEABLE`), requested or missing reviews, and an enabled
+  merge method. Then it's read again for GitHub's merge state.
 - Never a force-push or a branch deletion: the GitHub helper refuses
   `DELETE` and any `force` other than `false`. No hosting settings change.
   Project rules and AGENTS.md still apply.
@@ -1415,27 +1471,40 @@ orchestrator chat:
   project's; a repo listed in a second project ships automatically only if
   that project is auto too.
 
+**Ships by hand in an auto project.** When auto-ship refuses or is paused,
+only an explicit per-item override counts, never just any message after
+the report: the owner's newest message since the report must be an
+explicit OK to ship (`affirmative(…, "ship")`: "Ship it", not "What does
+the new button do?", a question, a negation, a condition, a quote or
+reported speech), read in full from the turn's input when the owner
+started the turn (a preview cut short refuses). That OK is bound to the
+heads the plugin read when it checked, and the push is pinned to them
+(base not pinned: the ancestry check still applies). A confirmed Team grant
+also counts; its use is spent on the approved head, and the push is pinned
+to that head too. Outside auto projects the chat check stays as it was.
+
 **Kill switches.** Per project **Pause** and **Turn off** in Delivery, and
-**Pause all auto-ships** for every project, in Delivery and through Your
-move's "Auto-ship settings". They take effect at once, including for a ship
-in its hold (its wait is aborted and logged as "stopped"). Pausing and
-turning off are open to anyone, agents included (`boat_delivery_policy`
-with `push` or `pr`), because they only make delivery stricter; resuming is
-the owner's tap again, with a new 30-second hold. An agent's or relayed
-turn can't switch between pull requests and shipping while turning it off.
-While paused, `boat_ship` refuses and says so; the owner's OK in the chat
+**Pause all auto-ships**, in Delivery and through Your move's "Auto-ship
+settings". Pause all pauses every auto project's policy. They take effect
+at once, including for a ship on its way. Pausing and turning off are open
+to anyone, agents included (`boat_delivery_policy` with `push` or `pr`),
+because they only make delivery stricter. Resuming takes the owner's new
+words in each project's orchestrator chat ("Resume auto-ship"), with a new
+30-second hold. An agent's or relayed turn can't switch between pull
+requests and shipping while turning it off. While paused, `boat_ship`
+refuses automatic ships and says so; the owner's explicit OK in the chat
 or the overview's Ship still ships.
 
 **Audit and Undo.** Every automatic ship or merge, failure, stop, switch and
-undo is an `auto_ship_log` entry: task, head, base, review task, checks,
-policy and time. Your move shows each ship or merge for 24 hours as
-"Shipped automatically: <title>" with **Undo** and **Auto-ship settings**,
-and each failure as "Auto-ship failed: <title>" (also a push notice). Undo
-is a UI handler (subject `{kind: "undo", auditId}`): a push gets a revert
-commit on the base (a fast-forward with `force=false`, only while the base
-is still where the ship left it), otherwise a revert pull request on a new
-`boat/undo-<sha>` branch; a merge gets GitHub's revert pull request. Nothing
-is forced or deleted.
+undo is an `auto_ship_log` entry: task, head, base, review task, checks
+(name and exit code), policy and time. Your move shows each ship or merge
+for 24 hours as "Shipped automatically: <title>" with **Undo** and
+**Auto-ship settings**, and each failure as "Auto-ship failed: <title>"
+(also a push notice). Undo is a UI handler (subject `{kind: "undo",
+auditId}`): a push gets a revert commit on the base (a fast-forward with
+`force=false`, only while the base is still where the ship left it),
+otherwise a revert pull request on a new `boat/undo-<sha>` branch; a merge
+gets GitHub's revert pull request. Nothing is forced or deleted.
 
 **Ship decisions.** In auto projects, Your move raises no Ship or Merge
 rows for their tasks; only failures reach the owner. The protocol tells the
@@ -1443,10 +1512,13 @@ orchestrator to call `boat_ship` after an approving review instead of
 asking (read from the project store, `composeProtocol`).
 
 **Trust model.** An automatic ship rests on the independent review's
-verdict, plus the head, base and checks the plugin verified itself. It
-inherits the limits of each: a review agent can be wrong or misled, and a
-push project's checks are what that review agent reported running (its
-CHECKS line), not a run the plugin observed. SECURITY.md lists these.
+verdict, plus the head, base and checks the plugin verified or ran itself.
+It inherits their limits: a review agent can be wrong or misled, and the
+checks are only as good as the project's own test, typecheck and build
+scripts (which run in the task's sandbox, where the task's agent wrote
+them). The owner's words are read from bb's dispatch record; bb's CLI can
+send a message into a chat, so a chat message is as strong as bb's own
+sender record. SECURITY.md lists these.
 
 ## 6. Memory
 
