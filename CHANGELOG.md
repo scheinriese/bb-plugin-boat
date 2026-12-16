@@ -194,17 +194,25 @@
   orchestrator passes it to the new `boat_delivery_policy`. There's no
   settings switch for it, because bb can't tell a tap in its app from an
   agent using its CLI; Delivery explains how and links to the chat. The
-  plugin reads the message itself: a turn you started, your latest
-  message, used once and written after the last Pause, and an unambiguous
-  command (a negation, question, condition, quotation, "the reviewer said"
-  or a relay never counts). It starts after 30 seconds with Cancel and a
+  plugin reads the message itself: a turn you started in bb's app (one bb
+  says came through its CLI, its SDK or a plugin never counts), your latest
+  message, used once and written after the last Pause (a message queued
+  before a Pause counts from when you wrote it, not when it was sent), and
+  the whole message is the command, like "Turn on auto-ship" or "Resume
+  auto-ship for this project". A command inside a longer message never
+  counts: "Explain how to turn on auto-ship", "Don't turn on auto-ship"
+  (with any apostrophe), a question, a condition, a quotation, "the
+  reviewer said" or a relay. It starts after 30 seconds with Cancel and a
   push notice, and covers the project's repos and base branches at that
   moment: changing them turns it off and tells you. Then `boat_ship` ships
   only when a separate review task approved the exact head and the base
   hasn't moved, and the checks passed on that head: GitHub's for pull
   requests; otherwise the plugin runs `npm test` (and `typecheck` and
-  `build` when package.json has them) itself in the sandbox at that commit,
-  and a review's own report of its checks never counts. After a 30-second
+  `build` when the approved commit's package.json has them) itself in the
+  sandbox at that commit, checking before each one that the commit, a
+  clean tree and that package.json are still in place; a test that edits
+  package.json to skip the others fails the ship, and a review's own
+  report of its checks never counts. After a 30-second
   hold it pushes exactly that commit, never a rebased one; after a rebase,
   a new approving review is enough. It never goes past branch rules or
   required reviews, never forces or deletes, and stays on the project's
@@ -216,7 +224,9 @@
   **Undo** (a revert commit or revert pull request) and a link to the
   settings; failures show as "Auto-ship failed" and reach your devices. In
   those projects Your move asks nothing else about shipping, a ship by hand
-  needs your explicit OK ("Ship it", not any message), and `boat_protocol`
+  needs your own message to be the command to ship it ("Ship it", or
+  "Ship <task id>" once other work was reported since; "Explain how the
+  ship button works" doesn't count), and `boat_protocol`
   tells the orchestrator to ship after an approving review. The project
   editor's "How work lands" is now "Delivery".
 - **Approved ships push the approved commit.** A ship under your explicit

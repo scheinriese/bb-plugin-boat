@@ -99,11 +99,17 @@ separate review task, the head it recorded is the current head (and the
 base hasn't moved), and the checks passed on that head. For pull requests
 the plugin reads GitHub's checks on the head. For projects that ship
 without pull requests, the plugin runs the checks itself in the task's
-sandbox at that exact commit (`npm test`, plus `typecheck` and `build`
-when package.json has them; a test script is required) and records each
-exit code; a review's own report of its checks never counts. Those checks
-are only as good as the project's scripts, which live in the branch the
-task's agent wrote. Keep CI and branch rules on the base branch.
+sandbox at that exact commit and records each exit code; a review's own
+report of its checks never counts. Which checks are required comes from
+the approved commit's own package.json (`git show <commit>:package.json`),
+read before anything runs: `test` always (a commit without one doesn't
+ship), `typecheck` and `build` when it defines them. Before each check, and
+after the last, the sandbox must still be at that commit with a clean tree
+and that package.json; a required check never counts as "none", so a test
+that edits package.json while it runs fails the ship instead of skipping
+the rest. Those checks are only as good as the project's scripts, which
+live in the branch the task's agent wrote. Keep CI and branch rules on the
+base branch.
 
 The push sends exactly the approved commit, never a rebased one: the
 sandbox pushes it only if the base hasn't moved past it, else it refuses
@@ -115,21 +121,51 @@ project's orchestrator chat ("Turn on auto-ship"). There's no switch for it
 in settings: bb tells a plugin's settings handler only that "a client"
 called, and its CLI is a client too, so a tap can't be told from an agent
 using the CLI. Delivery shows how to turn it on and can only make delivery
-stricter. The plugin checks your message itself: a turn you started (no
-relay, other chat, agent or tool result), your latest message, not used
-before and written after the last Pause or Turn off, an unambiguous command
-(no negation, question, condition, quotation or "the reviewer said"), in
-the project's own orchestrator chat. It waits 30 seconds with Cancel, and
-your devices get the notice "Auto-ship turned on for <project>", always.
-The approval covers the project's repos and base branches at that moment:
-changing them (in settings, the CLI or an import) turns it off and tells
-you.
+stricter. The plugin checks your message itself (src/owner-intent.ts,
+src/turn-origins.ts):
+
+- It's a turn you started: no relay, other chat, agent or tool result, and
+  not one bb says came through its CLI, its SDK, a plugin or a mix of
+  sources.
+- It's your latest message, not used before, and written after the last
+  Pause or Turn off. A message queued before a Pause and sent after it
+  counts as written when you wrote it, not when it was sent; for several
+  queued messages sent as one, the earliest.
+- The whole message is the command, from a short fixed grammar ("Turn on
+  auto-ship", "Please enable auto-ship for this project, thanks"), after
+  curly apostrophes, quotes, dashes, odd spaces, invisible characters and full-width letters are
+  made plain. Anything else is refused, even when the words appear in it:
+  a negation ("Don't turn on auto-ship"), a question or a request to
+  explain ("Explain how to turn on auto-ship"), "could" or "should", a
+  condition or a later time, a quotation, or what someone else said.
+- It's in the project's own orchestrator chat.
+
+It waits 30 seconds with Cancel, and your devices get the notice
+"Auto-ship turned on for <project>", always. The approval covers the
+project's repos and base branches at that moment: changing them (in
+settings, the CLI or an import) turns it off and tells you.
+
+The same rules hold for an explicit OK to ship one item in the chat of a
+project that ships automatically: your message that started the turn must
+be the command to ship it ("Ship it", "Ship t_abc123 to main"). "Ship it"
+covers only the task whose report is the last one in the chat; after other
+work was reported, you name the task.
 
 What's left: bb's CLI can post a message into a chat, so your words are
-only as strong as bb's own record of who sent them (initiator and sending
-chat); and an agent able to run `bb boat orchestrator on` can make its chat
-a project's orchestrator, though it still needs a turn you started with
-your words in it.
+only as strong as bb's own record of who sent them (initiator, sending
+chat and origin). A turn with no origin on record (bb gives none for some
+of its own sends) is accepted on the initiator and sending chat alone, so
+this depends on bb recording an origin for every CLI and SDK send. And an
+agent able to run `bb boat orchestrator on` can make its chat a project's
+orchestrator, though it still needs a turn you started with your words in
+it.
+
+Not covered yet, and planned separately: running the checks in a separate
+sandbox with trusted tooling, and stronger proof that they ran as
+reported. Today they run in the task's own sandbox, where its agent could
+have left a background process that changes the checkout between two of
+the plugin's checks, or scripts that pass no matter what. CI and branch
+rules on the base branch are the guard against that.
 
 What it never does: push or merge outside the project's base branch and
 repos, force-push, delete branches, change hosting settings, or get past

@@ -129,7 +129,7 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
             {project.name}'s {lands} without asking you each time, once a separate review task approves the exact commits and the checks pass on them{(state?.landing ?? project.delivery) === "pr" ? " on GitHub" : " (Harbormaster runs them itself)"}. A failure still reaches you. Discards, paid starts, Frontier at max and the largest sandboxes stay yours, and branch rules and required reviews still apply.
           </p>
           <p className="text-xs leading-[17px] text-[color:var(--boat-heading)]">
-            To turn it on, tell {chat ? `${project.name}'s orchestrator` : "this project's orchestrator"} in its chat, in your own words: <span className="font-medium">{AUTO_ON_PHRASE}</span>. This page can only turn it off: bb can't tell a tap here from an agent using the bb CLI.
+            To turn it on, send this in {chat ? `${project.name}'s orchestrator` : "this project's orchestrator"} chat, as a message of its own: <span className="font-medium">{AUTO_ON_PHRASE}</span>. This page can only turn it off: bb can't tell a tap here from an agent using the bb CLI.
           </p>
           <div className="flex flex-wrap gap-2">
             {openChat}
@@ -166,7 +166,7 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
           </div>
           {state!.state === "paused" && (
             <div className="flex flex-wrap items-center gap-2">
-              <p className="min-w-0 flex-1 text-xs leading-4 text-[color:var(--project-secondary)]">To resume it, say so in the orchestrator's chat, in your own words: “Resume auto-ship”.</p>
+              <p className="min-w-0 flex-1 text-xs leading-4 text-[color:var(--project-secondary)]">To resume it, send “Resume auto-ship” in the orchestrator's chat, as a message of its own.</p>
               {openChat}
             </div>
           )}

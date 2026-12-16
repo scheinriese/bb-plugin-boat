@@ -565,32 +565,36 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     refuses. A task with nothing to ship closes like any other. boat deletes stopped sandboxes after 14 days, so after 10 days
     you get a Needs-you question.
 - **Ships automatically after independent review:** approve once per
-  project instead of per item. Turn it on by telling the project's
-  orchestrator in its chat, in your own words ("Turn on auto-ship"); it
-  calls `boat_delivery_policy` with them. There's no settings switch for
-  it (bb can't tell a tap in its app from an agent using its CLI), and a
-  question, a maybe, a negation, a quoted or relayed message never counts;
-  each message of yours counts once. It starts after 30 seconds, with
+  project instead of per item. Turn it on by sending "Turn on auto-ship" in the
+  project's orchestrator chat, as a message of its own; the orchestrator
+  calls `boat_delivery_policy` with it. There's no settings switch for it
+  (bb can't tell a tap in its app from an agent using its CLI). The whole
+  message has to be the command, so "Explain how to turn on auto-ship", a
+  question, a maybe, a negation, a quoted or relayed message never counts,
+  and neither does one sent through bb's CLI; each message of yours counts
+  once, and one written before the last Pause never counts. It starts after 30 seconds, with
   Cancel, and your devices get "Auto-ship turned on for <project>". The
   project keeps landing as before (commits, or pull requests), and then:
   - `boat_ship` ships the commits, or merges the pull request, without
     asking you, only when a separate review task approved the exact head,
     the base hasn't moved, and the checks passed on that head: GitHub's
     checks for pull requests; otherwise Harbormaster runs `npm test` (and
-    `typecheck` and `build` when package.json has them) itself in the
-    sandbox at that commit. After a rebase or new commits, a new approving
+    `typecheck` and `build` when the approved commit's package.json has
+    them) itself in the sandbox at that commit, and stops if the commit,
+    the tree or package.json changes while they run. After a rebase or new commits, a new approving
     review is enough. Each ship waits 30 seconds first, then pushes
     exactly the reviewed commit.
   - It never goes past branch protection or required reviews, never
     force-pushes or deletes a branch, and only touches the project's base
     branch and repos. Changing the project's repos or base branches turns
     it off. Discards, paid starts, Frontier at max effort and XLarge
-    sandboxes still ask you. A ship by hand needs your explicit OK in the
-    chat ("Ship it").
+    sandboxes still ask you. A ship by hand needs your own message in the
+    chat to be the command to ship it: "Ship it", or "Ship <task id>" once
+    other work was reported since.
   - **Pause**, **Turn off** and **Pause all auto-ships** in Delivery stop
     it at once, even a ship running its checks or in its 30 seconds; say
-    "stop auto-ship" in the chat to turn it off. To resume, say so in the
-    chat again. Today's Your move shows each automatic ship as
+    "stop auto-ship" in the chat to turn it off. To resume, send "Resume auto-ship"
+    in the chat. Today's Your move shows each automatic ship as
     "Shipped automatically: <title>" with **Undo** (a revert commit, or a
     revert pull request; never forced) and **Auto-ship settings**, and
     each failure as "Auto-ship failed: <title>". It asks you nothing

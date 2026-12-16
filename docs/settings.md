@@ -66,8 +66,8 @@ inherits the global setting; an explicit native task drawer choice wins.
 **Delivery** (Settings → Plugins → Harbormaster → Projects → <project> →
 Delivery) is Pull request, Ship to main after your OK, or **Ships
 automatically after independent review**. Choosing that one explains it and
-how to turn it on: tell the project's orchestrator in its chat, in your own
-words ("Turn on auto-ship"); **Open its chat** goes there. Settings can't
+how to turn it on: send "Turn on auto-ship" in the project's orchestrator
+chat, as a message of its own; **Open its chat** goes there. Settings can't
 turn it on or resume it, because bb can't tell a tap here from an agent
 using its CLI. Once on, it shows the state, ships on their way (running the
 checks, or in their 30-second hold), recent activity, **Pause**, **Turn

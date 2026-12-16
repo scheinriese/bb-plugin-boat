@@ -1355,22 +1355,43 @@ calls `boat_delivery_policy({mode: "auto", quote})`
 the plugin reads itself and never from the tool's input:
 
 - bb's dispatch record for the current turn (`TurnOrigins`, recorded in the
-  `message.dispatch` hook): initiator `user` and no sending thread. A
+  `message.dispatch` hook; `notOwnersTurn` in `src/turn-origins.ts`):
+  initiator `user`, no sending thread, and an origin of `app` or none. A
   `[bb message from thread:…]`, a `[team …]` relay, another chat's message,
-  an agent's turn and a tool result never qualify;
+  an agent's turn, a tool result, and a turn bb says came through its CLI
+  (`cli`), the SDK (`sdk`), a plugin (`plugin`) or a mix (`mixed`) never
+  qualify. No origin at all is accepted (bb gives none for some core-driven
+  sends): that relies on bb's provenance, as SECURITY.md says;
 - that turn's input is the chat's latest user message (bb's conversation
   outline, with its message id);
 - the message hasn't been used before (`auto_ship_state`
-  `used-message:<thread>:<message>`), and the turn started after the
-  project was last paused or turned off (by anyone, Pause all included);
-- the whole message is an unambiguous command to turn auto-ship on
-  (`src/owner-intent.ts`): whole words only ("automobile" isn't "auto"); no
-  negation anywhere in it ("Do not turn on auto-ship", "…Actually, no."); no
-  question or condition in a sentence that mentions it ("Should I…?", "if
-  the tests pass", "tomorrow"); no quotation of any kind (quote marks,
-  backticks, a code block, a `> ` line, a 'single-quoted' phrase); no
-  reported speech ("the reviewer said …"); no relay label. Anything
-  ambiguous is refused;
+  `used-message:<thread>:<message>`), and it was written after the project
+  was last paused or turned off (by anyone, Pause all included). When it
+  was written is the turn's `at`: for a turn started from bb's queue, the
+  queued message's own `createdAt` (for several sent as one, the earliest),
+  never the dispatch time, so a "Resume auto-ship" queued before a Pause
+  and drained after it is refused; for an inline send, the dispatch time.
+  `enableFromChat` checks it again;
+- the whole message is the command to turn auto-ship on
+  (`affirmative(…, "auto")` in `src/owner-intent.ts`), a narrow grammar of
+  complete affirmative commands, not a search for words inside it. First
+  `normalizeIntent` makes it plain: NFKC (full-width letters), invisible
+  characters dropped, Unicode apostrophes, quotes, dashes and spaces mapped
+  to ASCII, whitespace collapsed. Then it's refused, with the reason, if it
+  has a relay label, a quotation of any kind (quote marks, backticks, a
+  code block, a `> ` line, a 'single-quoted' phrase), any negation ("Don't
+  turn on auto-ship", "…Actually, no."), a question or a request to explain
+  ("Explain how to turn on auto-ship", how, what, why, can, "I want to know
+  …"), a modal (could, should, would, might), a condition or later time
+  ("if the tests pass", "tomorrow", "once"), or reported speech ("the
+  reviewer said …"). Last, the whole message must match the grammar:
+  an optional opener ("OK", "Yes"), an optional "please", then "turn on",
+  "switch on", "turn … (back) on", "enable", "re-enable", "activate",
+  "start", "restart", "resume" or "unpause", then auto-ship (also autoship,
+  auto ship, auto-shipping, auto-delivery; never a bare "auto"), an
+  optional scope ("for this project", "in this repo", "here"), an optional
+  "now", "again" or "from now on", an optional "please", and an optional
+  "thanks";
 - `quote` is verbatim in that message and is itself such a command;
 - the chat is the orchestrator of the project being changed.
 
@@ -1418,15 +1439,23 @@ orchestrator chat:
   GitHub reports on that head passed (not only the required ones; none at
   all refuses). Push projects: the plugin runs the checks itself in the
   task's sandbox at the reviewed head (`src/auto-checks.ts`, through its
-  own sandbox exec): it confirms `git rev-parse HEAD` is that commit and
-  the tree is clean, runs `npm run test`, and runs `typecheck` and `build`
-  when package.json defines them, recording each exit code (20 minutes
-  each), then confirms HEAD again. A check counts as "none" only when the
-  plugin finds no such script; the test script is required. A failure, a
-  missing test script, or a run that can't happen (no node, no
-  package.json, another HEAD, a dirty tree, an exec error, no end marker)
-  refuses with an "Auto-ship failed" row and notice. The review's own
-  CHECKS line is kept for information and never counts.
+  own sandbox exec). Before running anything it confirms `git rev-parse
+  HEAD` is that commit and works out the required checks from that
+  commit's own package.json (`git show <sha>:package.json`, never the file
+  on disk): `test` always, `typecheck` and `build` when that manifest
+  defines them; it prints them (`BOAT_CHECK_REQUIRED`). Before each
+  required check, and after the last, it confirms HEAD is still the
+  commit, the tree is clean (untracked files included), and package.json's
+  blob is the commit's (`git hash-object`). It runs each with `npm run`
+  and records the exit code (20 minutes each). `parseChecks` accepts only
+  one result per check, none for a check the manifest doesn't define, and
+  never "none" for a required one: a test that removes `typecheck` and
+  `build` from package.json while it runs, even if it restores them
+  later, refuses the ship. A failure, a missing test script, or a run that
+  can't happen (no node, no package.json in the commit, one that can't be
+  read, another HEAD, a dirty tree, a changed package.json, an exec error,
+  no end marker) refuses with an "Auto-ship failed" row and notice. The
+  review's own CHECKS line is kept for information and never counts.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.
 - **The push is pinned** (`ShipTarget.expect`): the sandbox fetches, and
@@ -1473,13 +1502,23 @@ halfway.
 
 **Ships by hand in an auto project.** When auto-ship refuses or is paused,
 only an explicit per-item override counts, never just any message after
-the report: the owner's newest message since the report must be an
-explicit OK to ship (`affirmative(…, "ship")`: "Ship it", not "What does
-the new button do?", a question, a negation, a condition, a quote or
-reported speech), read in full from the turn's input when the owner
-started the turn (a preview cut short refuses). That OK is bound to the
-heads the plugin read when it checked, and the push is pinned to them
-(base not pinned: the ancestry check still applies). A confirmed Team grant
+the report (`explicitChatOk` in `src/team/consent.ts`). The owner's newest
+message since the report must be the input of the turn they started, with
+the same turn rules as turning auto-ship on (`notOwnersTurn`: no relay,
+agent or other chat, no CLI, SDK, plugin or mixed origin); a message that
+didn't start the turn refuses ("ask them to say it again"). That whole
+input must be the command to ship this item (`affirmative(…, "ship",
+item)`), with the same normalization and refusals: an optional opener and
+"please" or "go ahead and", then ship, push, merge or land, an optional
+object (it, this, that one, the task, the task's id or title), an optional
+target (to main, to the task's base branch), "now", "please", "thanks".
+"Explain how the ship button works", "What does the new button do?" and
+"Don't ship it" refuse. "Ship it" covers the task only when its report is
+the sole one in question (`soleReport` in `src/runtime.ts`: not a batch
+report, and no other `[boat]` message after it except watchdog notices);
+otherwise the command must name the task ("Ship t_abc123"). That OK is
+bound to the heads the plugin read when it checked, and the push is pinned
+to them (base not pinned: the ancestry check still applies). A confirmed Team grant
 also counts; its use is spent on the approved head, and the push is pinned
 to that head too. Outside auto projects the chat check stays as it was.
 
@@ -1518,7 +1557,10 @@ checks are only as good as the project's own test, typecheck and build
 scripts (which run in the task's sandbox, where the task's agent wrote
 them). The owner's words are read from bb's dispatch record; bb's CLI can
 send a message into a chat, so a chat message is as strong as bb's own
-sender record. SECURITY.md lists these.
+sender record, and a turn with no origin is trusted on its initiator and
+sending chat alone. Out of scope for now, and listed in SECURITY.md: a
+separate check sandbox with trusted tooling, and stronger attestation that
+the checks ran as reported.
 
 ## 6. Memory
 
