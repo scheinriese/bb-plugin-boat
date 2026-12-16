@@ -37,6 +37,9 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-calm": "15:45",
   "tray-calm-open": "15:45",
   "tray-long-labels": "09:00",
+  "ask-long-labels": "09:00",
+  "confirm-long-labels": "09:00",
+  "board-long-labels": "09:00",
 };
 /** How far past the replayed moment a scene is drawn (a hold 12 s in, a receipt 2 s old). */
 const SCENE_OFFSETS: Record<string, number> = {
@@ -73,6 +76,9 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-calm",
   "tray-calm-open",
   "tray-long-labels",
+  "ask-long-labels",
+  "confirm-long-labels",
+  "board-long-labels",
   "strip",
   "confirm",
   "confirm-retired",
@@ -211,7 +217,13 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     }
   }
   if (scene.startsWith("tray-calm")) calmScene(engine);
-  if (scene === "tray-long-labels") longLabelScene(engine);
+  // The same long ship ask in the tray, on its own page (open and confirming), and in the board's detail.
+  const longAskId = scene.endsWith("-long-labels")
+    ? longLabelScene(engine, {
+        assignmentId: scene === "board-long-labels" ? replay.assignments["1"] : null,
+        confirming: scene === "confirm-long-labels",
+      })
+    : "";
   if (today)
     engine.store.saveSetting("beforeTeam", [
       {
@@ -313,7 +325,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
           </aside>
         )}
       </div>
-    ) : scene === "board" ? (
+    ) : scene === "board" || scene === "board-long-labels" ? (
       <TeamPage
         state={state}
         section="board"
@@ -322,7 +334,15 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     ) : (
       <TeamPage
         state={state}
-        section={scene === "confirm" ? `ask/${replay.asks.K11.id}` : scene === "confirm-retired" ? `ask/${retiredAskId}` : "today"}
+        section={
+          scene === "confirm"
+            ? `ask/${replay.asks.K11.id}`
+            : scene === "confirm-retired"
+              ? `ask/${retiredAskId}`
+              : scene === "ask-long-labels" || scene === "confirm-long-labels"
+                ? `ask/${longAskId}`
+                : "today"
+        }
       />
     );
   return renderToStaticMarkup(
@@ -442,11 +462,17 @@ function calmScene(engine: TeamEngine) {
 /**
  * A ship ask for a project with a long name and a long release branch
  * (fictional), labelled as src/team/runtime.ts labels it: the whole outcome
- * on the button, a bounded copy only where 0.3.0 reads.
+ * on the button, a bounded copy only where 0.3.0 reads. `assignmentId` puts
+ * it in that work's board detail; `confirming` taps it, with the commits the
+ * plugin read, so its own page shows the full confirmation.
  */
-function longLabelScene(engine: TeamEngine) {
+function longLabelScene(
+  engine: TeamEngine,
+  { assignmentId = null, confirming = false }: { assignmentId?: string | null; confirming?: boolean } = {},
+) {
   const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
   const ask = engine.createAsk({
+    assignmentId,
     memberId: lead.id,
     verb: "Approve",
     title: "Ship the checkout relaunch",
@@ -461,7 +487,17 @@ function longLabelScene(engine: TeamEngine) {
     project: "Storefront checkout and pricing pages for the spring catalogue relaunch",
     baseBranch: "release/2027-spring-catalogue-checkout-pricing-and-localisation",
   }]);
-  if (labels) engine.putAsk(ask, labels);
+  const labelled = labels ? engine.putAsk(ask, labels) : ask;
+  if (!confirming) return labelled.id;
+  const chosen = tapAnswer(engine, { askId: labelled.id, revision: labelled.revision, option: "approve", text: "", surface: "confirm-view" }).ask;
+  return engine.recordWork(chosen.id, chosen.revision, [{
+    taskId: "t_relaunch",
+    title: "Relaunch the checkout for the spring catalogue",
+    baseBranch: "release/2027-spring-catalogue-checkout-pricing-and-localisation",
+    source: "sandbox",
+    readAt: engine.at(),
+    repos: [{ path: "/workspace/storefront", head: "3f9c2e1a7b5d4c6e8f0a1b2c3d4e5f6a7b8c9d0e", base: "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c", branch: "boat/checkout-relaunch", commits: 4 }],
+  }]).id;
 }
 
 /**

@@ -49,6 +49,18 @@ try {
     ["tray-long-labels", 390, "dark", false],
     ["tray-long-labels", 390, "light", false],
     ["tray-long-labels", 1600, "dark", false],
+    // Every other surface with an ask action, the long label on a phone above all:
+    // the full confirmation, the ask's own page, the board's detail, Today.
+    ["confirm-long-labels", 390, "dark", false],
+    ["confirm-long-labels", 390, "light", false],
+    ["confirm-long-labels", 1600, "dark", false],
+    ["ask-long-labels", 390, "dark", false],
+    ["ask-long-labels", 1600, "light", false],
+    ["board-long-labels", 390, "dark", false],
+    ["board-long-labels", 1600, "dark", false],
+    ["confirm", 390, "dark", false],
+    ["today", 390, "dark", false],
+    ["today-long-options", 390, "light", false],
   ];
   for (const [scene, width, theme, card] of shots) {
     await page.setViewportSize({ width, height: width > 800 ? 1000 : 844 });
@@ -111,6 +123,28 @@ try {
             return b.scrollWidth > b.clientWidth + 1 || box(b).right > surface.right + 0.5;
           })
           .map((b) => b.textContent),
+        // No visible button anywhere is wider than its container, runs past it
+        // or the window, or overflows its own text.
+        oversized: [...document.querySelectorAll("button")]
+          .filter((b) => {
+            const r = box(b);
+            return r.width > 0 && r.height > 0 && style(b).visibility !== "hidden";
+          })
+          .filter((b) => {
+            let container = b.parentElement;
+            while (container && style(container).display === "contents") container = container.parentElement;
+            const r = box(b);
+            const c = box(container);
+            return (
+              r.width > c.width + 0.5 ||
+              r.left < c.left - 0.5 ||
+              r.right > c.right + 0.5 ||
+              r.right > innerWidth + 0.5 ||
+              b.scrollWidth > b.clientWidth + 1
+            );
+          })
+          .map((b) => `${b.textContent.trim().slice(0, 60)} (${Math.round(box(b).width)} px)`),
+        pageText: document.querySelector("main")?.textContent ?? "",
         trayText: tray?.textContent ?? "",
       };
     });
@@ -119,6 +153,13 @@ try {
     results.push({ name, ...facts });
     assert.ok(facts.overflow <= 1, `${name}: no horizontal overflow`);
     assert.deepEqual(facts.clipped, [], `${name}: every button shows its whole label`);
+    assert.deepEqual(facts.oversized, [], `${name}: no button is wider than its container`);
+    if (scene.endsWith("-long-labels"))
+      assert.match(
+        facts.pageText,
+        /Ship to Storefront checkout and pricing pages for the spring catalogue relaunch release\/2027-spring-catalogue-checkout-pricing-and-localisation/,
+        `${name}: the whole label, branch included`,
+      );
     assert.equal(facts.cardTeam, 0, `${name}: nothing Team in the context card`);
     if (scene.startsWith("tray")) {
       assert.equal(facts.trays, 1, `${name}: exactly one tray`);
