@@ -14,8 +14,9 @@
   the refusal, so Team can adopt the lead again when it manages tasks again.
 - **Team: a calm, unambiguous Waiting on you tray.** In the chief's chat
   the tray now starts folded to one line, "3 things could use you · Nora
-  recommends: Ship to Web app main", and remembers per chat whether you
-  opened it. Open, it shows at most three cards, then "Show all · N more".
+  recommends: Ship to Web app main" (two at most when the recommendation
+  is long, ending in an ellipsis, with the whole line as its tooltip), and
+  remembers per chat whether you opened it. Open, it shows at most three cards, then "Show all · N more".
   Its dot is grey, and turns amber only when something is overdue.
   - **Buttons say what happens, in full.** A label is never cut: a long
     one wraps to a second line, on a phone too, and nothing adds "…" any
