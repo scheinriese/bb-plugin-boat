@@ -317,7 +317,7 @@ test("structural: only the owner's channels can turn auto on", () => {
   assert.deepEqual(callers(/\.setAutoPolicy\(/), ["src/auto-ship.ts"]);
   // Turning on: the settings handler (an owner tap) and the chat tool (the owner's own words), nothing else.
   assert.deepEqual(callers(/\.enableFromSettings\(|\.resume\(projectId|\.resumeAll\(/), ["src/auto-ship-rpc.ts"]);
-  assert.deepEqual(callers(/\.enableFromChat\(/), []);
+  assert.deepEqual(callers(/\.enableFromChat\(/), ["src/delivery-policy-tool.ts"]);
   // No project input takes auto.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /"auto"/, source.path);

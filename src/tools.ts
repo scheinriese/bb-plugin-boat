@@ -14,6 +14,7 @@ import { resizeText } from "./sandbox-size.ts";
 import { continuationGoalText } from "./goal-handoff.ts";
 import { wakeText } from "./sandbox-wake.ts";
 import { shipConsent, shippedEvidence } from "./team/consent.ts";
+import { registerDeliveryPolicyTool } from "./delivery-policy-tool.ts";
 
 export const TOOL_NAMES = [
   "boat_protocol",
@@ -32,6 +33,7 @@ export const TOOL_NAMES = [
   "boat_resolve",
   "boat_ready",
   "boat_ship",
+  "boat_delivery_policy",
   "boat_preview",
   "boat_wake",
 ] as const;
@@ -600,6 +602,8 @@ export function registerTools(runtime: Runtime): void {
         ].join("\n");
       }),
   });
+
+  registerDeliveryPolicyTool(runtime, attempt);
 
   bb.agents.registerTool({
     name: "boat_preview",
