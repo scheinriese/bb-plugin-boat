@@ -230,3 +230,38 @@ test("real service integration rejects changed commits at its beforeShip boundar
   assert.equal(env.boat.ships.length, 0, "service does not reach BoatApi.ship");
   assert.match(env.store.latestEvent(task.id, "ship-request-failed")?.text ?? "", /work changed/);
 });
+
+test("Today's inline Ship is the overview's Ship: one owner handler, its consent and its head binding", async (t) => {
+  // useShipRequest (web/owner-actions.ts) sends from "page" for the overview
+  // and Your move alike; the task card sends "chat". All reach the same
+  // requestShip UI handler: the form opens in the task's chat, its consent is
+  // the click's own, and a head that moves before the push ships nothing.
+  for (const from of [undefined, "page", "chat"] as const) {
+    const env = makeService();
+    const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+    t.after(() => harness.lifecycle.dispose());
+    const { task } = await env.service.launchTask({ title: "Cart", role: "implement", brief: "Do it.", repo: "demo/cart", orchestratorThreadId: "thr_demo" }, 5_000);
+    env.boat.finish(task.conversationId!, "Done.");
+    await env.service.sweep();
+    env.store.update(task.id, { delivery: "push", status: "idle", turns: 1 });
+    let head = "1".repeat(40);
+    env.boat.execResult = () => ({ exitCode: 0, stdout: `BOAT_SHIP_SNAPSHOT 0 ${head} ${"2".repeat(40)} work 1\n`, stderr: "" });
+    registerShipRpc({ bb, service: env.service, changed() {}, tellOrchestrator: async () => {} } as unknown as Runtime);
+    const input = { id: task.id, keepOpen: true, ...(from ? { from } : {}) };
+    // Another plugin can't make the owner's click.
+    await assert.rejects(
+      () => harness.behavior.callRpc("requestShip", input, { experimental_caller: { kind: "plugin", pluginId: "other" } } as never),
+      /Only the owner's tap in bb/,
+    );
+    const request = await harness.behavior.callRpc("requestShip", input) as { requestId: string; threadId: string };
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const pending = harness.inspection.pendingInteractions[0]!;
+    assert.equal(pending.threadId, request.threadId, String(from));
+    assert.equal((pending.payload as { requestId: string }).requestId, request.requestId);
+    head = "3".repeat(40);
+    harness.behavior.submitInteraction(pending.id, { requestId: request.requestId, choice: "ship", note: "" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(env.boat.ships.length, 0, `${from}: nothing ships when the head moved`);
+    assert.match(env.store.latestEvent(task.id, "ship-request-failed")?.text ?? "", /work changed/, String(from));
+  }
+});
