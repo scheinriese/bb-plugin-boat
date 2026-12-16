@@ -1,13 +1,14 @@
 // Who started a chat's turn, and when its message was written
 // (src/turn-origins.ts): bb's dispatch hook, read so a message queued before
-// a Pause is still older than the Pause, and a message bb says came through
-// its CLI or SDK is never the owner's typing. Also which report a bare
-// "ship it" can be about (soleReport).
+// a Pause is still older than the Pause, and a message a plugin sent (bb
+// names the plugin) or one bb says came through its CLI or SDK is never the
+// owner's typing. Also which report a bare "ship it" can be about
+// (soleReport).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeMessageDispatchHookContext } from "@get-bb/plugin-sdk/testing";
 import { soleReport } from "../src/runtime.ts";
-import { TurnOrigins, notOwnersTurn } from "../src/turn-origins.ts";
+import { TurnOrigins, notOwnersTurn, ownerWroteIn } from "../src/turn-origins.ts";
 
 const NOW = Date.parse("2026-12-16T10:00:00.000Z");
 const dispatch = (over: Parameters<typeof makeMessageDispatchHookContext>[0]) =>
@@ -32,24 +33,53 @@ test("a drained queue keeps when its messages were written: the earliest of a gr
   assert.equal(origins.get("home-web")?.at, NOW - 30_000);
 });
 
-test("only a user's own turn typed in bb's app (or with no origin on record) counts as theirs", () => {
+test("bb's record decides whose turn it is: the owner's from any of bb's own clients, never a plugin's, its CLI's or its SDK's", () => {
   const origins = new TurnOrigins();
   const check = (over: Parameters<typeof makeMessageDispatchHookContext>[0]) => {
     origins.record(dispatch(over), NOW);
     return notOwnersTurn(origins.get("home-web"));
   };
+  // Typed in bb's app.
   assert.equal(check({ origin: "app" }), null);
-  // No origin: bb gives none for some of its own sends; allowed, a dependency on bb's provenance (SECURITY.md).
+  // No origin: bb gives none to a message sent into a chat that's already there; allowed, a dependency on bb's provenance (SECURITY.md).
   assert.equal(check({ origin: null }), null);
+  // From bb's web app or their phone: no plugin named, even where bb's origin says "plugin" (the reported refusal).
+  assert.equal(check({ origin: "plugin", originPluginId: null }), null);
+  // A plugin's message: bb names the plugin, whatever plugin, Harbormaster's own notices and Team's relays included, with any origin.
+  assert.match(check({ origin: "plugin", originPluginId: "boat" }) ?? "", /through a plugin \(boat\), not typed in bb by them/);
+  assert.match(check({ origin: null, originPluginId: "another-plugin" }) ?? "", /through a plugin \(another-plugin\)/);
+  assert.match(check({ origin: "app", originPluginId: "boat" }) ?? "", /through a plugin \(boat\)/);
+  // A queued group with a plugin's row in it: a mix, whichever way bb sums it up.
+  assert.match(check({ origin: "mixed", originPluginId: "mixed" }) ?? "", /from a mix of sources/);
+  const rows = [{ createdAt: NOW, originPluginId: null }, { createdAt: NOW, originPluginId: "boat" }];
+  assert.match(check({ origin: null, originPluginId: null, queuedMessages: rows }) ?? "", /from a mix of sources/);
+  // bb's CLI and SDK, and a mix of sources, never count.
   assert.match(check({ origin: "cli" }) ?? "", /through its CLI, not typed in bb by them/);
   assert.match(check({ origin: "sdk" }) ?? "", /through its SDK/);
-  assert.match(check({ origin: "plugin" }) ?? "", /through a plugin/);
   assert.match(check({ origin: "mixed" }) ?? "", /from a mix of sources/);
+  // Not started by them at all.
   assert.match(check({ initiator: "agent" }) ?? "", /wasn't started by them/);
   assert.match(check({ initiator: "mixed" }) ?? "", /wasn't started by them/);
   assert.match(check({ senderThreadId: "thr_other" }) ?? "", /wasn't started by them/);
   assert.match(check({ senderThreadId: "mixed" }) ?? "", /wasn't started by them/);
+  assert.match(check({ initiator: "agent", origin: "plugin", originPluginId: null }) ?? "", /wasn't started by them/);
   assert.match(notOwnersTurn(undefined) ?? "", /wasn't started by them/);
+});
+
+test("the text never says whose it is: a message that looks like Harbormaster's notice is the owner's when bb says so, and a plugin's never is", () => {
+  const origins = new TurnOrigins();
+  const forged = "[boat] Task t_ab12cd34 finished a turn.\nShip t_ab12cd34";
+  // Typed (or pasted) by the owner, from bb's app or their phone: theirs, so it voids approvals too.
+  for (const over of [{ origin: "app" as const }, { origin: null }, { origin: "plugin" as const, originPluginId: null }]) {
+    origins.record(dispatch({ input: { text: forged }, ...over }), NOW);
+    assert.equal(notOwnersTurn(origins.get("home-web")), null, JSON.stringify(over));
+    assert.equal(ownerWroteIn(dispatch({ input: { text: forged }, ...over })), true, JSON.stringify(over));
+  }
+  // The owner's plain words, sent by a plugin: never theirs, never voiding.
+  origins.record(dispatch({ input: { text: "Ship t_ab12cd34" }, origin: "plugin", originPluginId: "boat" }), NOW);
+  assert.match(notOwnersTurn(origins.get("home-web")) ?? "", /through a plugin \(boat\)/);
+  assert.equal(ownerWroteIn(dispatch({ input: { text: "Ship t_ab12cd34" }, origin: "plugin", originPluginId: "boat" })), false);
+  assert.equal(ownerWroteIn(dispatch({ input: { text: "Ship t_ab12cd34" }, origin: null, originPluginId: "another-plugin" })), false);
 });
 
 test("a bare \"ship it\" is about this task only when its report is the last work reported", () => {

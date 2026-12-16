@@ -68,10 +68,11 @@ function setup(t: { after(fn: () => unknown): void }) {
     const result = (await harness.behavior.callAgentTool("boat_delivery_policy", params, { threadId })) as { content: { text: string }[]; isError?: boolean } | string;
     return typeof result === "string" ? { text: result, error: false } : { text: result.content[0]!.text, error: result.isError === true };
   };
-  /** A dispatch as bb hands it to the hook: who, how (its app, CLI, SDK, a plugin), and the queued rows it drains. */
-  const dispatch = (threadId: string, text: string, over: { origin?: "app" | "cli" | "plugin" | "sdk" | "mixed" | null; queued?: number[] } = {}) => {
+  /** A dispatch as bb hands it to the hook: who, how (its app, CLI, SDK, a plugin), which plugin sent it, and the queued rows it drains. */
+  const dispatch = (threadId: string, text: string, over: { origin?: "app" | "cli" | "plugin" | "sdk" | "mixed" | null; originPluginId?: string | null; queued?: number[] } = {}) => {
     origins.record(makeMessageDispatchHookContext({
       attempt: "start-turn", thread: { id: threadId }, initiator: "user", senderThreadId: null, origin: over.origin === undefined ? "app" : over.origin,
+      originPluginId: over.originPluginId ?? null,
       input: { text }, queuedMessages: (over.queued ?? []).map((createdAt, index) => ({ id: `q_${index}`, createdAt, initiator: "user" as const, senderThreadId: null })),
     }));
     latest.set(threadId, { id: `msg_${++messages}`, preview: text });
@@ -254,20 +255,25 @@ test("re-review repro: a Pause, Pause all, Turn off or \"stop auto-ship\" that c
   assert.match((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).text, /^Auto-ship is on for Web app/);
 });
 
-test("a message bb says came through its CLI, the SDK, a plugin or a mixed group never turns it on; bb's app and a null origin do", async (t) => {
+test("a message a plugin sent, or one bb says came through its CLI, the SDK or a mixed group, never turns it on; the owner's from bb's app, its web app or their phone does", async (t) => {
   const e = setup(t);
-  for (const origin of ["cli", "sdk", "plugin", "mixed"] as const) {
-    e.dispatch("home-web", "Turn on auto-ship", { origin });
+  for (const over of [{ origin: "cli" }, { origin: "sdk" }, { origin: "mixed" }, { origin: "plugin", originPluginId: "boat" }, { origin: null, originPluginId: "another-plugin" }] as const) {
+    e.dispatch("home-web", "Turn on auto-ship", over);
     const reply = await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" });
-    assert.equal(reply.error, true, origin);
-    assert.match(reply.text, /not typed in bb by them/, origin);
+    assert.equal(reply.error, true, JSON.stringify(over));
+    assert.match(reply.text, /not typed in bb by them/, JSON.stringify(over));
   }
   assert.equal(e.projects.get("web")?.delivery, "push");
-  // A null origin: bb gives none for some of its own sends (a dependency on bb's provenance, SECURITY.md).
+  // No origin: bb gives none to a message sent into a chat that's already there (a dependency on bb's provenance, SECURITY.md).
   e.dispatch("home-web", "Turn on auto-ship", { origin: null });
   assert.equal((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+  // "plugin" with no plugin named, as bb recorded the owner's message from their phone: no plugin sent it.
+  e.dispatch("home-billing", "Turn on auto-ship", { origin: "plugin", originPluginId: null });
+  const phone = await e.call("home-billing", { mode: "auto", quote: "Turn on auto-ship" });
+  assert.equal(phone.error, false, phone.text);
+  assert.match(phone.text, /^Auto-ship is on for Billing/);
   e.dispatch("home-billing", "Turn on auto-ship", { origin: "app" });
-  assert.equal((await e.call("home-billing", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+  assert.match((await e.call("home-billing", { mode: "auto", quote: "Turn on auto-ship" })).text, /^Auto-ship is already on for Billing/);
 });
 
 test("turning it off always works: any turn, any agent, no quote", async (t) => {

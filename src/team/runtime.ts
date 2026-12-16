@@ -30,7 +30,8 @@ import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { staleRecommendations } from "./review-recommendation.ts";
 import { sameHeads } from "../review-heads.ts";
-import { approvalsCovering, approvalsHold, NEW_OWNER_WORDS, OWNER_APPROVE_TOOL, ownerApprove, ownerWroteIn } from "./chief-consent.ts";
+import { approvalsCovering, approvalsHold, NEW_OWNER_WORDS, OWNER_APPROVE_TOOL, ownerApprove } from "./chief-consent.ts";
+import { ownerWroteIn } from "../turn-origins.ts";
 import { TaskError } from "../service.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
@@ -886,8 +887,8 @@ export function createTeamRuntime(runtime: Runtime) {
     | { action: "proceed" }
     | { action: "wait"; reason: string }
     | { action: "reject"; message: string } {
-    // A new message from the owner in the chief's home, starting a turn or added to one:
-    // fresh words decide, so every unused approval from earlier words goes (§5.13).
+    // A new message from the owner in the chief's home, starting a turn, added to one or queued
+    // behind one: fresh words decide, so every unused approval from earlier words goes (§5.13).
     // First, whether or not Team is on: retiring never waits for anything.
     try {
       if (engine.chief()?.homeThreadId === context.thread.id && ownerWroteIn(context)) engine.voidUnusedApprovals(NEW_OWNER_WORDS);

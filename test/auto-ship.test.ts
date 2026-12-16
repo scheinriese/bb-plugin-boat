@@ -147,7 +147,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   function turnOn(message = say("Turn on auto-ship"), quote = message.text): AutoShipProject {
     const checked = autoShip.ownerWords({
       threadId: "home-web", projectId: "web", quote,
-      origin: { initiator: "user", senderThreadId: null, via: "app", input: message.text, at: message.at },
+      origin: { initiator: "user", senderThreadId: null, via: "app", pluginId: null, input: message.text, at: message.at },
       latest: { id: message.id, preview: message.text },
     });
     if (!checked.ok) throw new Error(checked.reason);
@@ -158,12 +158,12 @@ async function setup(t: { after(fn: () => unknown): void }) {
    * starts the chat's turn (TurnOrigins) and is their newest message since
    * the report. `sole`: no other work was reported after this task's.
    */
-  function ownerSays(text: string, over: { via?: string | null; initiator?: string; senderThreadId?: string | null; preview?: string; sole?: boolean } = {}) {
+  function ownerSays(text: string, over: { via?: string | null; pluginId?: string | null; initiator?: string; senderThreadId?: string | null; preview?: string; sole?: boolean } = {}) {
     chat.ok = true;
     chat.reason = "";
     chat.latest = { id: `msg_${++messages}`, preview: over.preview ?? text };
     chat.sole = over.sole ?? true;
-    runtime.turnOrigins!.record({ attempt: "start-turn", thread: { id: "home-web" }, initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, origin: over.via === undefined ? "app" : over.via, input: { text }, queuedMessages: [] });
+    runtime.turnOrigins!.record({ attempt: "start-turn", thread: { id: "home-web" }, initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, origin: over.via === undefined ? "app" : over.via, originPluginId: over.pluginId ?? null, input: { text }, queuedMessages: [] });
   }
   const enable = async () => {
     const project = turnOn();
@@ -350,7 +350,7 @@ test("a pause needs the owner's new words: a message used once, or one written b
   // A proof minted after the pause is spent once: it can't undo the next pause.
   await sleep(5);
   const second = e.say("Resume auto-ship");
-  const minted = e.autoShip.ownerWords({ threadId: "home-web", projectId: "web", quote: second.text, origin: { initiator: "user", senderThreadId: null, via: "app", input: second.text, at: second.at }, latest: { id: second.id, preview: second.text } });
+  const minted = e.autoShip.ownerWords({ threadId: "home-web", projectId: "web", quote: second.text, origin: { initiator: "user", senderThreadId: null, via: "app", pluginId: null, input: second.text, at: second.at }, latest: { id: second.id, preview: second.text } });
   assert.ok(minted.ok);
   assert.equal(e.autoShip.enableFromChat(minted.words).state, "starting");
   e.autoShip.pause("web", "settings");
@@ -379,11 +379,11 @@ test("a pause needs the owner's new words: a message used once, or one written b
 
 test("the owner's words must be an unambiguous command in their own turn, in this project's orchestrator chat", async (t) => {
   const e = await setup(t);
-  const words = (text: string, over: { threadId?: string; initiator?: string; senderThreadId?: string | null; via?: TurnVia; preview?: string; quote?: string } = {}) => {
+  const words = (text: string, over: { threadId?: string; initiator?: string; senderThreadId?: string | null; via?: TurnVia; pluginId?: string | null; preview?: string; quote?: string } = {}) => {
     const message = e.say(text);
     return e.autoShip.ownerWords({
       threadId: over.threadId ?? "home-web", projectId: "web", quote: over.quote ?? text,
-      origin: { initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, via: over.via === undefined ? "app" : over.via, input: text, at: message.at },
+      origin: { initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, via: over.via === undefined ? "app" : over.via, pluginId: over.pluginId ?? null, input: text, at: message.at },
       latest: { id: message.id, preview: over.preview ?? text },
     });
   };
@@ -422,9 +422,12 @@ test("the owner's words must be an unambiguous command in their own turn, in thi
   assert.match((words("Turn on auto-ship", { preview: "thanks" }) as { reason: string }).reason, /isn't it/);
   assert.match((words("Turn on auto-ship", { threadId: "home-other" }) as { reason: string }).reason, /this chat isn't it/);
   assert.match((words("Turn on auto-ship", { quote: "Turn on auto-ship for everything" }) as { reason: string }).reason, /Quote the owner's command verbatim/);
-  // A message bb says came through its CLI, the SDK, a plugin or a mixed group: never the owner's typing.
-  for (const via of ["cli", "sdk", "plugin", "mixed"] as const)
-    assert.match((words("Turn on auto-ship", { via }) as { reason: string }).reason, /not typed in bb by them/, via);
+  // A message bb says came through its CLI, the SDK or a mixed group, or one a plugin sent (bb names the
+  // plugin, Harbormaster's own included, with or without an origin): never the owner's typing.
+  for (const over of [{ via: "cli" }, { via: "sdk" }, { via: "mixed" }, { via: "plugin", pluginId: "boat" }, { via: null, pluginId: "another-plugin" }, { via: "app", pluginId: "mixed" }] as const)
+    assert.match((words("Turn on auto-ship", over) as { reason: string }).reason, /not typed in bb by them/, JSON.stringify(over));
+  // Theirs from bb's web app or their phone: no plugin named, whatever origin bb gives it.
+  for (const via of [null, "plugin"] as const) assert.equal(words("Turn on auto-ship", { via }).ok, true, String(via));
   assert.equal(e.projects.get("web")?.delivery, "push");
   assert.equal(e.autoShip.log.list().length, 0);
 });
@@ -492,8 +495,8 @@ test("in an auto project a ship by hand needs the owner's own command to ship th
     e.ownerSays(text);
     await assert.rejects(e.ship("t_ship"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship/, text);
   }
-  // Not the owner's own turn: bb says it came through its CLI, the SDK or a plugin, a mixed group, an agent or another chat.
-  for (const over of [{ via: "cli" }, { via: "sdk" }, { via: "plugin" }, { via: "mixed" }, { initiator: "agent" }, { senderThreadId: "thr_other" }]) {
+  // Not the owner's own turn: bb says it came through its CLI or the SDK, a plugin sent it (bb names it), a mixed group, an agent or another chat.
+  for (const over of [{ via: "cli" }, { via: "sdk" }, { via: "plugin", pluginId: "boat" }, { via: null, pluginId: "another-plugin" }, { via: "mixed" }, { initiator: "agent" }, { senderThreadId: "thr_other" }]) {
     e.ownerSays("Ship it", over);
     await assert.rejects(e.ship("t_ship"), /an OK by hand must be their own message that started this turn/, JSON.stringify(over));
   }

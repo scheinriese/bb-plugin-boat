@@ -1,9 +1,17 @@
 // Who started each chat's current turn, from bb's dispatch hook
 // (MessageDispatchHookContext): the initiator, the sending thread, how it was
-// sent (bb's app, its CLI, a plugin or the SDK), the input, and when that
-// input was written. The one sender signal this SDK has; tools that act on
-// the owner's own words in a chat (boat_delivery_policy, an explicit OK to
-// ship in an auto project) read it. Cleared when the chat goes idle.
+// sent (bb's app, its CLI, a plugin or the SDK), which plugin sent it, the
+// input, and when that input was written. The one sender signal this SDK has;
+// tools that act on the owner's own words in a chat (boat_delivery_policy, an
+// explicit OK to ship in an auto project, team_owner_approve) read it.
+// Cleared when the chat goes idle.
+//
+// Provenance decides, never the text. bb names the plugin on every message a
+// plugin sends through bb's SDK (originPluginId, set by bb over whatever the
+// plugin claims): Harbormaster's notices and Team's relays carry "boat". The
+// owner's own messages, from bb's app on this machine, its web app or their
+// phone, carry none. So a message with a plugin's id is never the owner's,
+// whatever plugin it is, and one without can be.
 
 /** How bb says a dispatch was requested: its app, its CLI, a plugin, the SDK; "mixed" for a group that differs; null for core-driven sends. */
 export type TurnVia = "app" | "cli" | "plugin" | "sdk" | "mixed" | null;
@@ -13,6 +21,11 @@ export interface TurnOrigin {
   senderThreadId: string | null;
   /** bb's dispatch origin (TurnVia). */
   via: TurnVia;
+  /**
+   * The plugin bb says sent this turn's message (originPluginId): its id,
+   * "mixed" for a group whose messages differ, null when no plugin did.
+   */
+  pluginId: string | null;
   input: string;
   /**
    * When the input was written (ms): a queued message's own createdAt (for a
@@ -29,14 +42,45 @@ export interface TurnOrigin {
   joined?: boolean;
 }
 
-interface DispatchContext {
+/** Who sent a message, as bb's dispatch hook records it: the dispatch, or one queued row of it. */
+export interface MessageProvenance {
+  initiator?: string | null;
+  senderThreadId?: string | null;
+  origin?: string | null;
+  originPluginId?: string | null;
+}
+
+interface DispatchContext extends MessageProvenance {
   attempt: string;
   thread: { id: string };
   initiator: string;
   senderThreadId: string | null;
-  origin?: string | null;
   input: { text: string };
-  queuedMessages?: readonly { createdAt: number }[];
+  queuedMessages?: readonly (MessageProvenance & { createdAt: number })[];
+}
+
+/** A plugin's id as bb records it (originPluginId), or null when it names none. */
+const pluginOf = (value: string | null | undefined): string | null => (typeof value === "string" && value !== "" ? value : null);
+
+/**
+ * bb marks this message (a dispatch, or one queued row of it) as the
+ * owner's: user-written, from no other chat, and sent by no plugin (no
+ * originPluginId). Provenance only, never the text.
+ */
+const ownerAuthored = (row: MessageProvenance): boolean =>
+  row.initiator === "user" && (row.senderThreadId ?? null) === null && pluginOf(row.originPluginId) === null;
+
+/**
+ * Does this dispatch carry a new message of the owner's: a turn they start, a
+ * message they add to a running one or one bb queues behind it, through any
+ * client (voiding is the stricter side)? Provenance decides, never the text:
+ * a message bb marks as theirs counts whatever it says (a pasted "[boat]"
+ * notice, a quoted relay, nothing at all), and a plugin's, an agent's or
+ * another chat's never does. In a queued group, any one of theirs counts.
+ */
+export function ownerWroteIn(context: MessageProvenance & { queuedMessages?: readonly MessageProvenance[] }): boolean {
+  const rows = context.queuedMessages ?? [];
+  return rows.length > 0 ? rows.some(ownerAuthored) : ownerAuthored(context);
 }
 
 /** bb's createdAt in ms (seconds if it looks like seconds). */
@@ -47,17 +91,22 @@ export class TurnOrigins {
 
   /** The dispatch hook: a start-turn attempt records its origin; a message joining that turn marks it. */
   record(context: DispatchContext, now = Date.now()): void {
+    const threadId = context.thread.id;
     if (context.attempt !== "start-turn") {
-      const current = this.origins.get(context.thread.id);
-      if (current) this.origins.set(context.thread.id, { ...current, joined: true });
+      const current = this.origins.get(threadId);
+      if (current) this.origins.set(threadId, { ...current, joined: true });
       return;
     }
-    const queued = (context.queuedMessages ?? []).map((row) => row.createdAt).filter((at) => typeof at === "number" && Number.isFinite(at));
+    const rows = context.queuedMessages ?? [];
+    const queued = rows.map((row) => row.createdAt).filter((at) => typeof at === "number" && Number.isFinite(at));
     const via = context.origin === undefined || context.origin === null ? null : (["app", "cli", "plugin", "sdk", "mixed"].includes(context.origin) ? (context.origin as TurnVia) : "mixed");
-    this.origins.set(context.thread.id, {
+    // bb's own summary of the group's plugin ids; a row naming one that the summary doesn't is a mix.
+    const pluginId = pluginOf(context.originPluginId) ?? (rows.some((row) => pluginOf(row.originPluginId) !== null) ? "mixed" : null);
+    this.origins.set(threadId, {
       initiator: context.initiator,
       senderThreadId: context.senderThreadId,
       via,
+      pluginId,
       input: context.input.text,
       at: queued.length > 0 ? Math.min(...queued.map(ms)) : now,
     });
@@ -73,14 +122,19 @@ export class TurnOrigins {
 }
 
 /**
- * Why this turn isn't plainly the owner's own, typed in bb's app; null if it
- * is. A relay, another chat, an agent, a tool result, a mixed group, or a
- * message bb says came through its CLI, the SDK or a plugin never counts. A
- * null origin (no origin on record) is allowed: bb gives none for some of its
- * own sends, so this depends on bb's provenance (SECURITY.md).
+ * Why this turn isn't plainly the owner's own; null if it is. bb's record
+ * decides: they started it (initiator user, from no other chat), and no
+ * plugin sent its message (no originPluginId), whatever plugin, Harbormaster
+ * included. So a message they type in bb's app, its web app or on their
+ * phone counts, with no origin on record or even "plugin" with no plugin
+ * named (bb names the plugin on every message a plugin sends). A relay,
+ * another chat, an agent, a tool result, a mixed group, or a message bb says
+ * came through its CLI or the SDK never counts. That depends on bb's
+ * provenance (SECURITY.md).
  */
 export function notOwnersTurn(origin: TurnOrigin | undefined): string | null {
   if (!origin || origin.initiator !== "user" || origin.senderThreadId !== null) return "this turn wasn't started by them (a relayed message, another chat's message, an agent or a tool result never counts)";
-  if (origin.via !== null && origin.via !== "app") return `bb says this turn's message came ${origin.via === "mixed" ? "from a mix of sources" : `through ${origin.via === "cli" ? "its CLI" : origin.via === "sdk" ? "its SDK" : "a plugin"}`}, not typed in bb by them`;
+  if (origin.pluginId !== null) return `bb says this turn's message came ${origin.pluginId === "mixed" ? "from a mix of sources" : `through a plugin (${origin.pluginId})`}, not typed in bb by them`;
+  if (origin.via === "cli" || origin.via === "sdk" || origin.via === "mixed") return `bb says this turn's message came ${origin.via === "mixed" ? "from a mix of sources" : `through ${origin.via === "cli" ? "its CLI" : "its SDK"}`}, not typed in bb by them`;
   return null;
 }

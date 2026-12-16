@@ -372,7 +372,8 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
  * In a project that ships automatically, a ship by hand needs more than any
  * message after the report: the owner's newest message since then must be
  * the message that started this turn (typed by them in bb: not a relay,
- * another chat, an agent, or a message bb says came through its CLI or SDK),
+ * another chat, an agent, a plugin's message, or one bb says came through
+ * its CLI or SDK; notOwnersTurn),
  * and the whole of it an explicit command to ship this task
  * (src/owner-intent.ts): "Ship it" when this task's report is the latest
  * one here, otherwise naming its id ("Ship t_ab12cd34"); a branch it names

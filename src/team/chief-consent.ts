@@ -6,9 +6,11 @@
 // tool's input:
 //
 // - bb's dispatch record of the chief's current turn (TurnOrigins,
-//   notOwnersTurn): the owner started it, typed in bb's app (or with no
-//   origin on record), from no other chat; never a relay, another member,
-//   an agent's turn, a tool result, or a send through bb's CLI or SDK;
+//   notOwnersTurn): the owner started it, from no other chat, and no plugin
+//   sent it (no originPluginId: typed in bb's app, its web app or on their
+//   phone); never a relay, another member, an agent's turn, a tool result, a
+//   plugin's message (Harbormaster's own notices included), or a send
+//   through bb's CLI or SDK;
 // - that this chat is the chief's current home (not an earlier home, a
 //   lead's chat or a task chat);
 // - that the turn's message is the chat's latest user message (bb's
@@ -71,33 +73,8 @@ export const DISCARD_HINT = "The owner discards it in the task's lead chat (thei
  */
 export const APPROVAL_TTL_MS = 2 * 60 * 60_000;
 
-/** Why approvals from earlier words go when the owner writes in the chief's chat again. */
+/** Why approvals from earlier words go when the owner writes in the chief's chat again (ownerWroteIn, src/turn-origins.ts). */
 export const NEW_OWNER_WORDS = "the owner wrote in the chief's chat again, and fresh words decide";
-
-/** Who sent a message, as bb's dispatch hook records it (the dispatch, or one queued row of it). */
-interface MessageProvenance {
-  initiator?: string | null;
-  senderThreadId?: string | null;
-  origin?: string | null;
-  originPluginId?: string | null;
-}
-
-/** bb marks it as the owner's: user-written, from no other chat, not sent by a plugin. */
-const ownerAuthored = (row: MessageProvenance) =>
-  row.initiator === "user" && (row.senderThreadId ?? null) === null && row.origin !== "plugin" && !row.originPluginId;
-
-/**
- * Does this dispatch carry a new message of the owner's: a turn they start or
- * a message they add to a running one, typed in bb's app or not (voiding is
- * the stricter side)? Provenance decides, never the text: a message bb marks
- * as theirs counts whatever it says (a pasted "[boat]" notice, a quoted
- * relay, nothing at all), and a plugin's, an agent's or another chat's never
- * does. In a queued group, any one of theirs counts.
- */
-export function ownerWroteIn(context: MessageProvenance & { queuedMessages?: readonly MessageProvenance[] }): boolean {
-  const rows = context.queuedMessages ?? [];
-  return rows.length > 0 ? rows.some(ownerAuthored) : ownerAuthored(context);
-}
 
 /** What the chief passes: the action, what it names, and the owner's words. Never anything that proves consent. */
 export interface OwnerApproveInput {
@@ -145,9 +122,9 @@ const SHORTENED_PREVIEW = 40;
 
 /**
  * The owner's own message in the chief's current home chat, as bb recorded
- * it: their turn (typed in bb's app or with no origin, from no other chat),
- * and the chat's latest user message, which started it. `quote` must be in
- * it; `messageId`, when given, must be its id.
+ * it: their turn (from no other chat, sent by no plugin, not through bb's CLI
+ * or SDK), and the chat's latest user message, which started it. `quote`
+ * must be in it; `messageId`, when given, must be its id.
  */
 export async function heardInChiefChat(
   runtime: Pick<Runtime, "bb" | "turnOrigins">,

@@ -371,9 +371,10 @@ export class AutoShip {
   /**
    * The owner's words in this chat, for boat_delivery_policy: the current
    * turn was started by the owner (bb's dispatch record: initiator user, no
-   * sending thread, origin bb's app or none; notOwnersTurn), so never a
-   * relay, another chat's message, an agent's turn, a tool result or a send
-   * through bb's CLI or SDK; it's their latest message in this chat, never
+   * sending thread, no plugin's id, not through bb's CLI or SDK;
+   * notOwnersTurn), so never a relay, another chat's message, an agent's
+   * turn, a tool result, a plugin's message or a send through bb's CLI or
+   * SDK; it's their latest message in this chat, never
    * used before, written after the last Pause or Turn off (TurnOrigin.at),
    * and the whole message is a command to turn auto-ship on
    * (src/owner-intent.ts);
