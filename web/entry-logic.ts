@@ -87,9 +87,9 @@ export function reviewFromChat(role: ThreadRoleDto | undefined) {
 }
 
 /**
- * The thread menu's coordinate entry: plain chats can start coordinating,
- * orchestrators can stop. Task chats get neither, and nothing shows while the
- * role is still loading.
+ * The thread menu's entry: plain chats can start managing tasks ("Manage tasks
+ * from this chat…"), orchestrators can stop. Task chats and Team's chats get
+ * neither, and nothing shows while the role is still loading.
  */
 export function coordinateAction(
   role: ThreadRoleDto | undefined,
@@ -99,6 +99,18 @@ export function coordinateAction(
   if (role.kind === "orchestrator") return "stop";
   if (role.kind === "chat" && !archived) return "coordinate";
   return null;
+}
+
+/** The task strip asks to manage the tasks a chat started from this many on. */
+export const MANAGE_FROM_STRIP_MIN_TASKS = 2;
+
+/**
+ * The task strip's last row, "Manage these tasks from this chat…": a plain
+ * chat (not a task chat, an orchestrator or one of Team's chats) that started
+ * at least MANAGE_FROM_STRIP_MIN_TASKS tasks.
+ */
+export function manageFromStrip(role: ThreadRoleDto | undefined, started: number): boolean {
+  return coordinateAction(role, false) === "coordinate" && started >= MANAGE_FROM_STRIP_MIN_TASKS;
 }
 
 // ------------------------------------------------------------ size chip

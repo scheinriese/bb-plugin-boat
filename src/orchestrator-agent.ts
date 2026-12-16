@@ -8,7 +8,7 @@
 // - effort: Effort for orchestrators (orchestratorEffort).
 // What a caller names (--provider, --model, --effort, the dialog's picks) wins.
 // A successor keeps its orchestrator's effort and model picks (OrchestratorPicks).
-// "Coordinate from this chat" isn't here: that chat keeps its own model.
+// "Manage tasks from this chat" isn't here: that chat keeps its own model.
 import type { OrchestratorChoicesDto } from "../contract-orchestrator.ts";
 import { AGENT_NAME, effectiveRelay, onlyAgent, otherAgent } from "./relay.ts";
 import type { BoatSettings } from "./service.ts";

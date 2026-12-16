@@ -17,7 +17,7 @@ import {
   type ExperimentalBadge,
 } from "@get-bb/plugin-sdk/app";
 import { attentionCount } from "./cards-logic";
-import { rpcContract, type TaskDto } from "../contract";
+import { rpcContract, type TaskDto, type ThreadRoleDto } from "../contract";
 import { PANEL_PATH, orchestratorSubPath, plural, taskSubPath } from "./format";
 
 const EMPTY_TASKS: readonly TaskDto[] = [];
@@ -125,6 +125,13 @@ export function useThreadTasks(threadId: string): readonly TaskDto[] {
   const keys = useMemo(() => [threadId], [threadId]);
   const { data } = experimental_useRpcKeyedQuery({ contract: rpcContract, method: "tasksByThread", keys });
   return data?.[threadId] ?? EMPTY_TASKS;
+}
+
+/** What this chat is to the plugin (rpc threadRoles); undefined while it loads. */
+export function useThreadRole(threadId: string): ThreadRoleDto | undefined {
+  const keys = useMemo(() => [threadId], [threadId]);
+  const { data } = experimental_useRpcKeyedQuery({ contract: rpcContract, method: "threadRoles", keys });
+  return data?.[threadId];
 }
 
 /** The task that owns this chat, including secondary workspace chats. */

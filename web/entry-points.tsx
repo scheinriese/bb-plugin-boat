@@ -2,7 +2,6 @@
 // project coordination. Core owns the draft and selected environment.
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -20,7 +19,14 @@ import {
   type PluginComposerApi,
   type PluginThreadActionDataInput,
 } from "@get-bb/plugin-sdk/app";
-import { rpcContract, type TaskDto, type ThreadRoleDto } from "../contract";
+import { rpcContract, type ThreadRoleDto } from "../contract";
+import {
+  dialogSnapshot,
+  openDialog,
+  setDialogState,
+  setDialogsAvailable,
+  subscribeDialogs,
+} from "./entry-dialog-store";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -89,13 +95,14 @@ import { Field, showError } from "./ui";
 const ACTION_GROUP = "3_cloud-agents";
 
 export function registerEntryPoints(app: PluginAppBuilder): void {
-  // Dialogs that thread actions open (Ship, Request review, Coordinate).
+  // Dialogs that thread actions and the task strip open (Ship, Request review, Manage tasks).
   const overlay = attempt("dialogs overlay", () =>
     app.slots.experimental_appOverlay({
       id: "entry-dialogs",
       component: EntryDialogs,
     }),
   );
+  setDialogsAvailable(overlay);
   for (const command of [
     { id: "new-orchestrator", title: "Harbormaster: new orchestrator" },
     { id: "resume-sandbox", title: "Harbormaster: resume sandbox" },
@@ -167,16 +174,6 @@ export function registerEntryPoints(app: PluginAppBuilder): void {
       })),
     }),
   );
-  attempt("coordinate offer", () =>
-    app.composer.customize({
-      id: "coordinate-offer",
-      scopes: ["thread"],
-      banners: [
-        { id: "coordinate-offer", chrome: "bare", component: CoordinateOffer },
-      ],
-    }),
-  );
-
   attempt("boat.dev sandbox size chip", () =>
     app.slots.experimental_machineProviderInputs({
       machineProviderId: "boat-sandbox",
@@ -266,10 +263,10 @@ export function registerEntryPoints(app: PluginAppBuilder): void {
   );
 
   // ------------------------------------------------------------ thread menu
-  attempt("menu: Coordinate from this chat", () =>
+  attempt("menu: Manage tasks from this chat", () =>
     app.slots.experimental_threadAction<Roles>({
       id: "coordinate",
-      title: "Coordinate from this chat",
+      title: "Manage tasks from this chat",
       icon: "Workflow",
       group: ACTION_GROUP,
       useData: useThreadRoles,
@@ -280,7 +277,7 @@ export function registerEntryPoints(app: PluginAppBuilder): void {
         );
         if (action === "coordinate") {
           return {
-            label: "Coordinate from this chat…",
+            label: "Manage tasks from this chat…",
             icon: "Workflow",
             run: () =>
               openDialog({
@@ -292,7 +289,7 @@ export function registerEntryPoints(app: PluginAppBuilder): void {
         }
         if (action === "stop") {
           return {
-            label: "Stop coordinating…",
+            label: "Stop managing tasks…",
             icon: "Workflow",
             run: () =>
               openDialog({ kind: "stop-coordinating", threadId: thread.id }),
@@ -362,104 +359,13 @@ function useHeaderData(input: PluginThreadActionDataInput) {
   };
 }
 
-/**
- * Under the composer of a plain chat that started 2+ tasks: an offer to
- * coordinate them from here. The server decides where (never in Team's chats,
- * never again in a chat where it was dismissed: src/coordinate-offer.ts).
- */
-function CoordinateOffer() {
-  const composer = useComposer();
-  const threadId =
-    composer.scope.kind === "thread" ? composer.scope.threadId : "";
-  const projectId = useBbContext().projectId;
-  const keys = useMemo(() => (threadId ? [threadId] : []), [threadId]);
-  const { data } = experimental_useRpcKeyedQuery({
-    contract: rpcContract,
-    method: "coordinateOffer",
-    keys,
-    enabled: keys.length > 0,
-  });
-  const dismiss = experimental_useRpcMutation({
-    contract: rpcContract,
-    method: "dismissCoordinateOffer",
-  });
-  // Hidden at once on click; the server keeps it hidden from then on.
-  const [hiddenIn, setHiddenIn] = useState<string | null>(null);
-  const offer = data?.[threadId] ?? null;
-  if (offer === null || hiddenIn === threadId) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
-      <span className="min-w-0 flex-1 text-muted-foreground">
-        This chat has started {offer.tasks} tasks. Coordinate their work from
-        here?
-      </span>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() =>
-          openDialog({
-            kind: "coordinate",
-            threadId,
-            bbProjectId: projectId ?? "",
-          })
-        }
-      >
-        Coordinate from here
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() => {
-          setHiddenIn(threadId);
-          dismiss.mutate({ threadId }).catch((error: unknown) => {
-            setHiddenIn(null);
-            showError(error);
-          });
-        }}
-      >
-        Just this task
-      </Button>
-    </div>
-  );
-}
-
 // --------------------------------------------------------------- dialogs
-
-type EntryDialog =
-  | {
-      kind: "command";
-      command: "new-orchestrator" | "resume-sandbox" | "go-needs-me";
-      threadId: string | null;
-      projectId: string | null;
-    }
-  | { kind: "ship"; task: TaskDto }
-  | { kind: "review"; task: TaskDto }
-  | { kind: "coordinate"; threadId: string; bbProjectId: string }
-  | { kind: "stop-coordinating"; threadId: string };
-
-/** The open dialog; kept (closed) after closing so it can animate out. */
-let dialogState: { dialog: EntryDialog | null; open: boolean } = {
-  dialog: null,
-  open: false,
-};
-const dialogListeners = new Set<() => void>();
-function setDialogState(next: typeof dialogState) {
-  dialogState = next;
-  for (const listener of dialogListeners) listener();
-}
-function openDialog(dialog: EntryDialog) {
-  setDialogState({ dialog, open: true });
-}
-function subscribeDialogs(listener: () => void) {
-  dialogListeners.add(listener);
-  return () => dialogListeners.delete(listener);
-}
 
 /** The app overlay: renders whichever dialog a thread action or the composer opened. */
 function EntryDialogs() {
   const { dialog, open } = useSyncExternalStore(
     subscribeDialogs,
-    () => dialogState,
+    dialogSnapshot,
   );
   if (dialog === null) return null;
   const onOpenChange = (next: boolean) =>
@@ -603,7 +509,7 @@ async function sendToCloudAgent(composer: PluginComposerApi) {
 
 // ------------------------------------------------------------ coordinate
 
-/** "Coordinate from this chat": the chat becomes an orchestrator for a project, after saying what changes. */
+/** "Manage tasks from this chat": the chat becomes an orchestrator for a project, after saying what changes. */
 function CoordinateDialog({
   threadId,
   bbProjectId,
@@ -672,7 +578,7 @@ function CoordinateForm({
         on: true,
         project: { kind: "boat", id: project.id },
       });
-      toast.success(`This chat coordinates ${project.name} now`);
+      toast.success(`This chat manages tasks for ${project.name} now`);
       onDone();
     } catch (error) {
       showError(error);
@@ -682,10 +588,9 @@ function CoordinateForm({
   return (
     <form onSubmit={submit} className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>Coordinate from this chat?</DialogTitle>
+        <DialogTitle>Manage tasks from this chat?</DialogTitle>
         <DialogDescription>
-          It becomes an orchestrator: a chat that plans and coordinates tasks
-          for one project.
+          This chat plans the work and checks every task for one project.
         </DialogDescription>
       </DialogHeader>
       {projects.data !== undefined && list.length === 0 ? (
@@ -695,7 +600,7 @@ function CoordinateForm({
               Add a project first
             </p>
             <p className="text-xs text-pretty text-muted-foreground">
-              An orchestrator works on one project: its repos, environment and
+              This chat works on one project: its repos, environment and
               rules.
             </p>
           </div>
@@ -756,24 +661,24 @@ function CoordinateForm({
         </p>
         <ul className="list-disc space-y-1 pl-4 text-sm text-pretty text-muted-foreground marker:text-muted-foreground/60">
           <li>
-            Tasks it starts come back to it to review before they reach you
+            Finished tasks come back here first
             {openTasks > 0
-              ? `, including its ${plural(openTasks, "open task")}`
+              ? `, including its ${plural(openTasks, "open one", "open ones")}`
               : ""}
-            .
+            . Each gets reviewed before it reaches you.
           </li>
           <li>
-            Its agent gets the orchestrator instructions and the Harbormaster tools the
-            next time the chat starts a new session.
+            From its next session, this chat's agent plans and checks work. It
+            stops writing code itself.
           </li>
-          <li>It shows under Orchestrators on the Cloud agents page.</li>
+          <li>It shows on the Cloud agents page with its project.</li>
           {relay.data?.enabled ? (
             <li>
               Claude ↔ Codex switching can hand it to the other agent near a
               usage limit.
             </li>
           ) : null}
-          <li>To undo it, pick Stop coordinating in this chat's menu.</li>
+          <li>To undo it, choose Stop managing tasks in this chat's ⋯ menu.</li>
         </ul>
       </div>
       <DialogFooter>
@@ -785,7 +690,7 @@ function CoordinateForm({
           disabled={project === null}
           icon="Workflow"
         >
-          Coordinate
+          Manage tasks
         </SubmitButton>
       </DialogFooter>
       {/* Portaled; its form stops its submit event, so it never reaches this one. */}
@@ -819,7 +724,7 @@ function StopCoordinatingDialog({
   const run = async () => {
     try {
       await set.mutate({ threadId, on: false });
-      toast.success("This chat no longer coordinates tasks");
+      toast.success("This chat no longer manages tasks");
       onOpenChange(false);
     } catch (error) {
       showError(error);
@@ -829,9 +734,9 @@ function StopCoordinatingDialog({
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Stop coordinating?"
-      description="The chat stays as it is, but it's no longer an orchestrator. Tasks it started come to you when they finish, and its agent loses the orchestrator instructions and Harbormaster tools from its next session."
-      confirmLabel="Stop coordinating"
+      title="Stop managing tasks?"
+      description="The chat stays as it is. Tasks it started come straight to you when they finish, and from its next session its agent stops planning and checking work."
+      confirmLabel="Stop managing tasks"
       pending={set.isPending}
       onConfirm={() => void run()}
     />

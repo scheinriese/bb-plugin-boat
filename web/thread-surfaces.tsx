@@ -42,7 +42,9 @@ import {
   summarizeBoard,
   workerChatId,
 } from "./format";
-import { useBoard, useCloudAgentsNavigation, useOverview, useTask, useThreadTask, useThreadTasks, useSetup, useRelay } from "./hooks";
+import { useBoard, useCloudAgentsNavigation, useOverview, useTask, useThreadRole, useThreadTask, useThreadTasks, useSetup, useRelay } from "./hooks";
+import { manageFromStrip } from "./entry-logic";
+import { dialogsAvailable, openDialog } from "./entry-dialog-store";
 import { taskPhaseLabel } from "./logic";
 import { cardStatus, contextCounts } from "./cards-logic";
 import { CardTaskState, TaskContextAction } from "./cards";
@@ -142,7 +144,7 @@ export function ThreadSegmentAction({threadId,onToggle,isExpanded}:ExperimentalT
   return null;
 }
 
-export function ThreadSegmentDetails({ threadId, isExpanded }: ExperimentalThreadContextSegmentProps) {
+export function ThreadSegmentDetails({ threadId, projectId, isExpanded }: ExperimentalThreadContextSegmentProps) {
   const { data } = useBoard(threadId);
   const own = useThreadTask(threadId);
   if (!isExpanded || data === undefined) return null;
@@ -156,6 +158,7 @@ export function ThreadSegmentDetails({ threadId, isExpanded }: ExperimentalThrea
       {tasks.map((task) => (
         <CompactTaskRow key={task.id} task={task} />
       ))}
+      <ManageTasksRow threadId={threadId} projectId={projectId} started={tasks.length} />
     </ul></>
   );
 }
@@ -183,6 +186,35 @@ function CompactDecisionRow({ decision, threadId }: { decision: DecisionDto; thr
       </button>
       <span className="shrink-0 text-xs text-warning-text">Needs you</span>
     </li>
+  );
+}
+
+const MANAGE_LABEL = "Manage these tasks from this chat…";
+const MANAGE_HINT = "Gets each one reviewed. You get questions and finished work.";
+
+/** Whether this chat's task list ends with MANAGE_LABEL (src/team/chats.ts keeps Team's chats out). */
+function useManageFromStrip(threadId: string, started: number): boolean {
+  return manageFromStrip(useThreadRole(threadId), started) && dialogsAvailable();
+}
+
+/** The last row of the task strip: this chat starts managing the tasks it started (the dialog says what changes). */
+function ManageTasksRow({ threadId, projectId, started }: { threadId: string; projectId: string; started: number }) {
+  if (!useManageFromStrip(threadId, started)) return null;
+  return (
+    <>
+      <li aria-hidden className="mx-2 my-1 h-px bg-border" />
+      <li className="relative flex min-w-0 items-start gap-2 rounded-md px-2 py-1 hover:bg-state-hover">
+        <Icon name="Workflow" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <button
+          type="button"
+          onClick={() => openDialog({ kind: "coordinate", threadId, bbProjectId: projectId })}
+          className="min-w-0 flex-1 text-left after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:ring-1 focus-visible:after:ring-ring"
+        >
+          <span className="block text-sm text-foreground">{MANAGE_LABEL}</span>
+          <span className="block text-xs text-pretty text-muted-foreground">{MANAGE_HINT}</span>
+        </button>
+      </li>
+    </>
   );
 }
 
@@ -240,7 +272,7 @@ export function ThreadInfoSection({ threadId }: ExperimentalThreadInfoProps) {
 
 // -------------------------------------------------------------- context card
 
-export function ThreadCardSection({ threadId }: ExperimentalThreadContextCardProps) {
+export function ThreadCardSection({ threadId, projectId }: ExperimentalThreadContextCardProps) {
   const children = useThreadTasks(threadId);
   const own = useThreadTask(threadId);
   const tasks = own ? [own] : children;
@@ -248,6 +280,7 @@ export function ThreadCardSection({ threadId }: ExperimentalThreadContextCardPro
   const decisions = board?.needsYou.length ?? 0;
   const { openTask } = useCloudAgentsNavigation();
   const openDecisions = useOpenDecisions(threadId);
+  const manage = useManageFromStrip(threadId, tasks.length);
   if (tasks.length === 0 && decisions === 0) return null;
   const decisionsLabel = `${plural(decisions, "decision")} ${decisions === 1 ? "needs" : "need"} you`;
   return (
@@ -274,6 +307,14 @@ export function ThreadCardSection({ threadId }: ExperimentalThreadContextCardPro
           onClick={() => openTask(task.id)}
         />
       ))}
+      {manage ? (
+        <ThreadContextCardRow
+          icon="Workflow"
+          label={MANAGE_LABEL}
+          title={MANAGE_HINT}
+          onClick={() => openDialog({ kind: "coordinate", threadId, bbProjectId: projectId })}
+        />
+      ) : null}
     </>
   );
 }

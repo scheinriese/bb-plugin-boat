@@ -279,7 +279,7 @@ test("the dialog's RPC: the settings by default, its agent and effort picks when
   assert.equal(((await harness.callRpc("orchestratorChoices", null)) as OrchestratorChoicesDto).effort, "low");
 });
 
-test("Coordinate from this chat starts nothing and leaves the chat's model alone", async (t) => {
+test("Manage tasks from this chat starts nothing and leaves the chat's model alone", async (t) => {
   const { harness, spawns } = await setup(t);
   await harness.callRpc("setOrchestrator", { threadId: "thr_chat", on: true, project: { kind: "boat", id: "storefront" } });
   assert.equal(spawns.length, 0);

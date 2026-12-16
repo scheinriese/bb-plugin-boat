@@ -19,7 +19,7 @@ import { resolveBoatBinary } from "./providers/boat/cli.ts";
 import { MACHINE_TYPES, PROVIDER_NAMES, ProviderError, autoStopHours, type ExplainedError, type MachineType, type SandboxInfo as Sandbox } from "./providers/types.ts";
 import { describeClose } from "./close-outcome.ts";
 import { uiStateHandlers } from "./ui-state.ts";
-import { coordinateOffers, createDismisser, readDismissed } from "./coordinate-offer.ts";
+import { teamChatIds } from "./team/chats.ts";
 import { orchestratorChoiceHandlers } from "./orchestrator-agent.ts";
 import { parseReport } from "./briefs.ts";
 import { resultExcerpt } from "./format.ts";
@@ -458,7 +458,6 @@ export function registerRpc(runtime: Runtime): void {
   }
 
   const projectSnapshots = projectSnapshotHandlers(runtime);
-  const dismissCoordinateOffer = createDismisser(bb.storage.kv);
   bb.rpc.register(rpcContract, {
     ...fidelityHandlers(runtime),
     ...projectSnapshots,
@@ -1045,9 +1044,9 @@ export function registerRpc(runtime: Runtime): void {
       refuse(async () => {
         if (on && service.store.byThread(threadId)?.runner === "chat") {
           throw new TaskError(
-            "This chat runs a task, so it can't coordinate other tasks.",
+            "This chat runs a task, so it can't manage other tasks.",
             "invalid_value",
-            "Coordinate from the chat that started the task, or start a new orchestrator.",
+            "Manage tasks from the chat that started this one, or start a new orchestrator.",
           );
         }
         // Like `bb boat orchestrator on --project`: the project is checked first.
@@ -1070,6 +1069,13 @@ export function registerRpc(runtime: Runtime): void {
 
     threadRoles: async ({ keys }) => {
       const orchestrators = service.store.orchestratorThreadIds().current;
+      // Unreadable Team records: plain chats here; runtime.setOrchestrator still refuses.
+      let team: Set<string>;
+      try {
+        team = teamChatIds(service.store.team);
+      } catch {
+        team = new Set();
+      }
       const found = keys.slice(0, 500).map((threadId) => {
         const task = orchestrators.has(threadId) ? null : service.store.byThread(threadId);
         return [threadId, task !== null && task.runner === "chat" ? task : null] as const;
@@ -1083,23 +1089,11 @@ export function registerRpc(runtime: Runtime): void {
           ? { kind: "orchestrator" }
           : task !== null && sources !== null
             ? { kind: "task", task: dto(task, sources, undefined, macView) }
-            : { kind: "chat" };
+            : team.has(threadId)
+              ? { kind: "team" }
+              : { kind: "chat" };
       }
       return result;
-    },
-
-    coordinateOffer: async ({ keys }) =>
-      coordinateOffers(keys.slice(0, 200), {
-        orchestrators: service.store.orchestratorThreadIds().current,
-        runsTask: (threadId) => service.store.byThread(threadId)?.runner === "chat",
-        started: (threadId) => service.store.list({ orchestratorThreadId: threadId, limit: 100 }).length,
-        team: service.store.team,
-        dismissed: new Set(await readDismissed(bb.storage.kv)),
-      }),
-    dismissCoordinateOffer: async ({ threadId }) => {
-      await dismissCoordinateOffer(threadId);
-      bb.rpc.experimental_invalidate([TAGS.coordinateOffer]);
-      return { ok: true as const };
     },
 
     refresh: async () => {

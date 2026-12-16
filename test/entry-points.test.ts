@@ -1,28 +1,30 @@
 // Entry points outside the Cloud agents page (web/entry-points.tsx): their
 // pure logic (web/entry-logic.ts) and the RPC behind them (threadRoles,
-// coordinateOffer, bbProjectRepo, setOrchestrator with a project, Ship from a
-// task chat).
+// bbProjectRepo, setOrchestrator with a project and never for Team's chats,
+// Ship from a task chat).
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { TAGS, type CoordinateOfferDto, type SandboxSizeDto, type TaskDto, type ThreadRoleDto } from "../contract.ts";
+import type { SandboxSizeDto, TaskDto, ThreadRoleDto } from "../contract.ts";
+import type { Member } from "../contract-team.ts";
 import plugin from "../server.ts";
-import { COORDINATE_OFFER_KEY } from "../src/coordinate-offer.ts";
 import { TaskStore, type Task } from "../src/store.ts";
+import { TEAM_CHAT_REFUSAL, teamChatIds } from "../src/team/chats.ts";
 import {
   CLOUD_AGENT_PREFIX,
   coordinateAction,
   coordinateProject,
+  manageFromStrip,
   prefixDraft,
   reviewFromChat,
   shipFromChat,
   sizeChipState,
   unprefixDraft,
 } from "../web/entry-logic.ts";
-import { createTestHost } from "./fakes.ts";
+import { createTestHost, memoryStore } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 
 // ------------------------------------------------------------------ logic
@@ -62,12 +64,65 @@ test("header actions: Ship when the task can ship, Request review on open tasks,
   assert.equal(reviewFromChat({ kind: "chat" }), null);
 });
 
-test("thread menu: plain chats can coordinate, orchestrators can stop, task chats get neither", () => {
+test("thread menu: plain chats can manage tasks, orchestrators can stop, task chats and Team's chats get neither", () => {
   assert.equal(coordinateAction({ kind: "chat" }, false), "coordinate");
   assert.equal(coordinateAction({ kind: "chat" }, true), null, "not from an archived chat");
   assert.equal(coordinateAction({ kind: "orchestrator" }, false), "stop");
   assert.equal(coordinateAction(taskRole(), false), null);
+  assert.equal(coordinateAction({ kind: "team" }, false), null, "Team routes its own work");
   assert.equal(coordinateAction(undefined, false), null, "nothing while the role loads");
+});
+
+test("the task strip ends with Manage these tasks only in a plain chat that started 2+ tasks", () => {
+  assert.equal(manageFromStrip({ kind: "chat" }, 2), true);
+  assert.equal(manageFromStrip({ kind: "chat" }, 6), true);
+  assert.equal(manageFromStrip({ kind: "chat" }, 1), false, "one task: the copy says these tasks");
+  assert.equal(manageFromStrip({ kind: "chat" }, 0), false);
+  assert.equal(manageFromStrip({ kind: "team" }, 6), false, "never in Team's chats");
+  assert.equal(manageFromStrip({ kind: "orchestrator" }, 6), false, "it already manages them");
+  assert.equal(manageFromStrip(taskRole(), 6), false);
+  assert.equal(manageFromStrip(undefined, 6), false, "nothing while the role loads");
+});
+
+const member = (patch: Partial<Member>): Member => ({
+  id: "m_chief",
+  name: "Chief",
+  role: "Chief of staff",
+  kind: "lead",
+  homeThreadId: null,
+  previousHomeThreadIds: [],
+  projectId: "proj_personal",
+  orchestratorProjectId: null,
+  standingInstructions: "",
+  placement: "mac",
+  status: "active",
+  pauseRequested: false,
+  availability: "available",
+  avatar: { initials: "C", color: "violet" },
+  revision: 0,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-01T00:00:00.000Z",
+  ...patch,
+});
+
+test("Team's chats: the chief's and specialists' homes now and before, and assignment chats; not a project lead's", () => {
+  const store = memoryStore();
+  assert.deepEqual(teamChatIds(store.team), new Set(), "no Team: no Team chats");
+  store.team.put("member", member({ homeThreadId: "thr_chief", previousHomeThreadIds: ["thr_chief_before"] }));
+  store.team.put("member", member({ id: "m_spec", kind: "specialist", name: "Spec", homeThreadId: "thr_spec" }));
+  store.team.put("member", member({ id: "m_old", kind: "specialist", name: "Old", homeThreadId: "thr_old", status: "archived" }));
+  store.team.put("member", member({ id: "m_new", kind: "specialist", name: "New", homeThreadId: null }));
+  store.team.put("member", member({ id: "m_lead", kind: "project-lead", name: "Lead", homeThreadId: "thr_lead", status: "archived" }));
+  assert.deepEqual(teamChatIds(store.team), new Set(["thr_chief", "thr_chief_before", "thr_spec", "thr_old"]));
+
+  // Assignments count by their chat; one in a project lead's chat doesn't make it Team's.
+  const fake = {
+    list: (kind: string) =>
+      kind === "member"
+        ? [member({ homeThreadId: "thr_chief" }), member({ id: "m_lead", kind: "project-lead", homeThreadId: "thr_lead" })]
+        : [{ threadId: "thr_work" }, { threadId: null }, { threadId: "thr_lead" }],
+  } as unknown as Parameters<typeof teamChatIds>[0];
+  assert.deepEqual(teamChatIds(fake), new Set(["thr_chief", "thr_work"]));
 });
 
 const size = (type: SandboxSizeDto["type"], available = true, reason: string | null = null): SandboxSizeDto => ({
@@ -176,7 +231,7 @@ test("threadRoles tells task chats, orchestrators and plain chats apart", async 
   assert.deepEqual(roles.thr_unknown, { kind: "chat" });
 });
 
-test("setOrchestrator: a chat coordinates a project, task chats can't, and it can stop", async (t) => {
+test("setOrchestrator: a chat manages tasks for a project, task chats can't, and it can stop", async (t) => {
   const { harness, store } = await setup();
   t.after(() => harness.lifecycle.dispose());
   chatTask(store);
@@ -199,53 +254,59 @@ test("setOrchestrator: a chat coordinates a project, task chats can't, and it ca
   assert.deepEqual(((await harness.callRpc("threadRoles", { keys: ["thr_plain"] })) as Roles).thr_plain, { kind: "chat" });
 });
 
-type Offers = Record<string, CoordinateOfferDto>;
-
-test("coordinateOffer: plain chats that started 2+ tasks, never Team's chats, and a dismissal sticks", async (t) => {
-  const { bb, harness, store } = await setup();
+test("Team's chats can't manage tasks: threadRoles says team, and setOrchestrator and the CLI refuse with a reason", async (t) => {
+  const { harness, store } = await setup();
   t.after(() => harness.lifecycle.dispose());
-  const offers = async (...keys: string[]) => (await harness.callRpc("coordinateOffer", { keys })) as Offers;
-  const started = (id: string, from: string) =>
-    chatTask(store, { id, threadId: `thr_${id}`, branch: `boat/${id}`, sandboxId: `bx_${id}`, orchestratorThreadId: from });
+  const roles = async (...keys: string[]) => (await harness.callRpc("threadRoles", { keys })) as Roles;
+  const on = (threadId: string, project = "storefront") =>
+    harness.callRpc("setOrchestrator", { threadId, on: true, project: { kind: "boat", id: project } });
+  const refused = new RegExp(TEAM_CHAT_REFUSAL.message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 
-  started("t_one01", "thr_plain");
-  assert.deepEqual(await offers("thr_plain"), { thr_plain: null }, "one task isn't worth coordinating");
-  started("t_two02", "thr_plain");
-  started("t_three3", "thr_other");
-  started("t_four04", "thr_other");
-  assert.deepEqual(await offers("thr_plain", "thr_other", "thr_t_one01", "thr_new"), {
-    thr_plain: { tasks: 2 },
-    thr_other: { tasks: 2 },
-    thr_t_one01: null,
-    thr_new: null,
-  });
-
-  // The Team chief's home chat never gets it, with Team on or off.
+  // The chief's home chat, made by turning Team on.
   harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })));
   harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: {} }));
   await harness.callRpc("teamSave", { enabled: true, name: "Chief" });
   assert.equal(store.team.list("member").find((m) => m.kind === "lead")?.homeThreadId, "home-chief");
-  started("t_chief1", "home-chief");
-  started("t_chief2", "home-chief");
-  assert.deepEqual(await offers("home-chief", "thr_plain"), { "home-chief": null, thr_plain: { tasks: 2 } });
+  store.team.put("member", member({ id: "m_spec", kind: "specialist", name: "Spec", homeThreadId: "thr_spec", previousHomeThreadIds: ["thr_spec_before"] }));
+  store.team.put("member", member({ id: "m_lead", kind: "project-lead", name: "Lead", homeThreadId: "thr_lead", status: "archived", orchestratorProjectId: "storefront" }));
+
+  assert.deepEqual(await roles("home-chief", "thr_spec", "thr_spec_before", "thr_lead", "thr_plain"), {
+    "home-chief": { kind: "team" },
+    thr_spec: { kind: "team" },
+    thr_spec_before: { kind: "team" },
+    thr_lead: { kind: "chat" },
+    thr_plain: { kind: "chat" },
+  });
+
+  // Refused with the reason, before anything changes.
+  for (const threadId of ["home-chief", "thr_spec", "thr_spec_before"]) {
+    await assert.rejects(on(threadId), refused, threadId);
+    await assert.rejects(harness.callRpc("setOrchestrator", { threadId, on: true }), refused, `${threadId} without a project`);
+  }
+  const listed = (await harness.callRpc("orchestrators", null)) as { orchestrators: { threadId: string }[] };
+  assert.deepEqual(listed.orchestrators.map((entry) => entry.threadId), []);
+  assert.equal(harness.inspection.sdk.callsTo("threads.updatePluginMetadata").some((call) => (call[0] as { threadId: string }).threadId === "home-chief"), false);
+  // The same from the command line (bb boat orchestrator on).
+  const cli = await harness.runCli(["orchestrator", "on", "--thread", "home-chief"]);
+  assert.notEqual(cli.exitCode, 0);
+  assert.match(`${cli.stderr}${cli.stdout}`, refused);
+  // Turning Team off doesn't make the chief's chat a plain one.
   await harness.callRpc("teamSave", { enabled: false });
-  assert.deepEqual(await offers("home-chief"), { "home-chief": null });
+  assert.deepEqual(await roles("home-chief"), { "home-chief": { kind: "team" } });
+  await assert.rejects(on("home-chief"), refused);
 
-  // Dismissed in one chat: gone there for good (kept in the plugin's kv), still offered in the other.
-  const before = harness.inspection.experimental_rpcInvalidations.length;
-  assert.deepEqual(await harness.callRpc("dismissCoordinateOffer", { threadId: "thr_plain" }), { ok: true });
-  assert.ok(
-    harness.inspection.experimental_rpcInvalidations.slice(before).some((tags) => tags?.includes(TAGS.coordinateOffer)),
-    "open chats read it again",
-  );
-  assert.deepEqual(await bb.storage.kv.get(COORDINATE_OFFER_KEY), ["thr_plain"]);
-  started("t_five05", "thr_plain");
-  assert.deepEqual(await offers("thr_plain", "thr_other"), { thr_plain: null, thr_other: { tasks: 2 } }, "more tasks don't bring it back");
-  await assert.rejects(harness.callRpc("dismissCoordinateOffer", { threadId: "" }), /validation failed/);
+  // A project lead's chat can manage tasks again, and plain chats still can.
+  await on("thr_lead");
+  await on("thr_plain");
+  assert.deepEqual(await roles("thr_lead", "thr_plain"), { thr_lead: { kind: "orchestrator" }, thr_plain: { kind: "orchestrator" } });
 
-  // Not a setting, and not in a backup.
-  const exported = (await harness.callRpc("exportConfig", null)) as { text: string };
-  assert.doesNotMatch(exported.text, /coordinateOffer/i);
+  // A Team chat that already is an orchestrator (from before this check) can change project and stop, not start again.
+  store.addOrchestrator("thr_spec", null);
+  assert.deepEqual(await roles("thr_spec"), { thr_spec: { kind: "orchestrator" } });
+  await on("thr_spec", "storefront-and-api");
+  await harness.callRpc("setOrchestrator", { threadId: "thr_spec", on: false });
+  assert.deepEqual(await roles("thr_spec"), { thr_spec: { kind: "team" } });
+  await assert.rejects(on("thr_spec"), refused);
 });
 
 test("bbProjectRepo finds a bb project's repo and the project that has it", async (t) => {

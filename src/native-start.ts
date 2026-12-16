@@ -154,7 +154,7 @@ export async function nativeStart(
         return {
           action: "reject",
           message:
-            "This chat already runs a task. Coordinate from its parent chat.",
+            "This chat already runs a task. Manage tasks from the chat that started it.",
         };
       if (!(await runtime.isOrchestrator(context.thread.id))) {
         const repo = context.project.gitRemoteUrl
