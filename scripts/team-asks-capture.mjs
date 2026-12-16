@@ -49,6 +49,10 @@ try {
     ["tray-long-labels", 390, "dark", false],
     ["tray-long-labels", 390, "light", false],
     ["tray-long-labels", 1600, "dark", false],
+    // Folded with a long recommended label: two lines at most, on a phone too.
+    ["tray-long-labels-folded", 390, "dark", false],
+    ["tray-long-labels-folded", 390, "light", false],
+    ["tray-long-labels-folded", 1600, "dark", false],
     // Every other surface with an ask action, the long label on a phone above all:
     // the full confirmation, the ask's own page, the board's detail, Today.
     ["confirm-long-labels", 390, "dark", false],
@@ -93,6 +97,12 @@ try {
           rows: tray.querySelectorAll(".team-ask").length,
           showAll: !!tray.querySelector(".team-tray-all"),
           bottomGap: composer ? box(composer).top - box(tray).bottom : null,
+          height: box(tray).height,
+          title: tray.querySelector(".team-tray-toggle")?.getAttribute("title") ?? "",
+          hintLines: (() => {
+            const hint = tray.querySelector(".team-tray-hint");
+            return hint ? Math.round(box(hint).height / parseFloat(style(hint).lineHeight)) : 0;
+          })(),
         },
         head: head && { height: box(head).height, padding: style(head).padding },
         row: row && {
@@ -168,7 +178,7 @@ try {
       assert.equal(facts.tray.radius, "10px");
       assert.ok(facts.tray.rows <= 3, `${name}: at most three rows`);
       // 10 + 16 + 10: one line (a recommendation may wrap to a second on a phone).
-      if (width > 800) assert.equal(facts.head.height, 36, `${name}: 36 px header`);
+      if (width > 800 && scene !== "tray-long-labels-folded") assert.equal(facts.head.height, 36, `${name}: 36 px header`);
       assert.equal(facts.head.padding, "10px 14px");
       if (facts.row) {
         assert.equal(facts.row.padding, "12px 14px");
@@ -186,7 +196,18 @@ try {
         assert.equal(facts.tray.border, "rgb(49, 49, 49)");
       }
       if (scene === "tray-many") assert.ok(facts.tray.showAll, "Show all after three");
-      if (scene === "tray-folded" || scene === "tray-calm") assert.equal(facts.tray.rows, 0, `${name}: folded to one line`);
+      if (scene === "tray-folded" || scene === "tray-calm" || scene === "tray-long-labels-folded")
+        assert.equal(facts.tray.rows, 0, `${name}: folded`);
+      if (scene === "tray-long-labels-folded") {
+        // A long recommended label: the summary shows two lines at most, the tray stays short.
+        assert.ok(facts.tray.height <= 64, `${name}: folded tray ${facts.tray.height} px, at most 64`);
+        assert.ok(facts.tray.hintLines <= 2, `${name}: ${facts.tray.hintLines} lines, at most two`);
+        assert.match(
+          facts.tray.title,
+          /Web app lead recommends: Ship to Storefront checkout and pricing pages for the spring catalogue relaunch release\/2027-spring-catalogue-checkout-pricing-and-localisation because/,
+          `${name}: the whole summary is the tooltip`,
+        );
+      }
       if (scene === "tray-calm") assert.match(facts.trayText, /7 things could use you· Nora recommends: Ship to Web app main/);
       if (scene === "tray-calm-open") assert.doesNotMatch(facts.trayText, /auto-ship check fix/, `${name}: shipped work left the tray`);
       if (scene === "tray-long-labels")

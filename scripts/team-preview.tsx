@@ -37,6 +37,7 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-calm": "15:45",
   "tray-calm-open": "15:45",
   "tray-long-labels": "09:00",
+  "tray-long-labels-folded": "09:00",
   "ask-long-labels": "09:00",
   "confirm-long-labels": "09:00",
   "board-long-labels": "09:00",
@@ -76,6 +77,7 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-calm",
   "tray-calm-open",
   "tray-long-labels",
+  "tray-long-labels-folded",
   "ask-long-labels",
   "confirm-long-labels",
   "board-long-labels",
@@ -115,9 +117,9 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
   const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (SCENE_OFFSETS[scene] ?? 0);
   setTeamClock(() => moment);
   const folded = scene === "tray-folded";
-  // tray-calm keeps no stored fold: the tray as it first appears in a chat.
+  // tray-calm and tray-long-labels-folded keep no stored fold: the tray as it first appears in a chat.
   const storage = {
-    getItem: () => (scene === "tray-calm" ? null : folded ? "1" : "0"),
+    getItem: () => (scene === "tray-calm" || scene === "tray-long-labels-folded" ? null : folded ? "1" : "0"),
     setItem: () => {},
   };
   (globalThis as { sessionStorage?: unknown }).sessionStorage = storage;
@@ -218,7 +220,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
   }
   if (scene.startsWith("tray-calm")) calmScene(engine);
   // The same long ship ask in the tray, on its own page (open and confirming), and in the board's detail.
-  const longAskId = scene.endsWith("-long-labels")
+  const longAskId = scene.includes("-long-labels")
     ? longLabelScene(engine, {
         assignmentId: scene === "board-long-labels" ? replay.assignments["1"] : null,
         confirming: scene === "confirm-long-labels",
