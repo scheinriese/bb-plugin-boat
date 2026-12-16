@@ -5,7 +5,7 @@ import { z } from "zod";
 import { assertBranch, invalidBranchNames, normalizeRepo, parseBranchList } from "./providers/boat/api.ts";
 import { DEFAULT_PROTECTED_BRANCHES } from "./sandbox-repos.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
-import { autoPolicySchema, type AutoPolicy } from "../contract-consent.ts";
+import { autoPolicySchema, inScope, type AutoPolicy } from "../contract-consent.ts";
 
 /** Longest project instructions (they go into every brief of the project's tasks). */
 export const MAX_PROJECT_INSTRUCTIONS = 10_000;
@@ -147,8 +147,9 @@ export function normalizeProject(input: ProjectInput, existing?: BoatProject | n
     protocolPath,
     workerMode: parsed.workerMode ?? existing?.workerMode ?? "chat",
     // saveProject can't turn auto on (its input has no "auto"); naming pr or
-    // push turns it off, and leaving delivery out keeps the owner's policy.
-    ...(parsed.delivery !== undefined || existing?.delivery !== "auto" || !existing.autoShip
+    // push turns it off, and so does changing the repos or base branches it
+    // was approved for. Leaving delivery out and the repos alone keeps it.
+    ...(parsed.delivery !== undefined || existing?.delivery !== "auto" || !existing.autoShip || !inScope(existing.autoShip, repos)
       ? { delivery: parsed.delivery ?? (existing?.delivery === "auto" ? (existing.autoShip?.landing ?? "push") : existing?.delivery) ?? "pr" }
       : { delivery: "auto" as const, autoShip: existing.autoShip }),
     protectedBranches: protectedList,
@@ -200,10 +201,13 @@ type Row = Record<string, unknown>;
  * auto only with a well-formed policy of this project's own (anything else
  * falls back to the stricter push); pr and push carry no policy.
  */
-function storedDelivery(project: Pick<BoatProject, "id" | "delivery" | "autoShip">): Pick<BoatProject, "delivery" | "autoShip"> {
+function storedDelivery(project: Pick<BoatProject, "id" | "delivery" | "autoShip" | "repos">): Pick<BoatProject, "delivery" | "autoShip"> {
   if (project.delivery === "auto") {
     const policy = autoPolicySchema.safeParse(project.autoShip);
-    return policy.success && policy.data.projectId === project.id ? { delivery: "auto", autoShip: policy.data } : { delivery: "push" };
+    if (policy.success && policy.data.projectId === project.id && inScope(policy.data, project.repos)) return { delivery: "auto", autoShip: policy.data };
+    // A policy that isn't well-formed, isn't this project's, or no longer
+    // covers its repos: back to how its tasks landed, never wider.
+    return { delivery: policy.success ? policy.data.landing : "push" };
   }
   return { delivery: project.delivery === "push" ? "push" : "pr" };
 }
@@ -267,9 +271,13 @@ export class ProjectStore {
     return this.list().find((project) => project.repos[0]?.repo.toLowerCase() === lower) ?? null;
   }
 
+  /** Called when a save revoked a project's auto-ship policy (its repos or base branches changed): the audit and kill switch (src/auto-ship.ts). */
+  onAutoRevoked: ((project: BoatProject, policy: AutoPolicy, reason: string) => void) | null = null;
+
   save(input: ProjectInput): BoatProject {
     const existing = input.id ? this.get(input.id) : null;
     let project = normalizeProject(input, existing);
+    const revoked = existing?.delivery === "auto" && existing.autoShip && project.delivery !== "auto" ? existing.autoShip : null;
     if (existing === null) {
       // New project: keep its id unique.
       let id = project.id;
@@ -282,13 +290,15 @@ export class ProjectStore {
          ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
       )
       .run({ id: project.id, data: JSON.stringify(project), created: project.createdAt, updated: project.updatedAt });
+    if (revoked) this.onAutoRevoked?.(project, revoked, input.delivery !== undefined ? `delivery set to ${project.delivery}` : "its repos or base branches changed");
     return project;
   }
 
   /**
-   * The owner's auto-ship policy: only the owner channels call this (the
-   * Project settings handler and boat_delivery_policy's owner-message check,
-   * src/auto-ship.ts). null turns auto off and goes back to the policy's
+   * The owner's auto-ship policy: only src/auto-ship.ts calls this (turning it
+   * on takes boat_delivery_policy's owner-message check; off and pause are
+   * open to anyone). A policy covers exactly the repos and base branches it
+   * was approved for. null turns auto off and goes back to the policy's
    * landing. Returns the saved project.
    */
   setAutoPolicy(id: string, policy: AutoPolicy | null): BoatProject {
@@ -296,6 +306,7 @@ export class ProjectStore {
     if (existing === null) throw new Error(`There is no project ${id}.`);
     const parsed = policy === null ? null : autoPolicySchema.parse(policy);
     if (parsed !== null && parsed.projectId !== id) throw new Error("This policy is for another project.");
+    if (parsed !== null && !inScope(parsed, existing.repos)) throw new Error("This policy doesn't cover the project's repos and base branches.");
     const { autoShip: _old, ...rest } = existing;
     const project: BoatProject = parsed === null
       ? { ...rest, delivery: landing(existing), updatedAt: new Date().toISOString() }

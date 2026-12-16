@@ -1,12 +1,13 @@
 // Auto delivery in the app (docs/team/SPEC.md §5.12): Project settings →
-// Delivery's switch, its hold with Cancel, the project's kill switch and
-// Pause all, its recent audit, and Your move's Undo. Turning on, resuming and
-// Undo are the owner's taps (UI handlers that mint their consent record);
-// turning off and pausing are open to anyone.
+// Delivery's state, how to turn it on (the owner's own words in the
+// orchestrator chat: no tap here can, since bb can't tell its app from a CLI
+// client), the hold's Cancel, the project's kill switch and Pause all, its
+// recent audit, and Your move's Undo (the owner's tap, a UI handler that
+// mints its consent record). Turning off and pausing are open to anyone.
 import { useEffect, useState } from "react";
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { AUTO_DELIVERY_LABEL, autoShipRpcContract, type AutoShipEntry, type AutoShipProject } from "../contract-auto";
+import { AUTO_DELIVERY_LABEL, AUTO_ON_PHRASE, autoShipRpcContract, type AutoShipEntry, type AutoShipProject } from "../contract-auto";
 import type { ProjectDto } from "../contract";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
@@ -47,23 +48,21 @@ export function entryText(entry: AutoShipEntry): string {
   const title = entry.title ?? "a task";
   switch (entry.kind) {
     case "on":
-      return entry.by === "chat" ? `Turned on from the orchestrator chat ${entry.detail ?? ""}`.trim() : "Turned on here";
+      return `Turned on from the orchestrator chat ${entry.detail ?? ""}`.trim();
     case "resumed":
-      return "Resumed";
+      return `Resumed from the orchestrator chat ${entry.detail ?? ""}`.trim();
     case "off":
-      return entry.by === "agent" ? "Turned off by an agent" : "Turned off";
+      return entry.by === "plugin" ? (entry.detail ?? "Turned off") : entry.by === "agent" ? "Turned off by an agent" : "Turned off";
     case "paused":
       return "Paused";
     case "paused-all":
       return "Paused all auto-ships";
-    case "resumed-all":
-      return "Resumed all auto-ships";
     case "shipped":
       return `Shipped automatically: ${title}`;
     case "merged":
       return `Merged automatically: ${title}`;
     case "stopped":
-      return `Stopped in its hold: ${title}`;
+      return `Stopped on its way: ${title}`;
     case "failed":
       return `Auto-ship failed: ${title}`;
     case "undone":
@@ -86,22 +85,23 @@ function useSecondsLeft(at: string | null | undefined): number {
 
 /**
  * Project settings → Delivery, when Ships automatically is chosen or on.
- * `choosing`: picked in the editor but not on yet (asks first). `onKeep`:
- * back to the per-item OK.
+ * Nothing here turns auto-ship on or resumes it: bb can't tell a tap in its
+ * app from an agent using the bb CLI, so only the owner's own words in the
+ * project's orchestrator chat do. This panel says so, links to that chat,
+ * and holds the kill switches (Cancel, Pause, Turn off, Pause all), which
+ * only make delivery stricter. `choosing`: picked in the editor but not on.
+ * `onKeep`: back to the per-item OK.
  */
-export function AutoShipDelivery({ project, choosing, onKeep, preview }: { project: ProjectDto; choosing: boolean; onKeep(): void; preview?: { state: AutoShipProject; pausedAll: string | null; entries: AutoShipEntry[] } }) {
+export function AutoShipDelivery({ project, choosing, onKeep, preview }: { project: ProjectDto; choosing: boolean; onKeep(): void; preview?: { state: AutoShipProject; entries: AutoShipEntry[] } }) {
   const query = experimental_useRpcQuery({ contract: autoShipRpcContract, method: "autoShipState", input: { projectId: project.id } });
-  const enable = experimental_useRpcMutation({ contract: autoShipRpcContract, method: "enableAutoShip" });
   const disable = experimental_useRpcMutation({ contract: autoShipRpcContract, method: "disableAutoShip" });
   const pause = experimental_useRpcMutation({ contract: autoShipRpcContract, method: "pauseAutoShip" });
-  const resume = experimental_useRpcMutation({ contract: autoShipRpcContract, method: "resumeAutoShip" });
   const pauseAll = experimental_useRpcMutation({ contract: autoShipRpcContract, method: "pauseAllAutoShips" });
-  const resumeAll = experimental_useRpcMutation({ contract: autoShipRpcContract, method: "resumeAllAutoShips" });
+  const navigate = useBbNavigate();
   const state = preview?.state ?? query.data?.projects[0] ?? null;
-  const pausedAll = preview ? preview.pausedAll : (query.data?.pausedAll ?? null);
   const entries = preview?.entries ?? query.data?.entries ?? [];
   const startsIn = useSecondsLeft(state?.state === "starting" ? state.policy?.effectiveAt : null);
-  const busy = enable.isPending || disable.isPending || pause.isPending || resume.isPending || pauseAll.isPending || resumeAll.isPending;
+  const busy = disable.isPending || pause.isPending || pauseAll.isPending;
   const run = async (action: () => Promise<unknown>, done?: string) => {
     try {
       await action();
@@ -112,6 +112,12 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
   };
   const base = project.repos[0]?.baseBranch ?? "main";
   const lands = (state?.landing ?? (project.delivery === "pr" ? "pr" : "push")) === "pr" ? "their pull requests merge" : `work ships to ${base}`;
+  const chat = state?.orchestratorThreadId ?? null;
+  const openChat = chat ? (
+    <Button type="button" size="sm" variant="outline" className={ACTION} onClick={() => navigate.toThread(chat)}>
+      Open its chat
+    </Button>
+  ) : null;
   const off = !state || state.state === "off";
   if (off && !choosing) return null;
   return (
@@ -120,12 +126,13 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
         <>
           <p className="text-[13px] font-medium leading-[18px] text-[color:var(--boat-heading)]">{AUTO_DELIVERY_LABEL}</p>
           <p className="text-xs leading-[17px] text-[color:var(--project-secondary)]">
-            {project.name}'s {lands} without asking you each time, once a separate review task approves the exact commits and the checks pass on them. A failure still reaches you. Discards, paid starts, Frontier at max and the largest sandboxes stay yours, and branch rules and required reviews still apply.
+            {project.name}'s {lands} without asking you each time, once a separate review task approves the exact commits and the checks pass on them{(state?.landing ?? project.delivery) === "pr" ? " on GitHub" : " (Harbormaster runs them itself)"}. A failure still reaches you. Discards, paid starts, Frontier at max and the largest sandboxes stay yours, and branch rules and required reviews still apply.
+          </p>
+          <p className="text-xs leading-[17px] text-[color:var(--boat-heading)]">
+            To turn it on, tell {chat ? `${project.name}'s orchestrator` : "this project's orchestrator"} in its chat, in your own words: <span className="font-medium">{AUTO_ON_PHRASE}</span>. This page can only turn it off: bb can't tell a tap here from an agent using the bb CLI.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" className={cn(ACTION, "bg-primary px-3 text-primary-foreground dark:text-primary-foreground")} disabled={busy} onClick={() => void run(() => enable.mutate({ projectId: project.id }))}>
-              Turn on auto-ship
-            </Button>
+            {openChat}
             <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={onKeep}>
               Keep asking me
             </Button>
@@ -139,18 +146,12 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
               {state!.state === "starting"
                 ? `Auto-ship turns on in ${startsIn} s`
                 : state!.state === "paused"
-                  ? pausedAll
-                    ? "Paused: all auto-ships are paused"
-                    : "Auto-ship is paused"
+                  ? "Auto-ship is paused"
                   : `Auto-ship is on: ${lands} after independent review`}
             </p>
             {state!.state === "starting" ? (
               <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={() => void run(() => disable.mutate({ projectId: project.id }), "Auto-ship cancelled")}>
                 Cancel
-              </Button>
-            ) : state!.state === "paused" && !pausedAll ? (
-              <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={() => void run(() => resume.mutate({ projectId: project.id }))}>
-                Resume
               </Button>
             ) : state!.state === "on" ? (
               <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={() => void run(() => pause.mutate({ projectId: project.id }), "Auto-ship paused")}>
@@ -163,11 +164,15 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
               </Button>
             )}
           </div>
-          {state!.policy?.source === "chat" && state!.policy.quote && (
-            <p className="text-xs leading-4 text-[color:var(--project-secondary)]">You asked for it in the orchestrator chat: “{state!.policy.quote}”</p>
+          {state!.state === "paused" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 text-xs leading-4 text-[color:var(--project-secondary)]">To resume it, say so in the orchestrator's chat, in your own words: “Resume auto-ship”.</p>
+              {openChat}
+            </div>
           )}
+          {state!.policy?.quote && <p className="text-xs leading-4 text-[color:var(--project-secondary)]">You asked for it in the orchestrator chat: “{state!.policy.quote}”</p>}
           {state!.held.map((held) => (
-            <HeldShip key={held.taskId} title={held.title} until={held.until} />
+            <HeldShip key={held.taskId} title={held.title} phase={held.phase} until={held.until} />
           ))}
           {entries.length > 0 && (
             <ul className="space-y-0.5 text-xs leading-4 text-[color:var(--project-secondary)]" aria-label="Auto-ship activity">
@@ -182,24 +187,17 @@ export function AutoShipDelivery({ project, choosing, onKeep, preview }: { proje
         </>
       )}
       <div className="flex flex-wrap items-center gap-2 border-t border-[color:var(--project-input-border)] pt-2">
-        <p className="min-w-0 flex-1 text-xs leading-4 text-muted-foreground">
-          {pausedAll ? "Every project's auto-ship is paused." : "Stops every project's automatic ships at once, including one in its hold."}
-        </p>
-        {pausedAll ? (
-          <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={() => void run(() => resumeAll.mutate({}))}>
-            Resume all
-          </Button>
-        ) : (
-          <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={() => void run(() => pauseAll.mutate({}), "All auto-ships paused")}>
-            Pause all auto-ships
-          </Button>
-        )}
+        <p className="min-w-0 flex-1 text-xs leading-4 text-muted-foreground">Stops every project's automatic ships at once, including ones on their way. Each resumes only when you say so in its chat.</p>
+        <Button type="button" size="sm" variant="outline" className={ACTION} disabled={busy} onClick={() => void run(() => pauseAll.mutate({}), "All auto-ships paused")}>
+          Pause all auto-ships
+        </Button>
       </div>
     </div>
   );
 }
 
-function HeldShip({ title, until }: { title: string; until: string }) {
-  const left = useSecondsLeft(until);
-  return <p className="text-xs leading-4 text-[color:var(--project-cost)]">Shipping in {left} s: {title}. Pause stops it.</p>;
+function HeldShip({ title, phase, until }: { title: string; phase: "checks" | "hold" | "shipping"; until: string | null }) {
+  const left = useSecondsLeft(phase === "hold" ? until : null);
+  const text = phase === "checks" ? `Running the checks: ${title}. Pause stops it.` : phase === "hold" ? `Shipping in ${left} s: ${title}. Pause stops it.` : `Shipping now: ${title}`;
+  return <p className="text-xs leading-4 text-[color:var(--project-cost)]">{text}</p>;
 }

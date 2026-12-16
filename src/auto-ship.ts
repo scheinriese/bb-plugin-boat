@@ -1,25 +1,31 @@
 // Auto delivery (docs/team/SPEC.md §5.12). A project the owner set to ship
 // automatically ships its tasks (or merges their pull requests) without a
-// per-item OK, but only when the plugin verifies, right before the push or
-// merge, that an independent review task approved exactly this head on
-// exactly this base and that the checks passed. The trust model: the review
-// task's verdict, plus the head, base and checks the plugin reads itself.
+// per-item OK, but only when the plugin verifies it, right before the push or
+// merge: an independent review task approved exactly this head on exactly
+// this base, and the checks passed on it. For pushes the plugin runs the
+// checks itself at the pinned commit (src/auto-checks.ts); for pull requests
+// it reads GitHub's checks on the head. No agent's words count as either.
 //
-// The owner's standing policy is made only through the owner's channels: the
-// Project settings switch (a UI handler, src/owner-consent.ts) and the owner's
-// own words in the project's orchestrator chat (ownerWords below, for
-// boat_delivery_policy). Both hand turnOn a proof minted in those two places
-// only. Turning it off, pausing a project and pausing every project are
-// stricter, so anyone may. Hard limits stay whatever the policy says: base
-// branches only, the project's repos only, no force-push, no branch deletion,
-// GitHub's branch rules and required reviews, and the owner-only actions
-// (discard, paid starts, the largest sandboxes) never consult this.
+// Only the owner's own words in the project's orchestrator chat turn it on or
+// resume it (ownerWords below, for boat_delivery_policy): an unambiguous
+// command in a turn they started, each message used once. bb tells a plugin's
+// RPC handler only "a client" for its app and its CLI alike, so no settings
+// switch can: it would let an agent with CLI access turn it on. Turning it
+// off, pausing a project and pausing every project are stricter, so anyone
+// may, and they stop a ship on its way until the moment it's pushed. The
+// policy covers the repos and base branches it was approved for; a change
+// revokes it. Hard limits stay whatever the policy says: base branches only,
+// the project's repos only, no force-push, no branch deletion, GitHub's
+// branch rules and required reviews, and the owner-only actions (discard,
+// paid starts, the largest sandboxes) never consult this.
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { AutoPolicy, OwnerConsent } from "../contract-consent.ts";
-import { autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
+import { inScope, policyScope, type AutoPolicy, type OwnerConsent } from "../contract-consent.ts";
+import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
+import { checkStates, type CheckRun } from "./auto-checks.ts";
+import { affirmative } from "./owner-intent.ts";
 import { assertOwnerConsent } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
 import { sameHeads, shortSha } from "./review-heads.ts";
@@ -36,7 +42,6 @@ export function setAutoHoldForTests(ms: number): void {
   holdMs = ms;
 }
 export const autoHoldMs = () => holdMs;
-
 
 type Row = Record<string, unknown>;
 type EntryInput = Pick<AutoShipEntry, "projectId" | "kind" | "by"> & Partial<Omit<AutoShipEntry, "id" | "at" | "projectId" | "kind" | "by">>;
@@ -95,18 +100,19 @@ export class AutoShipLog {
     return next;
   }
 
-  pausedAll(): string | null {
-    const row = this.db().prepare(`SELECT value FROM auto_ship_state WHERE key = 'pausedAll'`).get() as Row | undefined;
-    return row === undefined ? null : String(row.value);
+  /** Has this owner message already turned auto-ship on (or resumed it)? Each one counts once, ever. */
+  usedMessage(threadId: string, messageId: string): boolean {
+    return this.db().prepare(`SELECT 1 FROM auto_ship_state WHERE key = ?`).get(messageKey(threadId, messageId)) !== undefined;
   }
 
-  setPausedAll(at: string | null): void {
-    if (at === null) this.db().prepare(`DELETE FROM auto_ship_state WHERE key = 'pausedAll'`).run();
-    else this.db().prepare(`INSERT INTO auto_ship_state (key, value) VALUES ('pausedAll', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(at);
+  useMessage(threadId: string, messageId: string): void {
+    this.db().prepare(`INSERT INTO auto_ship_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`).run(messageKey(threadId, messageId), new Date().toISOString());
   }
 }
 
-/** The owner's words in a project's orchestrator chat, checked by ownerWords: the only other proof turnOn takes. */
+const messageKey = (threadId: string, messageId: string) => `used-message:${threadId}:${messageId}`;
+
+/** The owner's words in a project's orchestrator chat, checked by ownerWords: the only proof turnOn takes. */
 export interface OwnerWords {
   readonly projectId: string;
   readonly threadId: string;
@@ -123,13 +129,13 @@ type Target =
   | { kind: "refused"; reason: string; hint: string }
   | { kind: "auto"; project: BoatProject; policy: AutoPolicy };
 
-interface ReviewedPush { reviewId: string; heads: RepoHead[]; checks: { name: string; state: string }[] }
+interface ReviewedPush { reviewId: string; heads: RepoHead[] }
 interface ReviewedPullRequest { reviewId: string; pr: { url: string; head: string; base: string; baseBranch: string } }
 
 export interface AutoShipDeps {
   db: () => Database.Database;
   projects: ProjectStore;
-  service: Pick<BoatService, "store" | "readHeads">;
+  service: Pick<BoatService, "store" | "readHeads" | "runChecks">;
   /** A push notice on the owner's devices (always sent: policy changes and failures). */
   notify(notice: { title: string; body: string; threadId?: string }): Promise<void>;
   changed(): void;
@@ -143,71 +149,89 @@ export interface AutoShipDeps {
   merge(id: string, facts: PullRequestFacts, signal: AbortSignal | undefined, guard: (task: Task) => Promise<void>, approval: string): Promise<"merged" | "queued">;
 }
 
-interface Held { projectId: string; taskId: string; title: string; until: string; controller: AbortController }
+/**
+ * An automatic ship or merge on its way, from its first check until the push
+ * or merge is submitted: a kill switch aborts it in any phase, and `live`
+ * (below) refuses once it has.
+ */
+interface Flight {
+  projectId: string;
+  taskId: string;
+  title: string;
+  phase: "checks" | "hold" | "shipping";
+  until: string | null;
+  controller: AbortController;
+  /** The controller, and the caller's signal. */
+  signal: AbortSignal;
+  stopped: boolean;
+}
 
 export class AutoShip {
   readonly log: AutoShipLog;
-  private readonly held = new Map<string, Held>();
+  private readonly flights = new Map<string, Flight>();
 
   private readonly deps: AutoShipDeps;
 
   constructor(deps: AutoShipDeps) {
     this.deps = deps;
     this.log = new AutoShipLog(deps.db);
+    // A save that changes the repos or base branches revokes the policy: say so, and stop what's on its way.
+    deps.projects.onAutoRevoked = (project, policy, reason) => this.revoked(project, policy, reason);
   }
 
   // ---------------------------------------------------------------- the policy
 
-  /** off, starting (its hold), on, or paused (this project or Pause all). */
+  /** off, starting (its hold), on, or paused (Pause or Pause all). */
   stateOf(project: BoatProject, now = Date.now()): AutoShipProject["state"] {
     const policy = project.delivery === "auto" ? project.autoShip : null;
-    if (!policy) return "off";
-    if (policy.pausedAt !== null || this.log.pausedAll() !== null) return "paused";
+    if (!policy || !inScope(policy, project.repos)) return "off";
+    if (policy.pausedAt !== null) return "paused";
     return Date.parse(policy.effectiveAt) > now ? "starting" : "on";
   }
 
   project(project: BoatProject): AutoShipProject {
+    const state = this.stateOf(project);
     return {
       projectId: project.id,
       name: project.name,
       baseBranch: project.repos[0]?.baseBranch ?? "main",
       landing: landing(project),
-      policy: project.delivery === "auto" ? (project.autoShip ?? null) : null,
-      state: this.stateOf(project),
-      held: [...this.held.values()].filter((held) => held.projectId === project.id).map(({ controller: _c, ...rest }) => rest),
+      policy: state === "off" ? null : (project.autoShip ?? null),
+      state,
+      held: [...this.flights.values()].filter((flight) => flight.projectId === project.id).map(({ taskId, title, projectId, phase, until }) => ({ taskId, title, projectId, phase, until })),
+      orchestratorThreadId: this.deps.service.store.orchestrators().find((entry) => entry.projectId === project.id)?.threadId ?? null,
     };
   }
 
   state(projectId?: string): AutoShipState {
     const projects = this.deps.projects.list().filter((project) => projectId === undefined || project.id === projectId);
     return {
-      pausedAll: this.log.pausedAll(),
       holdSeconds: Math.round(holdMs / 1000),
       projects: projects.map((project) => this.project(project)),
       entries: this.log.list({ ...(projectId ? { projectId } : {}), limit: 50 }),
     };
   }
 
-  /** The Project settings switch: the owner's tap, its consent record minted by the UI handler. */
-  enableFromSettings(projectId: string, consent: OwnerConsent): AutoShipProject {
-    assertOwnerConsent(consent, { kind: "policy", projectId, mode: "auto" });
-    return this.turnOn(projectId, { source: "settings", ref: consent.id, threadId: null, quote: null }, "on");
-  }
-
-  /** The owner's words in the project's orchestrator chat (boat_delivery_policy), checked by ownerWords. */
+  /**
+   * The owner's words in the project's orchestrator chat (boat_delivery_policy),
+   * checked by ownerWords: on, or on again after a pause or Turn off. Each
+   * message counts once, so a pause always needs new words to undo it.
+   */
   enableFromChat(words: OwnerWords): AutoShipProject {
     if (!spoken.has(words)) throw new Error("Only the owner's own words in this project's orchestrator chat turn auto-ship on.");
     spoken.delete(words);
-    return this.turnOn(words.projectId, { source: "chat", ref: words.messageId, threadId: words.threadId, quote: words.quote }, "on");
+    const project = this.deps.projects.get(words.projectId);
+    if (project === null) throw new TaskError(`There is no project ${words.projectId}.`, "not_found");
+    if (this.log.usedMessage(words.threadId, words.messageId))
+      throw new TaskError("Auto-ship is still off: that message of the owner's was already used once. After a pause or Turn off, only a new message of theirs turns it on again.", "approval_stale");
+    // Used now even when it's already on, so it can't undo a later Pause.
+    this.log.useMessage(words.threadId, words.messageId);
+    const state = this.stateOf(project);
+    if (state === "on" || state === "starting") return this.project(project);
+    return this.turnOn(words.projectId, { ref: words.messageId, threadId: words.threadId, quote: words.quote }, state === "paused" ? "resumed" : "on");
   }
 
-  /** On again after a pause: the owner's tap, and a new 30-second hold. */
-  resume(projectId: string, consent: OwnerConsent): AutoShipProject {
-    assertOwnerConsent(consent, { kind: "policy", projectId, mode: "auto" });
-    return this.turnOn(projectId, { source: "settings", ref: consent.id, threadId: null, quote: null }, "resumed");
-  }
-
-  private turnOn(projectId: string, from: Pick<AutoPolicy, "source" | "ref" | "threadId" | "quote">, kind: "on" | "resumed"): AutoShipProject {
+  private turnOn(projectId: string, from: Pick<AutoPolicy, "ref" | "threadId" | "quote">, kind: "on" | "resumed"): AutoShipProject {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
     const now = Date.now();
@@ -216,27 +240,29 @@ export class AutoShip {
       kind: "policy",
       projectId,
       mode: "auto",
+      source: "chat",
       ...from,
+      scope: policyScope(project.repos),
       at: new Date(now).toISOString(),
       effectiveAt: new Date(now + holdMs).toISOString(),
       pausedAt: null,
       landing: landing(project),
     };
     const saved = this.deps.projects.setAutoPolicy(projectId, policy);
-    this.log.add({ projectId, kind, by: from.source, policyId: policy.id, ref: from.ref, detail: from.quote ? `“${from.quote.slice(0, 200)}”` : null });
+    this.log.add({ projectId, kind, by: "chat", policyId: policy.id, ref: from.ref, detail: `“${from.quote.slice(0, 200)}”` });
     const seconds = Math.round(holdMs / 1000);
     void this.deps
       .notify({
         title: `Auto-ship turned on for ${project.name}`,
         body: `It starts in ${seconds} s: ${project.name}'s work then ${policy.landing === "pr" ? "merges" : "ships to its base branch"} after an independent review approves it and its checks pass. Cancel or pause it in ${autoSettingsPath(project.name)}.`,
-        ...(from.threadId ? { threadId: from.threadId } : {}),
+        threadId: from.threadId,
       })
       .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
     this.deps.changed();
     return this.project(saved);
   }
 
-  /** Back to per-item OKs: anyone (it's stricter), also Cancel during the hold. Stops held ships. */
+  /** Back to per-item OKs: anyone (it's stricter), also Cancel during the hold. Stops ships on their way. */
   turnOff(projectId: string, by: AutoShipEntry["by"]): AutoShipProject {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
@@ -248,7 +274,7 @@ export class AutoShip {
     return this.project(saved);
   }
 
-  /** This project's kill switch: anyone, instant, held ships included. */
+  /** This project's kill switch: anyone, instant, ships on their way included. Only the owner's new words resume it. */
   pause(projectId: string, by: AutoShipEntry["by"]): AutoShipProject {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
@@ -261,40 +287,46 @@ export class AutoShip {
     return this.project(saved);
   }
 
-  /** Every project's kill switch: anyone, instant. */
-  pauseAll(by: AutoShipEntry["by"]): string {
+  /** Every project's kill switch: anyone, instant. Each project resumes only with the owner's new words in its chat. Returns how many it paused. */
+  pauseAll(by: AutoShipEntry["by"]): number {
     this.stop(null);
-    const already = this.log.pausedAll();
-    if (already !== null) return already;
     const at = new Date().toISOString();
-    this.log.setPausedAll(at);
-    this.log.add({ projectId: "*", kind: "paused-all", by });
+    let paused = 0;
+    for (const project of this.deps.projects.list()) {
+      const policy = project.delivery === "auto" ? project.autoShip : null;
+      if (!policy || policy.pausedAt !== null) continue;
+      this.deps.projects.setAutoPolicy(project.id, { ...policy, pausedAt: at });
+      paused += 1;
+    }
+    this.log.add({ projectId: "*", kind: "paused-all", by, detail: `${paused} project${paused === 1 ? "" : "s"} paused` });
     this.deps.changed();
-    return at;
+    return paused;
   }
 
-  /** The owner's tap. */
-  resumeAll(consent: OwnerConsent): null {
-    assertOwnerConsent(consent, { kind: "policy", projectId: "*", mode: "auto" });
-    if (this.log.pausedAll() === null) return null;
-    this.log.setPausedAll(null);
-    this.log.add({ projectId: "*", kind: "resumed-all", by: "settings", ref: consent.id });
+  /** A save changed what the policy covered (ProjectStore.onAutoRevoked): it's off now. */
+  private revoked(project: BoatProject, policy: AutoPolicy, reason: string): void {
+    this.stop(project.id);
+    this.log.add({ projectId: project.id, kind: "off", by: "plugin", policyId: policy.id, detail: `Turned off: ${reason}. Only the owner's new words in the chat turn it on for the new repos.` });
+    void this.deps
+      .notify({ title: `Auto-ship turned off for ${project.name}`, body: `${reason[0]!.toUpperCase()}${reason.slice(1)}, so the owner's approval no longer covers it.`, threadId: policy.threadId })
+      .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
     this.deps.changed();
-    return null;
   }
 
-  /** Abort the held ships of a project (null: all). */
+  /** Abort the ships and merges on their way in a project (null: all). */
   private stop(projectId: string | null): void {
-    for (const held of this.held.values()) if (projectId === null || held.projectId === projectId) held.controller.abort();
+    for (const flight of this.flights.values()) if (projectId === null || flight.projectId === projectId) flight.controller.abort();
   }
 
   /**
    * The owner's words in this chat, for boat_delivery_policy: the current
    * turn was started by the owner (bb's dispatch record: initiator user, no
    * sending thread), so never a relay, another chat's message, an agent's
-   * turn or a tool result; `quote` is verbatim in that turn and in the
-   * latest user message of the chat, which isn't a relay label; it names
-   * auto-ship; and the chat is the orchestrator of this project.
+   * turn or a tool result; it's their latest message in this chat, never used
+   * before, and an unambiguous command to turn auto-ship on (no negation,
+   * question, condition, quotation or reported speech, src/owner-intent.ts);
+   * `quote` is that command, verbatim; and the chat is this project's
+   * orchestrator.
    */
   ownerWords(input: { threadId: string; projectId: string; quote: string; origin: TurnOrigin | undefined; latest: { id?: string; preview?: string } | undefined }): { ok: true; words: OwnerWords } | { ok: false; reason: string } {
     const orchestrator = this.deps.service.store.orchestrators().find((entry) => entry.threadId === input.threadId);
@@ -303,16 +335,32 @@ export class AutoShip {
     const origin = input.origin;
     if (origin?.initiator !== "user" || origin.senderThreadId !== null)
       return { ok: false, reason: "Only the owner's own message in this chat turns auto-ship on, and this turn wasn't started by them (a relayed message, another chat's message, an agent or a tool result never counts)" };
-    const quote = input.quote.trim();
-    const relay = /^\s*\[(team|boat|bb message)/i;
-    if (quote.length < 4 || !/\bauto|automatic/i.test(quote))
-      return { ok: false, reason: "Quote the owner's own words that ask for it (they name it: auto-ship, auto or automatically)" };
     const latest = input.latest;
-    if (!origin.input.includes(quote) || relay.test(origin.input) || !latest?.preview?.includes(quote) || relay.test(latest.preview) || !latest.id)
-      return { ok: false, reason: "Quote the owner's words verbatim from their latest message in this chat" };
+    const preview = (latest?.preview ?? "").trim();
+    const seen = preview.replace(/(…|\.\.\.)$/, "").trim();
+    if (!latest?.id || seen === "" || !origin.input.trim().startsWith(seen))
+      return { ok: false, reason: "The owner's words must be their latest message in this chat, and this turn's message isn't it" };
+    if (this.log.usedMessage(input.threadId, latest.id))
+      return { ok: false, reason: "That message of the owner's was already used once to turn auto-ship on; after a pause or Turn off, only a new message of theirs turns it on again" };
+    const stopped = this.lastStop(input.projectId);
+    if (stopped !== null && !(origin.at > stopped))
+      return { ok: false, reason: "The owner wrote that before auto-ship was last paused or turned off; only a new message of theirs, after that, turns it on again" };
+    const said = affirmative(origin.input, "auto");
+    if (!said.ok) return { ok: false, reason: `The owner's message isn't an unambiguous command to turn auto-ship on: ${said.reason}. Ask them to say it plainly, for example "${AUTO_ON_PHRASE}"` };
+    const quote = input.quote.trim();
+    if (quote.length < 4 || !origin.input.includes(quote) || !affirmative(quote, "auto").ok)
+      return { ok: false, reason: "Quote the owner's command verbatim from their latest message in this chat (the words that tell you to turn auto-ship on)" };
     const words: OwnerWords = Object.freeze({ projectId: input.projectId, threadId: input.threadId, messageId: latest.id, quote });
     spoken.add(words);
     return { ok: true, words };
+  }
+
+  /** When this project's auto-ship was last paused or turned off (ms), by anyone; null if never. */
+  private lastStop(projectId: string): number | null {
+    const own = this.log.list({ projectId, kinds: ["paused", "off"], limit: 1 })[0];
+    const all = this.log.list({ projectId: "*", kinds: ["paused-all"], limit: 1 })[0];
+    const times = [own, all].filter((entry) => entry !== undefined).map((entry) => Date.parse(entry.at));
+    return times.length ? Math.max(...times) : null;
   }
 
   // ---------------------------------------------------------------- the guard
@@ -326,37 +374,27 @@ export class AutoShip {
     const project = autoProjectFor(this.deps.projects.list(), task);
     if (project === null) return { kind: "none" };
     const policy = project.autoShip!;
-    const where = autoSettingsPath(project.name);
     if (!threadId || threadId !== task.orchestratorThreadId)
       return { kind: "refused", reason: "only the task's own orchestrator chat ships it automatically", hint: "Call this from the chat that runs the task." };
     for (const extra of task.extraRepos) {
       const listed = project.repos.some((entry) => entry.repo.toLowerCase() === extra.repo.toLowerCase() && entry.baseBranch === extra.baseBranch);
       if (!listed)
-        return { kind: "refused", reason: `${extra.repo} (base ${extra.baseBranch}) isn't one of ${project.name}'s repos, and work outside the project's repos ships only on the owner's OK`, hint: "Ask the owner to OK this ship in this chat." };
+        return { kind: "refused", reason: `${extra.repo} (base ${extra.baseBranch}) isn't one of ${project.name}'s repos, and work outside the project's repos ships only on the owner's OK`, hint: "Ask the owner for an explicit OK to ship it in this chat." };
     }
-    if (this.log.pausedAll() !== null)
-      return { kind: "refused", reason: "auto-ship is paused for every project (Pause all auto-ships)", hint: `Tell the owner it's paused; they resume it in ${where}, or OK this ship themselves in this chat.` };
     if (policy.pausedAt !== null)
-      return { kind: "refused", reason: `auto-ship is paused for ${project.name}`, hint: `Tell the owner it's paused; they resume it in ${where}, or OK this ship themselves in this chat.` };
+      return { kind: "refused", reason: `auto-ship is paused for ${project.name}`, hint: `Tell the owner it's paused: they resume it by saying so in this chat ("Resume auto-ship"), or give an explicit OK to ship this one here.` };
     if (Date.parse(policy.effectiveAt) > Date.now())
       return { kind: "refused", reason: `auto-ship for ${project.name} starts at ${policy.effectiveAt} (its ${Math.round(holdMs / 1000)}-second hold)`, hint: "Try again after that." };
     return { kind: "auto", project, policy };
   }
 
-  /** The approving independent review a push ship needs: its task, the head it recorded and its passing checks. */
+  /** The approving independent review a push ship needs: its task and the head it recorded. */
   private reviewedPush(task: Task): { ok: true; review: ReviewedPush } | { ok: false; reason: string; hint: string } {
     const reviewed = reviewedHeads(this.deps.service.store, task.id);
     if (!reviewed.ok) return { ok: false, reason: reviewed.reason, hint: REREVIEW };
     const independent = this.independent(task, reviewed.reviewId);
     if (independent !== null) return { ok: false, reason: independent, hint: REREVIEW };
-    const checks = this.recordedChecks(task, reviewed.reviewId);
-    const missing = checks === null || Object.values(checks).some((value) => value === null);
-    if (missing)
-      return { ok: false, reason: `the approving review ${reviewed.reviewId} recorded no typecheck, test and build run (its CHECKS line is missing or incomplete)`, hint: REREVIEW };
-    const failing = Object.entries(checks).filter(([name, value]) => (name === "tests" ? value !== "pass" : value !== "pass" && value !== "none"));
-    if (failing.length > 0)
-      return { ok: false, reason: `the approving review ${reviewed.reviewId}'s checks didn't pass (${failing.map(([name, value]) => `${name}=${value}`).join(", ")})`, hint: "Have the task fix them, then request a new review." };
-    return { ok: true, review: { reviewId: reviewed.reviewId, heads: reviewed.heads, checks: Object.entries(checks).map(([name, state]) => ({ name, state: String(state) })) } };
+    return { ok: true, review: { reviewId: reviewed.reviewId, heads: reviewed.heads } };
   }
 
   /** Why this review isn't an independent review task of this task; null if it is. */
@@ -367,22 +405,71 @@ export class AutoShip {
     return null;
   }
 
-  /** The CHECKS a review recorded with its head (BoatService.settleReview). */
-  private recordedChecks(task: Task, reviewId: string): Record<"typecheck" | "tests" | "build", string | null> | null {
-    const event = this.deps.service.store.latestEvent(task.id, "review-head");
-    try {
-      const parsed = event ? (JSON.parse(event.text) as { reviewId?: string; checks?: Record<string, string | null> | null }) : null;
-      if (!parsed || parsed.reviewId !== reviewId || !parsed.checks) return null;
-      return { typecheck: parsed.checks.typecheck ?? null, tests: parsed.checks.tests ?? null, build: parsed.checks.build ?? null };
-    } catch {
-      return null;
+  /** A ship or merge on its way: shown in Delivery, and stopped by any kill switch until it's submitted. */
+  private startFlight(project: BoatProject, task: Task, signal: AbortSignal | undefined): Flight {
+    const previous = this.flights.get(task.id);
+    if (previous) throw new TaskError(`Not shipped: ${task.title} is already on its way.`, "ship_in_progress");
+    const controller = new AbortController();
+    const flight: Flight = {
+      projectId: project.id, taskId: task.id, title: task.title, phase: "checks", until: null, controller,
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal, stopped: false,
+    };
+    this.flights.set(task.id, flight);
+    this.deps.changed();
+    return flight;
+  }
+
+  private endFlight(flight: Flight): void {
+    if (this.flights.get(flight.taskId) === flight) {
+      this.flights.delete(flight.taskId);
+      this.deps.changed();
     }
   }
 
   /**
+   * The policy, now, for a ship on its way: refuses once a kill switch
+   * stopped it, or once the policy it started under is no longer on. Called
+   * after every awaited step, and last with nothing awaited before the push
+   * or merge, so a Pause any time before that stops it.
+   */
+  private live(flight: Flight, project: BoatProject, policy: AutoPolicy, task: Task, threadId: string | null | undefined, what: "ship" | "merge"): void {
+    const not = what === "ship" ? "Not shipped" : "Not merged";
+    const nothing = what === "ship" ? "nothing was pushed" : "nothing was merged";
+    if (flight.controller.signal.aborted) {
+      if (!flight.stopped) {
+        flight.stopped = true;
+        this.log.add({ projectId: project.id, kind: "stopped", by: "plugin", taskId: task.id, title: task.title, repo: task.repo, baseBranch: task.baseBranch, policyId: policy.id, detail: `A kill switch stopped it (${flight.phase === "hold" ? "in its hold" : flight.phase === "checks" ? "while the checks ran" : "before it was submitted"})` });
+      }
+      throw new TaskError(`${not}: auto-ship was paused or turned off for ${project.name} before it ${what === "ship" ? "shipped" : "merged"}, and ${nothing}.`, "auto_paused", "Tell the owner; once they resume it, ship again.");
+    }
+    if (flight.signal.aborted) throw new TaskError(`${not}: it was stopped before it ${what === "ship" ? "shipped" : "merged"}, and ${nothing}.`, "cancelled");
+    const again = this.target(this.deps.service.store.get(task.id) ?? task, threadId);
+    if (again.kind !== "auto" || again.policy.id !== policy.id)
+      throw new TaskError(`${not}: ${again.kind === "refused" ? again.reason : `auto-ship is off for ${project.name} now`}, and ${nothing}.`, "auto_off", again.kind === "refused" ? again.hint : "Ask the owner for an explicit OK in this chat.");
+  }
+
+  /** The 30-second hold, in the flight. */
+  private async hold(flight: Flight): Promise<void> {
+    flight.phase = "hold";
+    flight.until = new Date(Date.now() + holdMs).toISOString();
+    this.deps.changed();
+    try {
+      await waitOut(holdMs, flight.signal);
+    } catch {
+      // live() says which: a kill switch, or the caller gave up.
+    }
+    flight.phase = "shipping";
+    flight.until = null;
+    this.deps.changed();
+  }
+
+  /**
    * boat_ship's auto path (push): null when the task's project doesn't ship
-   * automatically. Checked now, then again right before the push (fetching
-   * the base), after a 30-second hold the kill switch can stop.
+   * automatically. Right before the push, in this order, rechecking the policy
+   * after each step: the review and heads (fetching the base), the checks the
+   * plugin runs at the reviewed head, the 30-second hold, the review and heads
+   * again. The push then sends exactly the reviewed commit onto exactly the
+   * reviewed base, or nothing.
    */
   shipConsent(task: Task, threadId: string | null | undefined, signal?: AbortSignal): ShipConsent | null {
     const target = this.target(task, threadId);
@@ -392,78 +479,81 @@ export class AutoShip {
     if (!first.ok) return { ok: false, reason: first.reason, hint: first.hint };
     const { project, policy } = target;
     const review = first.review;
-    let pinned = false;
-    const verify = async (current: Task) => {
-      const again = this.target(current, threadId);
-      if (again.kind !== "auto" || again.policy.id !== policy.id)
-        throw new TaskError(`Not shipped: ${again.kind === "refused" ? again.reason : `auto-ship is off for ${project.name} now`}.`, "auto_off", again.kind === "refused" ? again.hint : "Ask the owner to OK this ship in this chat.");
+    let flight: Flight | null = null;
+    let submitted = false;
+    let runs: CheckRun[] = [];
+    const verify = async (current: Task, live: () => void) => {
+      live();
       const now = this.reviewedPush(current);
       if (!now.ok || now.review.reviewId !== review.reviewId)
         throw new TaskError(`Not shipped: ${now.ok ? `a newer review (${now.review.reviewId}) replaced ${review.reviewId}` : now.reason}.`, "approval_stale", REREVIEW);
-      const heads = await this.deps.service.readHeads(current, signal, { fetch: true });
+      const heads = await this.deps.service.readHeads(current, flight!.signal, { fetch: true });
+      live();
       if (!heads) throw new TaskError("Not shipped: Harbormaster couldn't fetch the base and read the task's commits in its sandbox. Try again.", "ship_check_failed");
       const why = headMismatch(review.reviewId, review.heads, heads, current.baseBranch ?? "the base");
       if (why) throw new TaskError(`Not shipped: ${why}.`, "approval_stale", why.includes("moved") ? `Have the task rebase onto the latest ${current.baseBranch}, then request a new review; it ships automatically once that review approves the new head.` : REREVIEW);
     };
     return {
       ok: true,
-      approval: `automatically under the owner's auto-ship policy ${policy.id} for ${project.name} (independent review ${review.reviewId}; ${review.checks.map((check) => `${check.name} ${check.state}`).join(", ")})`,
+      approval: `automatically under the owner's auto-ship policy ${policy.id} for ${project.name} (independent review ${review.reviewId}; checks Harbormaster ran at the reviewed head)`,
       beforeShip: async (current) => {
-        await verify(current);
-        await this.hold(project, current, signal, "ship");
-        await verify(current);
-        pinned = true;
-        return { pin: review.heads };
+        const own = this.startFlight(project, current, signal);
+        flight = own;
+        const live = () => this.live(own, project, policy, current, threadId, "ship");
+        try {
+          await verify(current, live);
+          // The checks, run by the plugin at exactly the commits it will push.
+          const checked = await this.deps.service.runChecks(current, review.heads.map((repo) => ({ path: repo.path, head: repo.head })), own.signal);
+          live();
+          runs = checked.runs;
+          if (!checked.ok) {
+            this.failure(project, current, `Not shipped: ${checked.reason}.`, { reviewTaskId: review.reviewId, policyId: policy.id, head: review.heads[0]?.head ?? null, base: review.heads[0]?.base ?? null, checks: checkStates(checked.runs) });
+            throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", "Have the task fix it (a follow-up), then request a new review; it ships automatically once that review approves and the checks pass.");
+          }
+          await this.hold(own);
+          live();
+          await verify(current, live);
+          return {
+            pin: review.heads.map((repo) => ({ path: repo.path, head: repo.head, base: repo.base })),
+            // The last word, with nothing awaited before the push.
+            live: () => {
+              live();
+              submitted = true;
+              this.endFlight(own);
+            },
+          };
+        } catch (error) {
+          this.endFlight(own);
+          throw error;
+        }
       },
       ran: (_evidence, shipped) => {
+        if (flight) this.endFlight(flight);
         for (const entry of shipped ?? []) {
           const head = review.heads.find((repo) => repo.path === entry.path);
           const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
           this.log.add({
             projectId: project.id, kind: "shipped", by: "plugin", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
-            head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: review.reviewId, checks: review.checks, policyId: policy.id, ref: policy.ref,
+            head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: review.reviewId, checks: checkStates(runs), policyId: policy.id, ref: policy.ref,
           });
         }
         this.deps.changed();
       },
       failed: (reason) => {
-        if (!pinned) return;
-        this.failure(project, task, reason, { reviewTaskId: review.reviewId, policyId: policy.id, checks: review.checks });
+        if (flight) this.endFlight(flight);
+        if (!submitted) return;
+        this.failure(project, task, reason, { reviewTaskId: review.reviewId, policyId: policy.id, checks: checkStates(runs) });
       },
     };
   }
 
-  /** A failure after the checks passed: the audit says so, and the owner gets a notice (the one per-item thing they see). */
+  /** A failure the owner should hear about: the audit says so, and a notice (the one per-item thing they see). */
   private failure(project: BoatProject, task: Task, reason: string, extra: Partial<AutoShipEntry>): void {
     this.log.add({ projectId: project.id, kind: "failed", by: "plugin", taskId: task.id, title: task.title, repo: task.repo, baseBranch: task.baseBranch, prUrl: task.prUrl, detail: reason.slice(0, 600), ...extra });
     void this.deps
       .notify({ title: `Auto-ship failed: ${task.title}`, body: reason.slice(0, 300), ...(task.orchestratorThreadId ? { threadId: task.orchestratorThreadId } : {}) })
       .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
     this.deps.changed();
-  }
-
-  /** The 30-second hold: a ship waits here, and the kill switch (pause, pause all, off) stops it instantly. */
-  private async hold(project: BoatProject, task: Task, signal: AbortSignal | undefined, what: "ship" | "merge"): Promise<void> {
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    this.held.set(task.id, { projectId: project.id, taskId: task.id, title: task.title, until: new Date(Date.now() + holdMs).toISOString(), controller });
-    this.deps.changed();
-    try {
-      await waitOut(holdMs, controller.signal);
-    } catch {
-      if (signal?.aborted) throw new TaskError(`Not ${what === "ship" ? "shipped" : "merged"}: it stopped during its hold.`, "cancelled");
-      this.log.add({ projectId: project.id, kind: "stopped", by: "plugin", taskId: task.id, title: task.title, repo: task.repo, baseBranch: task.baseBranch, detail: "The kill switch stopped it during its hold" });
-      throw new TaskError(
-        `Not ${what === "ship" ? "shipped" : "merged"}: auto-ship was paused or turned off for ${project.name} during the ${Math.round(holdMs / 1000)}-second hold, and nothing ${what === "ship" ? "was pushed" : "was merged"}.`,
-        "auto_paused",
-        "Tell the owner; once they resume it, ship again.",
-      );
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
-      this.held.delete(task.id);
-      this.deps.changed();
-    }
   }
 
   /** The approving independent review of a pull request task, and the pull request head and base it recorded. */
@@ -488,7 +578,8 @@ export class AutoShip {
   /**
    * boat_ship on a pull request task of an auto project: merge it at exactly
    * the head its independent review approved, once GitHub's checks on that
-   * head passed and its branch rules allow it.
+   * head passed and its branch rules allow it. The policy is rechecked after
+   * every GitHub read and last with nothing awaited before the merge.
    */
   async merge(task: Task, threadId: string | null | undefined, signal?: AbortSignal): Promise<{ text: string; outcome: "merged" | "queued" }> {
     const target = this.target(task, threadId);
@@ -500,38 +591,50 @@ export class AutoShip {
     const first = this.reviewedPullRequest(task);
     if (!first.ok) throw new TaskError(`Not merged: ${first.reason}.`, "approval_stale", first.hint);
     const review = first.review;
+    // Its "checks" phase: reading the pull request and GitHub's checks on it.
+    const flight = this.startFlight(project, task, signal);
+    const live = () => this.live(flight, project, policy, task, threadId, "merge");
     const verify = async (current: Task): Promise<PullRequestFacts> => {
-      const again = this.target(current, threadId);
-      if (again.kind !== "auto" || again.policy.id !== policy.id)
-        throw new TaskError(`Not merged: ${again.kind === "refused" ? again.reason : `auto-ship is off for ${project.name} now`}.`, "auto_off", again.kind === "refused" ? again.hint : "Ask the owner to merge it.");
+      live();
       const now = this.reviewedPullRequest(current);
       if (!now.ok || now.review.reviewId !== review.reviewId) throw new TaskError(`Not merged: ${now.ok ? `a newer review (${now.review.reviewId}) replaced ${review.reviewId}` : now.reason}.`, "approval_stale", REREVIEW);
-      let facts = await this.deps.github.pullRequest(current.repo!, current.prUrl!, signal);
+      let facts = await this.deps.github.pullRequest(current.repo!, current.prUrl!, flight.signal);
+      live();
       let why = pullRequestMismatch(review, facts, base);
-      // A task's draft pull request, once everything else checks out: take it out of draft and read it again.
+      // A task's draft pull request, once everything else checks out (conflicts, reviews, a merge method included): take it out of draft and read it again.
       if (why === null && facts.draft) {
-        await this.deps.github.markReady(facts, signal);
-        facts = await this.deps.github.pullRequest(current.repo!, current.prUrl!, signal);
+        await this.deps.github.markReady(facts, flight.signal);
+        live();
+        facts = await this.deps.github.pullRequest(current.repo!, current.prUrl!, flight.signal);
+        live();
         why = pullRequestMismatch(review, facts, base);
         if (why === null && facts.draft) why = "GitHub still shows it as a draft";
       }
       if (why) throw new TaskError(`Not merged: ${why}.`, why.includes("check") ? "checks_not_passing" : "approval_stale", hintFor(why, base));
       return facts;
     };
-    await verify(task);
-    await this.hold(project, task, signal, "merge");
-    const facts = await verify(this.deps.service.store.get(task.id) ?? task);
     let started = false;
+    let facts: PullRequestFacts;
     let outcome: "merged" | "queued";
     try {
-      outcome = await this.deps.merge(task.id, facts, signal, async (current) => {
+      await verify(task);
+      await this.hold(flight);
+      facts = await verify(this.deps.service.store.get(task.id) ?? task);
+      const pinned = facts;
+      // The caller's signal, not the kill switch's: once submitted, a merge isn't torn down halfway.
+      outcome = await this.deps.merge(task.id, pinned, signal, async (current) => {
         const again = await verify(current);
-        if (again.head !== facts.head) throw new TaskError("Not merged: the pull request's head changed.", "approval_stale", REREVIEW);
+        if (again.head !== pinned.head) throw new TaskError("Not merged: the pull request's head changed.", "approval_stale", REREVIEW);
+        // The last word, with nothing awaited before the merge.
+        live();
         started = true;
+        this.endFlight(flight);
       }, `merged automatically after independent review ${review.reviewId};`);
     } catch (error) {
-      if (started) this.failure(project, task, error instanceof Error ? error.message : String(error), { reviewTaskId: review.reviewId, policyId: policy.id, head: facts.head, base: facts.base });
+      if (started) this.failure(project, task, error instanceof Error ? error.message : String(error), { reviewTaskId: review.reviewId, policyId: policy.id });
       throw error;
+    } finally {
+      this.endFlight(flight);
     }
     const checks = facts.checks.map((check) => ({ name: check.name, state: check.state }));
     if (outcome === "queued") {
@@ -618,7 +721,7 @@ export function autoProjectFor(projects: readonly BoatProject[], task: Pick<Task
   if (task.repo === null || task.baseBranch === null || task.role === "review") return null;
   const repo = task.repo.toLowerCase();
   const owners = projects.filter((project) => project.repos.some((entry) => entry.repo.toLowerCase() === repo && entry.baseBranch === task.baseBranch));
-  if (owners.length === 0 || owners.some((project) => project.delivery !== "auto" || !project.autoShip)) return null;
+  if (owners.length === 0 || owners.some((project) => project.delivery !== "auto" || !project.autoShip || !inScope(project.autoShip, project.repos))) return null;
   return owners.find((entry) => entry.id === task.boatProject) ?? null;
 }
 
@@ -639,7 +742,13 @@ export function headMismatch(reviewId: string, reviewed: readonly RepoHead[], no
 
 const GREEN = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 
-/** Why this pull request can't merge automatically now; null if it can (a draft is handled by the caller). */
+/**
+ * Why this pull request can't merge automatically now; null if it can. A
+ * draft gets every check that doesn't need it out of draft first (conflicts,
+ * requested changes, required reviews, a merge method), so it's only marked
+ * ready when nothing else stands in the way; the caller then reads it again
+ * for GitHub's merge state.
+ */
 export function pullRequestMismatch(review: ReviewedPullRequest, facts: PullRequestFacts, base: string | null): string | null {
   if (facts.state !== "OPEN") return `the pull request is ${facts.state.toLowerCase()}`;
   if (base !== null && facts.baseBranch !== base) return `it targets ${facts.baseBranch}, not ${base}: auto merges only into the project's base branch`;
@@ -649,11 +758,11 @@ export function pullRequestMismatch(review: ReviewedPullRequest, facts: PullRequ
   if (facts.checks.length === 0) return `GitHub has no checks for ${shortSha(facts.head)}; auto merges only after its checks pass`;
   const red = facts.checks.filter((check) => !GREEN.includes(check.state));
   if (red.length > 0) return `its checks on ${shortSha(facts.head)} didn't all pass (${red.slice(0, 5).map((check) => `${check.name}: ${check.state.toLowerCase()}`).join(", ")}${red.length > 5 ? ` and ${red.length - 5} more` : ""})`;
-  if (facts.draft) return null;
   if (facts.mergeable !== "MERGEABLE") return `GitHub says it can't merge cleanly (${facts.mergeable.toLowerCase()})`;
   if (["CHANGES_REQUESTED", "REVIEW_REQUIRED"].includes(facts.reviewDecision)) return `GitHub's required reviews aren't met (${facts.reviewDecision.toLowerCase().replace("_", " ")})`;
-  if (facts.mergeState !== "CLEAN") return `GitHub's branch rules don't allow the merge yet (${facts.mergeState.toLowerCase()})`;
   if (facts.mergeMethod === null) return "the repository has no merge method enabled";
+  if (facts.draft) return null;
+  if (facts.mergeState !== "CLEAN") return `GitHub's branch rules don't allow the merge yet (${facts.mergeState.toLowerCase()})`;
   return null;
 }
 

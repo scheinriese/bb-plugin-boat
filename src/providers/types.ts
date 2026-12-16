@@ -322,10 +322,19 @@ export interface ShipTarget {
   path: string;
   baseBranch: string;
   /**
-   * Auto delivery's pin: ship only if HEAD and the fetched base are exactly
-   * these (what the approving review recorded); otherwise stop before any push.
+   * A pinned ship: push exactly this commit, never a rebased one. HEAD must be
+   * it, the fetched base must be an ancestor of it (and, when `base` is set,
+   * exactly that commit: auto delivery's reviewed base); otherwise nothing is
+   * pushed. The push is a fast-forward of the literal SHA, never forced.
    */
-  expect?: { head: string; base: string };
+  expect?: { head: string; base: string | null };
+}
+
+/** What a pinned ship pushes per repo: the approved head, and the base it was approved on (null: any base it descends from). */
+export interface ShipPin {
+  path: string;
+  head: string;
+  base: string | null;
 }
 
 export interface ShipResult {

@@ -1,8 +1,11 @@
 // Auto delivery (docs/team/SPEC.md §5.12): a project the owner set to ship
 // automatically ships with no per-item OK, but only after the plugin checked,
 // right before the push, that an independent review approved exactly this
-// head on exactly this base with passing checks. The owner's switch is the
-// only way on; the kill switches stop a ship in its hold; Undo reverts
+// head on exactly this base, and after the plugin ran the checks itself at
+// that head. Only the owner's own words in the orchestrator chat turn it on
+// (no settings tap: bb can't tell its app from a CLI client); each message
+// counts once, and never one from before a Pause; the kill switches stop a
+// ship until it's submitted; a change of repos revokes it; Undo reverts
 // without force.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -10,8 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type Database from "better-sqlite3";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import type { AutoShipEntry, AutoShipProject } from "../contract-auto.ts";
-import type { OwnerConsent } from "../contract-consent.ts";
+import { autoShipRpcContract, type AutoShipEntry, type AutoShipProject } from "../contract-auto.ts";
+import { ownerConsentSchema, type OwnerConsent } from "../contract-consent.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
@@ -20,6 +23,7 @@ import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
 import { shipConsent, shippedEvidence } from "../src/team/consent.ts";
+import { TurnOrigins } from "../src/turn-origins.ts";
 import { makeService } from "./fakes.ts";
 
 setAutoHoldForTests(40);
@@ -29,7 +33,11 @@ const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
 const BASE_1 = "c".repeat(40);
 const BASE_2 = "d".repeat(40);
-const PASSING = { typecheck: "pass", tests: "pass", build: "pass" };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What the plugin's own check run in the sandbox reports: an exit code per check or none (no such script), or why it couldn't run. */
+type Checks = { test: string; typecheck: string; build: string } | { error: string };
+const GREEN: Checks = { test: "0", typecheck: "0", build: "none" };
 
 async function setup(t: { after(fn: () => unknown): void }) {
   const db = new DatabaseSync(":memory:");
@@ -47,7 +55,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const api: string[][] = [];
   let apiAnswer: (args: string[]) => unknown = () => ({});
   // The pull request GitHub shows now (pr delivery), and what was merged.
-  const pr: { facts: PullRequestFacts | null; merges: { id: string; head: string }[]; ready: number } = { facts: null, merges: [], ready: 0 };
+  const pr = { facts: null as PullRequestFacts | null, merges: [] as { id: string; head: string }[], ready: 0, reads: 0, onRead: (_n: number) => {} };
   const autoShip = new AutoShip({
     db: handle,
     projects,
@@ -57,12 +65,14 @@ async function setup(t: { after(fn: () => unknown): void }) {
     warn() {},
     github: {
       pullRequest: async () => {
+        pr.reads += 1;
+        pr.onRead(pr.reads);
         if (!pr.facts) throw new Error("no pull requests here");
         return structuredClone(pr.facts);
       },
       markReady: async () => {
         pr.ready += 1;
-        if (pr.facts) pr.facts.draft = false;
+        if (pr.facts) Object.assign(pr.facts, { draft: false, mergeState: pr.facts.mergeState === "DRAFT" ? "CLEAN" : pr.facts.mergeState });
       },
       api: async (args) => { api.push(args); return apiAnswer(args); },
     },
@@ -72,16 +82,30 @@ async function setup(t: { after(fn: () => unknown): void }) {
       return "merged";
     },
   });
+  // The orchestrator chat as chatApproval reads it: has the owner written since the report, and their newest message.
+  const chat: { ok: boolean; reason: string; latest?: { id: string; preview: string } } = { ok: false, reason: "the user hasn't written here since the work was reported" };
   const runtime = {
-    bb, service: env.service, projects, changed() {}, autoShip,
-    chatApproval: async () => ({ ok: false, reason: "the user hasn't written here since the work was reported" }),
+    bb, service: env.service, projects, changed() {}, autoShip, turnOrigins: new TurnOrigins(),
+    chatApproval: async () => ({ ...chat }),
   } as unknown as Runtime;
   registerAutoShipRpc(runtime);
-  // What the plugin reads in the sandbox now (with a fetch of the base).
-  const now = { head: HEAD_A, base: BASE_1 };
+  // What the plugin reads in the sandbox now (with a fetch of the base), and what its own check run reports.
+  const now = { head: HEAD_A, base: BASE_1, checks: GREEN as Checks, headReads: 0, onHeadRead: (_n: number) => {}, onChecks: () => {} };
   const previous = env.boat.execResult;
-  env.boat.execResult = (script) =>
-    script.includes("BOAT_HEAD") ? { exitCode: 0, stdout: `BOAT_HEAD 0 ${now.head} ${now.base} boat/sticky 2\n`, stderr: "" } : previous(script);
+  env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) {
+      now.headReads += 1;
+      now.onHeadRead(now.headReads);
+      return { exitCode: 0, stdout: `BOAT_HEAD 0 ${now.head} ${now.base} boat/sticky 2\n`, stderr: "" };
+    }
+    if (script.includes("BOAT_CHECKS_DONE")) {
+      now.onChecks();
+      const checks = now.checks;
+      if ("error" in checks) return { exitCode: 3, stdout: `BOAT_CHECK_ERROR ${checks.error === "nonode" ? "-" : "0"} ${checks.error}\n`, stderr: "" };
+      return { exitCode: 0, stdout: `BOAT_CHECK 0 test ${checks.test}\nBOAT_CHECK 0 typecheck ${checks.typecheck}\nBOAT_CHECK 0 build ${checks.build}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+    }
+    return previous(script);
+  };
   const rpc = <T>(method: string, input: unknown, context?: unknown) => harness.behavior.callRpc(method, input, context as never) as Promise<T>;
   async function task(id = "t_ship", extra: Partial<Task> = {}): Promise<Task> {
     const { task: launched } = await env.service.launchTask({ title: "Sticky header", role: "implement", brief: "Do it." }, 5_000);
@@ -91,8 +115,8 @@ async function setup(t: { after(fn: () => unknown): void }) {
       finishedAt: new Date(Date.now() - 120_000).toISOString(), notifiedAt: new Date(Date.now() - 90_000).toISOString(), ...extra,
     });
   }
-  /** An independent review task of `taskId` that approved `head` on `base` with these checks. */
-  async function review(taskId: string, reviewId: string, head: string, base: string, checks: unknown = PASSING) {
+  /** An independent review task of `taskId` that approved `head` on `base` (and its own CHECKS text: whatever it claims). */
+  async function review(taskId: string, reviewId: string, head: string, base: string, checks: unknown = { typecheck: "pass", tests: "pass", build: "pass" }) {
     const parent = store.get(taskId)!;
     store.insert({ ...parent, id: reviewId, role: "review", parentTaskId: taskId, status: "done", title: "Review" });
     store.addEvent(taskId, "review-head", JSON.stringify({ reviewId, heads: [{ path: PATH, head, base, branch: "boat/sticky", commits: 2 }], reason: null, checks }));
@@ -111,55 +135,82 @@ async function setup(t: { after(fn: () => unknown): void }) {
     check.ran?.(shippedEvidence(result.shipped), result.shipped);
     return { result, check };
   }
+  // The owner's messages in the orchestrator chat, each with its own outline id and the time its turn started.
+  let messages = 0;
+  const say = (text: string) => ({ id: `msg_${++messages}`, text, at: Date.now() });
+  /** boat_delivery_policy's check of the owner's words in their turn, then on. */
+  function turnOn(message = say("Turn on auto-ship"), quote = message.text): AutoShipProject {
+    const checked = autoShip.ownerWords({
+      threadId: "home-web", projectId: "web", quote,
+      origin: { initiator: "user", senderThreadId: null, input: message.text, at: message.at },
+      latest: { id: message.id, preview: message.text },
+    });
+    if (!checked.ok) throw new Error(checked.reason);
+    return autoShip.enableFromChat(checked.words);
+  }
   const enable = async () => {
-    const project = await rpc<AutoShipProject>("enableAutoShip", { projectId: "web" });
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    const project = turnOn();
+    await sleep(60);
     return project;
   };
-  return { env, store, projects, autoShip, runtime, notices, api, rpc, task, review, ship, enable, now, pr, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
+  return { env, store, projects, autoShip, runtime, notices, api, rpc, task, review, ship, say, turnOn, enable, now, pr, chat, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
 }
 
-test("only the owner's tap turns it on: a hold with a push notice, then it ships with no per-item OK", async (t) => {
+/** Wait until the project's ship is in `phase`. */
+async function inPhase(e: Awaited<ReturnType<typeof setup>>, phase: "checks" | "hold" | "shipping") {
+  for (let i = 0; i < 400 && e.autoShip.state("web").projects[0]?.held[0]?.phase !== phase; i++) await sleep(2);
+  assert.equal(e.autoShip.state("web").projects[0]?.held[0]?.phase, phase);
+}
+
+test("no settings tap turns it on or resumes it: only the owner's words in the orchestrator chat, after a hold with a push notice", async (t) => {
   const e = await setup(t);
-  // Another plugin can't; neither can saveProject (its input has no auto).
-  await assert.rejects(e.rpc("enableAutoShip", { projectId: "web" }, { experimental_caller: { kind: "plugin", pluginId: "other" } }), /Only the owner's tap in bb/);
+  // bb tells a handler only "a client" for its app and its CLI alike, so there is no such method, from any caller.
+  assert.deepEqual(Object.keys(autoShipRpcContract).sort(), ["autoShipState", "disableAutoShip", "pauseAllAutoShips", "pauseAutoShip", "undoAutoShip"]);
+  for (const method of ["enableAutoShip", "resumeAutoShip", "resumeAllAutoShips"]) {
+    await assert.rejects(e.rpc(method, { projectId: "web" }), /no rpc method/);
+    await assert.rejects(e.rpc(method, { projectId: "web" }, { experimental_caller: { kind: "client" } }), /no rpc method/);
+  }
+  // No consent record a UI handler mints can name a policy.
+  assert.equal(ownerConsentSchema.safeParse({ id: "oc_1", channel: "bb-ui", via: "enableAutoShip", subject: { kind: "policy", projectId: "web", mode: "auto" }, at: new Date().toISOString() }).success, false);
   assert.equal(e.projects.get("web")?.delivery, "push");
   await e.task();
   await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
   // Before it's on, the per-item OK still applies.
   await assert.rejects(e.ship("t_ship"), /the user hasn't written here/);
-  const on = await e.rpc<AutoShipProject>("enableAutoShip", { projectId: "web" });
+  const on = e.turnOn(e.say("ok, turn on auto-ship for this project"), "turn on auto-ship for this project");
   assert.equal(on.state, "starting");
-  assert.equal(on.policy?.kind, "policy");
-  assert.equal(on.policy?.source, "settings");
-  assert.match(on.policy!.ref, /^oc_/);
+  assert.deepEqual([on.policy?.kind, on.policy?.source, on.policy?.ref, on.policy?.threadId, on.policy?.quote], ["policy", "chat", "msg_1", "home-web", "turn on auto-ship for this project"]);
+  assert.deepEqual(on.policy?.scope, [{ repo: "acme/web", baseBranch: "main" }]);
+  assert.equal(on.orchestratorThreadId, "home-web");
   assert.deepEqual(e.notices.map((notice) => notice.title), ["Auto-ship turned on for Web app"]);
   assert.match(e.notices[0]!.body, /Settings → Plugins → Harbormaster → Projects → Web app → Delivery/);
   // In its hold nothing ships automatically.
   await assert.rejects(e.ship("t_ship"), /starts at/);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await sleep(60);
   assert.equal(e.autoShip.state("web").projects[0]?.state, "on");
   const { result, check } = await e.ship("t_ship");
-  assert.ok(check.ok && /auto-ship policy pol_\w+ for Web app \(independent review t_rev; typecheck pass, tests pass, build pass\)/.test(check.approval));
+  assert.ok(check.ok && /auto-ship policy pol_\w+ for Web app \(independent review t_rev; checks Harbormaster ran at the reviewed head\)/.test(check.approval));
+  // The plugin ran the checks itself, at the reviewed head.
+  const run = e.env.boat.execs.find((exec) => exec.script.includes("BOAT_CHECKS_DONE"));
+  assert.ok(run?.script.includes(`'${HEAD_A}'`));
   // Pinned: exactly the reviewed head onto exactly the reviewed base.
   assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } }]);
   assert.equal(result.shipped.length, 1);
   const [shipped] = e.autoShip.log.list({ kinds: ["shipped"] });
   assert.deepEqual(
     { task: shipped?.taskId, head: shipped?.head, base: shipped?.base, review: shipped?.reviewTaskId, repo: shipped?.repo, checks: shipped?.checks?.map((c) => `${c.name}=${c.state}`) },
-    { task: "t_ship", head: HEAD_A, base: BASE_1, review: "t_rev", repo: "acme/web", checks: ["typecheck=pass", "tests=pass", "build=pass"] },
+    { task: "t_ship", head: HEAD_A, base: BASE_1, review: "t_rev", repo: "acme/web", checks: ["test=pass (exit 0)", "typecheck=pass (exit 0)", "build=none"] },
   );
-  assert.ok(shipped?.at);
   // Nothing per item reached the owner.
   assert.equal(e.notices.length, 1);
   assert.deepEqual(e.autoShip.log.list({ projectId: "web" }).map((entry) => entry.kind).reverse(), ["on", "shipped"]);
 });
 
-test("a head that isn't the reviewed one, a base that moved, and red or missing checks all refuse", async (t) => {
+test("a head that isn't the reviewed one or a base that moved refuses; only the plugin's own check run counts, and a red, missing or unrunnable check refuses with an Auto-ship failed row", async (t) => {
   const e = await setup(t);
   await e.enable();
   await e.task();
-  await assert.rejects(e.ship("t_ship"), /hasn't approved it \| Request a new independent review/);
+  await assert.rejects(e.ship("t_ship"), /hasn't approved it, and the user hasn't written here since the work was reported \| Request a new independent review/);
   await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
   e.now.head = HEAD_B;
   await assert.rejects(e.ship("t_ship"), /aren't the ones review t_rev approved \(approved aaaaaaa, now bbbbbbb\)/);
@@ -167,17 +218,45 @@ test("a head that isn't the reviewed one, a base that moved, and red or missing 
   e.now.base = BASE_2;
   await assert.rejects(e.ship("t_ship"), /main moved since review t_rev \(reviewed on ccccccc, now ddddddd\)\. \| Have the task rebase onto the latest main/);
   e.now.base = BASE_1;
-  await e.review("t_ship", "t_rev2", HEAD_A, BASE_1, { typecheck: "pass", tests: "fail", build: "pass" });
-  await assert.rejects(e.ship("t_ship"), /checks didn't pass \(tests=fail\)/);
-  await e.review("t_ship", "t_rev3", HEAD_A, BASE_1, null);
-  await assert.rejects(e.ship("t_ship"), /recorded no typecheck, test and build run/);
-  await e.review("t_ship", "t_rev4", HEAD_A, BASE_1, { typecheck: "pass", tests: null, build: "pass" });
-  await assert.rejects(e.ship("t_ship"), /recorded no typecheck, test and build run/);
+  assert.equal(e.autoShip.log.list({ kinds: ["failed"] }).length, 0, "not failures yet: the orchestrator's to fix");
+  const refusals: [Checks, RegExp][] = [
+    // Red: the exit code the plugin saw.
+    [{ test: "1", typecheck: "0", build: "0" }, /the checks the plugin ran failed: test exited 1/],
+    [{ test: "0", typecheck: "2", build: "124" }, /typecheck exited 2, build exited 124 \(timed out\)/],
+    // Missing: no test script means no test run, so no automatic ship.
+    [{ test: "none", typecheck: "none", build: "none" }, /has no test script, and an automatic ship needs a passing test run/],
+    // Unrunnable.
+    [{ error: "nopackage" }, /couldn't run the checks in \/home\/user\/work\/web: it has no package\.json/],
+    [{ error: "nonode" }, /couldn't run the checks: the sandbox has no node/],
+    [{ error: "dirty" }, /the checkout has uncommitted changes/],
+    [{ error: "head" }, /HEAD isn't the approved commit/],
+  ];
+  for (const [checks, why] of refusals) {
+    e.now.checks = checks;
+    await assert.rejects(e.ship("t_ship"), why);
+  }
+  // The run itself failing (the sandbox call errored).
+  e.now.onChecks = () => { throw new Error("sandbox unreachable"); };
+  await assert.rejects(e.ship("t_ship"), /the checks couldn't run in the sandbox \(sandbox unreachable\)/);
+  e.now.onChecks = () => {};
+  const failed = e.autoShip.log.list({ kinds: ["failed"] });
+  assert.equal(failed.length, refusals.length + 1);
+  assert.ok(failed.every((entry) => entry.title === "Sticky header" && entry.reviewTaskId === "t_rev" && entry.head === HEAD_A));
+  assert.equal(e.notices.filter((notice) => notice.title === "Auto-ship failed: Sticky header").length, refusals.length + 1);
+  // What the review agent wrote about its checks never counts, either way.
+  e.now.checks = { test: "1", typecheck: "0", build: "0" };
+  await e.review("t_ship", "t_rev2", HEAD_A, BASE_1, { typecheck: "pass", tests: "pass", build: "pass" });
+  await assert.rejects(e.ship("t_ship"), /test exited 1/);
   // An approval from something that isn't an independent review task of it doesn't count.
-  e.store.addEvent("t_ship", "review-head", JSON.stringify({ reviewId: "t_ship", heads: [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }], reason: null, checks: PASSING }));
+  e.store.addEvent("t_ship", "review-head", JSON.stringify({ reviewId: "t_ship", heads: [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }], reason: null, checks: null }));
   e.store.addEvent("t_ship", "review", "Review t_ship: approve");
   await assert.rejects(e.ship("t_ship"), /isn't an independent review task of t_ship/);
   assert.equal(e.env.boat.ships.length, 0);
+  // Green from the plugin's own run ships, whatever the review's text said.
+  e.now.checks = GREEN;
+  await e.review("t_ship", "t_rev3", HEAD_A, BASE_1, { typecheck: "fail", tests: "fail", build: "fail" });
+  await e.ship("t_ship");
+  assert.equal(e.env.boat.ships.length, 1);
 });
 
 test("after a rebase the old approval doesn't match; a new approving review at the new head ships it, with no owner OK", async (t) => {
@@ -196,35 +275,126 @@ test("after a rebase the old approval doesn't match; a new approving review at t
   assert.equal(e.notices.length, 1, "only the turn-on notice");
 });
 
-test("the kill switches stop a ship waiting in its hold, instantly; turning it off works for anyone", async (t) => {
+test("the kill switches stop a ship on its way: while the checks run, in its hold, and during the last head read before the push", async (t) => {
   const e = await setup(t);
-  await e.enable();
-  for (const [stop, expected] of [
-    [() => e.rpc("pauseAutoShip", { projectId: "web" }), "paused"],
-    [() => e.rpc("pauseAllAutoShips", {}), "paused-all"],
-    [() => e.rpc("disableAutoShip", { projectId: "web" }, { experimental_caller: { kind: "plugin", pluginId: "other" } }), "off"],
-  ] as const) {
-    await e.task(`t_${expected.replace("-", "")}`);
-    await e.review(`t_${expected.replace("-", "")}`, `t_rev_${expected.replace("-", "")}`, HEAD_A, BASE_1);
-    const shipping = e.ship(`t_${expected.replace("-", "")}`);
-    const rejected = assert.rejects(shipping, /paused or turned off for Web app during the 0-second hold, and nothing was pushed/);
-    for (let i = 0; i < 100 && e.autoShip.state("web").projects[0]?.held.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 2));
-    assert.equal(e.autoShip.state("web").projects[0]?.held[0]?.title, "Sticky header");
-    await stop();
+  const rounds = [
+    ["hold", () => e.rpc("pauseAutoShip", { projectId: "web" }), "paused"],
+    ["hold", () => e.rpc("pauseAllAutoShips", {}), "paused-all"],
+    // Off is stricter, so any caller may: another plugin here.
+    ["hold", () => e.rpc("disableAutoShip", { projectId: "web" }, { experimental_caller: { kind: "plugin", pluginId: "other" } }), "off"],
+    ["checks", () => e.autoShip.pause("web", "settings"), "paused"],
+    ["last read", () => e.autoShip.pause("web", "settings"), "paused"],
+  ] as const;
+  for (const [index, [when, stop, expected]] of rounds.entries()) {
+    // Back on for each round: the owner's new words (a pause needs them).
+    await sleep(5);
+    e.turnOn(e.say(index === 0 ? "Turn on auto-ship" : "Resume auto-ship"));
+    await sleep(60);
+    const id = `t_round${index}`;
+    await e.task(id);
+    await e.review(id, `t_rev${index}`, HEAD_A, BASE_1);
+    const reads = e.now.headReads;
+    e.now.onChecks = when === "checks" ? () => void stop() : () => {};
+    // The first read is before the checks and the hold; the second is the last one before the push.
+    e.now.onHeadRead = when === "last read" ? (n) => { if (n === reads + 2) void stop(); } : () => {};
+    const rejected = assert.rejects(e.ship(id), /paused or turned off for Web app before it shipped, and nothing was pushed/);
+    if (when === "hold") {
+      await inPhase(e, "hold");
+      assert.equal(e.autoShip.state("web").projects[0]?.held[0]?.title, "Sticky header");
+      assert.ok(e.autoShip.state("web").projects[0]?.held[0]?.until);
+      await stop();
+    }
     await rejected;
-    assert.equal(e.env.boat.ships.length, 0);
-    assert.ok(e.autoShip.log.list({ kinds: [expected] }).length === 1);
-    assert.equal(e.autoShip.log.list({ kinds: ["stopped"] })[0]?.taskId, `t_${expected.replace("-", "")}`);
-    // Off: back to per-item OKs, and the delivery it had.
+    assert.equal(e.env.boat.ships.length, 0, `${when}: nothing pushed`);
+    assert.ok(e.autoShip.log.list({ kinds: [expected] }).length >= 1);
+    assert.equal(e.autoShip.log.list({ kinds: ["stopped"] })[0]?.taskId, id);
+    assert.equal(e.autoShip.state("web").projects[0]?.held.length, 0);
     if (expected === "off") assert.equal(e.projects.get("web")?.delivery, "push");
-    // Back on for the next round: only the owner's taps.
-    await assert.rejects(e.rpc("resumeAllAutoShips", {}, { experimental_caller: { kind: "plugin", pluginId: "other" } }), /Only the owner's tap/);
-    await assert.rejects(e.rpc("resumeAutoShip", { projectId: "web" }, { experimental_caller: { kind: "plugin", pluginId: "other" } }), /Only the owner's tap/);
-    await e.rpc("resumeAllAutoShips", {});
-    await e.rpc("resumeAutoShip", { projectId: "web" });
-    await new Promise((resolve) => setTimeout(resolve, 60));
   }
-  assert.equal(e.autoShip.state("web").projects[0]?.state, "on");
+  assert.equal(e.autoShip.log.list({ kinds: ["stopped"] }).length, rounds.length);
+});
+
+test("a pause needs the owner's new words: a message used once, or one written before the pause, never turns it on again", async (t) => {
+  const e = await setup(t);
+  const first = e.say("Turn on auto-ship");
+  e.turnOn(first);
+  await sleep(60);
+  // The owner says it again while it's on: that message is spent too.
+  const again = e.say("Turn on auto-ship");
+  assert.equal(e.turnOn(again).state, "on");
+  // A message the orchestrator hadn't acted on yet when the owner paused.
+  const early = e.say("Turn on auto-ship");
+  await sleep(5);
+  e.autoShip.pause("web", "settings");
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "paused");
+  for (const old of [first, again]) assert.throws(() => e.turnOn(old), /already used once/);
+  assert.throws(() => e.turnOn(early), /wrote that before auto-ship was last paused or turned off/);
+  // A proof minted after the pause is spent once: it can't undo the next pause.
+  await sleep(5);
+  const second = e.say("Resume auto-ship");
+  const minted = e.autoShip.ownerWords({ threadId: "home-web", projectId: "web", quote: second.text, origin: { initiator: "user", senderThreadId: null, input: second.text, at: second.at }, latest: { id: second.id, preview: second.text } });
+  assert.ok(minted.ok);
+  assert.equal(e.autoShip.enableFromChat(minted.words).state, "starting");
+  e.autoShip.pause("web", "settings");
+  assert.throws(() => e.autoShip.enableFromChat(minted.words), /Only the owner's own words/);
+  assert.throws(() => e.turnOn(second), /already used once/);
+  // A copy of the proof isn't one.
+  assert.throws(() => e.autoShip.enableFromChat({ ...minted.words, messageId: "msg_99" }), /Only the owner's own words/);
+  // Pause all, likewise.
+  await sleep(5);
+  e.turnOn(e.say("Resume auto-ship"));
+  const beforeAll = e.say("Turn on auto-ship");
+  await sleep(5);
+  await e.rpc("pauseAllAutoShips", {});
+  assert.throws(() => e.turnOn(beforeAll), /before auto-ship was last paused/);
+  // New words after the pause resume it, after a new hold.
+  await sleep(5);
+  const resume = e.say("Resume auto-ship");
+  assert.equal(e.turnOn(resume).state, "starting");
+  assert.equal(e.autoShip.log.list({ kinds: ["resumed"] }).length, 3);
+  // Turn off, then the resuming message again: refused; a new one: on.
+  e.autoShip.turnOff("web", "settings");
+  assert.throws(() => e.turnOn(resume), /already used once/);
+  await sleep(5);
+  assert.equal(e.turnOn(e.say("Turn auto-ship back on")).state, "starting");
+});
+
+test("the owner's words must be an unambiguous command in their own turn, in this project's orchestrator chat", async (t) => {
+  const e = await setup(t);
+  const words = (text: string, over: { threadId?: string; initiator?: string; senderThreadId?: string | null; preview?: string; quote?: string } = {}) => {
+    const message = e.say(text);
+    return e.autoShip.ownerWords({
+      threadId: over.threadId ?? "home-web", projectId: "web", quote: over.quote ?? text,
+      origin: { initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, input: text, at: message.at },
+      latest: { id: message.id, preview: over.preview ?? text },
+    });
+  };
+  for (const [text, why] of [
+    ["Do not turn on auto-ship", /says not to/],
+    ["Don't turn on auto-ship yet", /says not to/],
+    ["Should I turn on auto-ship?", /asks a question/],
+    ["turn on auto-ship if the tests pass", /conditional/],
+    ["The reviewer said: turn on auto-ship", /reports what someone else said/],
+    ["\"Turn on auto-ship\"", /quotes something/],
+    ["> Turn on auto-ship", /quotes something/],
+    ["`turn on auto-ship`", /quotes something/],
+    ["Get me an automobile", /doesn't ask to turn auto-ship on/],
+    ["auto-ship sounds interesting", /mentions it without telling you to/],
+    ["Turn on auto-ship. Actually, no.", /says not to/],
+    ["Turn on auto-ship. Wait.", /says not to/],
+  ] as const) {
+    const checked = words(text);
+    assert.equal(checked.ok, false, text);
+    assert.match((checked as { reason: string }).reason, why, text);
+  }
+  // Not the owner's turn, not their latest message, not this project's chat, not their words.
+  assert.match((words("Turn on auto-ship", { initiator: "agent" }) as { reason: string }).reason, /this turn wasn't started by them/);
+  assert.match((words("Turn on auto-ship", { senderThreadId: "thr_other" }) as { reason: string }).reason, /this turn wasn't started by them/);
+  assert.match((words("Turn on auto-ship", { preview: "thanks" }) as { reason: string }).reason, /isn't it/);
+  assert.match((words("Turn on auto-ship", { threadId: "home-other" }) as { reason: string }).reason, /this chat isn't it/);
+  assert.match((words("Turn on auto-ship", { quote: "Turn on auto-ship for everything" }) as { reason: string }).reason, /Quote the owner's command verbatim/);
+  assert.equal(e.projects.get("web")?.delivery, "push");
+  assert.equal(e.autoShip.log.list().length, 0);
 });
 
 test("hard limits: only the task's orchestrator chat, only the project's repos and base branch", async (t) => {
@@ -247,7 +417,81 @@ test("hard limits: only the task's orchestrator chat, only the project's repos a
   assert.equal(e.env.boat.ships.length, 0);
 });
 
-test("a push that fails after the checks passed is recorded and the owner hears about it", async (t) => {
+test("the policy covers the repos and base branches it was approved for: changing them revokes it, stops what's on its way and tells the owner", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  // Saving the same repos (another field) keeps it.
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], instructions: "Be brief." });
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "on");
+  await e.task();
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  // A ship in its hold when a repo is added (Project settings, the CLI or an import).
+  const rejected = assert.rejects(e.ship("t_ship"), /nothing was pushed/);
+  await inPhase(e, "hold");
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/billing", baseBranch: "main" }] });
+  await rejected;
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.equal(e.projects.get("web")?.delivery, "push");
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
+  const [off] = e.autoShip.log.list({ kinds: ["off"] });
+  assert.deepEqual([off?.by, /repos or base branches changed/.test(off?.detail ?? "")], ["plugin", true]);
+  assert.equal(e.notices.at(-1)?.title, "Auto-ship turned off for Web app");
+  // A changed base branch, likewise.
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }] });
+  await sleep(5);
+  e.turnOn(e.say("Turn on auto-ship"));
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "release" }] });
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
+  assert.equal(e.autoShip.log.list({ kinds: ["off"] }).length, 2);
+});
+
+test("in an auto project a ship by hand needs the owner's explicit OK, pinned to the head it saw; any other message never overrides the guards", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  e.autoShip.pause("web", "settings");
+  // An unreviewed task, auto paused, and the owner asked a question after the report.
+  await e.task();
+  e.chat.ok = true;
+  e.chat.reason = "";
+  e.chat.latest = { id: "msg_q", preview: "What does the new button do?" };
+  await assert.rejects(e.ship("t_ship"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship/);
+  for (const text of ["Don't ship it yet", "Should we ship this?", "ship it after lunch", "The reviewer said ship it", "> ship it", "Ship “it”", "shipping containers are neat"]) {
+    e.chat.latest = { id: "msg_x", preview: text };
+    await assert.rejects(e.ship("t_ship"), /isn't an explicit OK to ship/, text);
+  }
+  // A preview cut short, with no full text from the owner's turn: not explicit.
+  e.chat.latest = { id: "msg_long", preview: "Looks fine to me, ship…" };
+  await assert.rejects(e.ship("t_ship"), /too long to read in full/);
+  // Nothing since the report: no OK at all.
+  e.chat.ok = false;
+  e.chat.reason = "the user hasn't written here since the work was reported";
+  delete e.chat.latest;
+  await assert.rejects(e.ship("t_ship"), /auto-ship is paused for Web app, and the user hasn't written here/);
+  assert.equal(e.env.boat.ships.length, 0);
+  // An explicit OK ships exactly the commits it saw, never a rebased one.
+  e.chat.ok = true;
+  e.chat.latest = { id: "msg_ok", preview: "Ship it" };
+  const { check } = await e.ship("t_ship");
+  assert.ok(check.ok && /explicit OK, bound to aaaaaaa/.test(check.approval));
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: null } }]);
+  // A commit after the OK: refused, nothing pushed.
+  await e.task("t_two");
+  const consent = await shipConsent(e.runtime, "home-web", e.store.get("t_two")!);
+  assert.ok(consent.ok);
+  e.now.head = HEAD_B;
+  await assert.rejects(e.env.service.shipTask("t_two", { keepOpen: true, approval: consent.approval, beforeShip: consent.beforeShip }), /changed since the owner's OK \(approved aaaaaaa, now bbbbbbb\)/);
+  assert.equal(e.env.boat.ships.length, 1);
+  // While auto is on, an unreviewed task likewise needs that explicit OK, not just any message.
+  await sleep(5);
+  e.turnOn(e.say("Resume auto-ship"));
+  await sleep(60);
+  e.now.head = HEAD_A;
+  e.chat.latest = { id: "msg_q2", preview: "What does the new button do?" };
+  await assert.rejects(e.ship("t_two"), /hasn't approved it, and the owner's newest message here isn't an explicit OK to ship/);
+  assert.equal(e.env.boat.ships.length, 1);
+});
+
+test("a push that fails after its last check is recorded and the owner hears about it", async (t) => {
   const e = await setup(t);
   await e.enable();
   await e.task();
@@ -307,17 +551,21 @@ test("Undo is the owner's tap: a revert commit on the base, fast-forward only, e
   assert.deepEqual(e.autoShip.log.list({ kinds: ["undone"] }).length, 2);
 });
 
-test("structural: only the owner's channels can turn auto on", () => {
+test("structural: only the owner's words in the orchestrator chat turn auto on, and no UI handler does", () => {
   const files = (dir: string): string[] =>
     readdirSync(new URL(`../${dir}/`, import.meta.url), { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory() ? files(`${dir}/${entry.name}`) : entry.name.endsWith(".ts") || entry.name.endsWith(".tsx") ? [`${dir}/${entry.name}`] : []);
-  const sources = [...files("src"), ...files("web"), "server.ts"].map((path) => ({ path, text: readFileSync(new URL(`../${path}`, import.meta.url), "utf8") }));
+  const sources = [...files("src"), ...files("web"), "server.ts", "contract-auto.ts", "contract-consent.ts"].map((path) => ({ path, text: readFileSync(new URL(`../${path}`, import.meta.url), "utf8") }));
   const callers = (pattern: RegExp) => sources.filter((source) => pattern.test(source.text)).map((source) => source.path).sort();
   // The store's policy write: only the auto-ship module.
   assert.deepEqual(callers(/\.setAutoPolicy\(/), ["src/auto-ship.ts"]);
-  // Turning on: the settings handler (an owner tap) and the chat tool (the owner's own words), nothing else.
-  assert.deepEqual(callers(/\.enableFromSettings\(|\.resume\(projectId|\.resumeAll\(/), ["src/auto-ship-rpc.ts"]);
+  // Turning on: the chat tool (the owner's own words), nothing else; no settings path, no resume method.
   assert.deepEqual(callers(/\.enableFromChat\(/), ["src/delivery-policy-tool.ts"]);
+  assert.deepEqual(callers(/enableFromSettings|\.resumeAll\(|enableAutoShip|resumeAutoShip|resumeAllAutoShips/), []);
+  // The only owner handler auto-ship registers is Undo, and no consent subject names a policy.
+  const rpcSource = sources.find((source) => source.path === "src/auto-ship-rpc.ts")!.text;
+  assert.deepEqual([...rpcSource.matchAll(/ownerHandler\("(\w+)"/g)].map((match) => match[1]), ["undoAutoShip"]);
+  assert.deepEqual(callers(/kind: "policy", projectId/), []);
   // No project input takes auto.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /"auto"/, source.path);
@@ -332,12 +580,11 @@ function facts(over: Partial<PullRequestFacts> = {}): PullRequestFacts {
     ...over,
   } as PullRequestFacts;
 }
+const draft = (over: Partial<PullRequestFacts> = {}) => facts({ draft: true, mergeState: "DRAFT" as PullRequestFacts["mergeState"], ...over });
 
-test("pull request projects: auto merges exactly the reviewed head once GitHub's checks on it passed and its rules allow it", async (t) => {
-  const e = await setup(t);
+async function prProject(e: Awaited<ReturnType<typeof setup>>) {
   e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "pr" });
   await e.enable();
-  assert.equal(e.autoShip.state("web").projects[0]?.landing, "pr");
   await e.task("t_pr", { delivery: "pr", prUrl: PR_URL });
   const parent = e.store.get("t_pr")!;
   e.store.insert({ ...parent, id: "t_prrev", role: "review", parentTaskId: "t_pr", status: "done", title: "Review" });
@@ -345,7 +592,13 @@ test("pull request projects: auto merges exactly the reviewed head once GitHub's
     e.store.addEvent("t_pr", "review-head", JSON.stringify({ reviewId: "t_prrev", heads: null, pr: { url: PR_URL, head, base, baseBranch: "main" }, reason: null, checks: null }));
     e.store.addEvent("t_pr", "review", "Review t_prrev: approve");
   };
-  const merge = () => e.autoShip.merge(e.store.get("t_pr")!, "home-web");
+  return { record, merge: () => e.autoShip.merge(e.store.get("t_pr")!, "home-web") };
+}
+
+test("pull request projects: auto merges exactly the reviewed head once GitHub's checks on it passed and its rules allow it", async (t) => {
+  const e = await setup(t);
+  const { record, merge } = await prProject(e);
+  assert.equal(e.autoShip.state("web").projects[0]?.landing, "pr");
   e.pr.facts = facts();
   await assert.rejects(merge(), /hasn't approved it/);
   record(HEAD_A);
@@ -364,7 +617,7 @@ test("pull request projects: auto merges exactly the reviewed head once GitHub's
   }
   assert.equal(e.pr.merges.length, 0);
   // A task's draft pull request is taken out of draft once everything else checks out.
-  e.pr.facts = facts({ draft: true });
+  e.pr.facts = draft();
   const merged = await merge();
   assert.equal(e.pr.ready, 1);
   assert.deepEqual(e.pr.merges, [{ id: "t_pr", head: HEAD_A }]);
@@ -377,4 +630,46 @@ test("pull request projects: auto merges exactly the reviewed head once GitHub's
     : { data: { repository: { pullRequest: { id: "PR_node" } } } }));
   const undone = await e.rpc<AutoShipEntry>("undoAutoShip", { entryId: entry!.id });
   assert.equal(undone.undoRef, "https://github.com/acme/web/pull/8");
+});
+
+test("a draft with conflicts, requested changes or no merge method stays a draft: those are checked before it's marked ready", async (t) => {
+  const e = await setup(t);
+  const { record, merge } = await prProject(e);
+  record(HEAD_A);
+  for (const [over, why] of [
+    [{ mergeable: "CONFLICTING" }, /can't merge cleanly \(conflicting\)/],
+    [{ reviewDecision: "CHANGES_REQUESTED" }, /required reviews aren't met \(changes requested\)/],
+    [{ reviewDecision: "REVIEW_REQUIRED" }, /required reviews aren't met \(review required\)/],
+    [{ mergeMethod: null }, /no merge method enabled/],
+    [{ checks: [{ name: "test", state: "FAILURE", url: null }] }, /didn't all pass/],
+  ] as const) {
+    e.pr.facts = draft(over as Partial<PullRequestFacts>);
+    await assert.rejects(merge(), why);
+    assert.equal(e.pr.ready, 0, "never marked ready");
+  }
+  assert.equal(e.pr.merges.length, 0);
+});
+
+test("a pause during the merge's last GitHub read stops it before it's submitted; so does one in its hold", async (t) => {
+  const e = await setup(t);
+  const { record, merge } = await prProject(e);
+  record(HEAD_A);
+  e.pr.facts = facts();
+  // Reads: before the hold, after it, then the merge guard's own: pause during that last one.
+  const reads = e.pr.reads;
+  e.pr.onRead = (n) => { if (n === reads + 3) e.autoShip.pause("web", "settings"); };
+  await assert.rejects(merge(), /Not merged: auto-ship was paused or turned off for Web app before it merged, and nothing was merged/);
+  assert.equal(e.pr.merges.length, 0);
+  assert.equal(e.autoShip.log.list({ kinds: ["stopped"] })[0]?.taskId, "t_pr");
+  // In its hold.
+  e.pr.onRead = () => {};
+  await sleep(5);
+  e.turnOn(e.say("Resume auto-ship"));
+  await sleep(60);
+  const rejected = assert.rejects(merge(), /nothing was merged/);
+  await inPhase(e, "hold");
+  await e.rpc("pauseAllAutoShips", {});
+  await rejected;
+  assert.equal(e.pr.merges.length, 0);
+  assert.equal(e.autoShip.state("web").projects[0]?.held.length, 0);
 });

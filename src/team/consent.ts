@@ -7,6 +7,8 @@
 // carries the owner's consent record (contract-consent.ts), which only the
 // tray's UI handler makes; team_grant_use reads the same record.
 import type { Ask, Grant, Member, RepoHead, ShipWork } from "../../contract-team.ts";
+import type { ShipPin } from "../providers/types.ts";
+import { affirmative } from "../owner-intent.ts";
 import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
 import type { Task, TaskStore } from "../store.ts";
@@ -194,26 +196,81 @@ export type ShipConsent =
   | {
       ok: true;
       approval: string;
-      /** Right before the push; a pin (auto delivery) ships exactly those heads onto exactly those bases. */
-      beforeShip?: (task: Task) => Promise<void | { pin?: RepoHead[] }>;
+      /**
+       * Right before the push. A pin ships exactly those commits, never
+       * rebased ones (and onto exactly that base, when one is pinned); `live`
+       * is the guard's last word, called with nothing awaited before the push.
+       */
+      beforeShip?: (task: Task) => Promise<void | { pin?: ShipPin[]; live?: () => void }>;
       ran?: (evidence: string, shipped?: readonly { path: string; baseBranch: string; sha: string; commits: number }[]) => void;
       failed?: (reason: string) => void;
     }
   | { ok: false; reason: string; hint: string | null };
 
 /**
- * The ship guard: the existing chat check first, then (Team on, in the task's
- * orchestrator chat) a confirmed grant. The grant is only checked here; the
- * caller consumes it through beforeShip, immediately before the push, the same
- * way team_grant_use does, and reports the effect through ran.
+ * The ship guard. In a project that ships automatically, its policy and
+ * guards come first (src/auto-ship.ts); when they refuse, only an explicit
+ * per-item override counts: the owner's explicit OK to ship in this chat,
+ * pinned to the head it saw, or a confirmed Team grant. Elsewhere: the chat
+ * check, then (Team on, in the task's orchestrator chat) a confirmed grant.
+ * The grant is only checked here; the caller consumes it through beforeShip,
+ * immediately before the push, the same way team_grant_use does, and reports
+ * the effect through ran. Every grant ship pushes its approved commit.
  */
 export async function shipConsent(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<ShipConsent> {
+  const target = runtime.autoShip && task.delivery === "push" ? runtime.autoShip.target(task, threadId) : null;
+  if (target && target.kind !== "none") {
+    const auto = target.kind === "auto" ? runtime.autoShip!.shipConsent(task, threadId, signal) : null;
+    if (auto?.ok) return auto;
+    const refusal = auto && !auto.ok ? auto : { reason: target.kind === "refused" ? target.reason : "auto-ship refused it", hint: target.kind === "refused" ? target.hint : null };
+    const chat = await explicitChatOk(runtime, threadId, task);
+    if (chat.ok) return headBoundChat(runtime, task, signal);
+    const grant = grantConsent(runtime, threadId, task, signal, `${refusal.reason}, and ${chat.reason}`);
+    return grant.ok ? grant : { ok: false, reason: grant.reason, hint: refusal.hint ?? grant.hint };
+  }
   const chat = await runtime.chatApproval(threadId, task);
   if (chat.ok) return { ok: true, approval: "by the user in chat" };
-  // A project that ships automatically (src/auto-ship.ts): no per-item ask,
-  // only the plugin's checks of the independent review, head and checks.
-  const auto = runtime.autoShip?.shipConsent(task, threadId, signal) ?? null;
-  if (auto !== null) return auto;
+  return grantConsent(runtime, threadId, task, signal, chat.reason);
+}
+
+/**
+ * In a project that ships automatically, a ship by hand needs more than any
+ * message after the report: the owner's newest message since then must be an
+ * explicit, unambiguous OK to ship (src/owner-intent.ts). Read in full from
+ * this turn's input when the owner started it (an outline preview can be cut).
+ */
+async function explicitChatOk(runtime: Runtime, threadId: string | null | undefined, task: Task): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const chat = await runtime.chatApproval(threadId, task);
+  if (!chat.ok || !chat.latest) return { ok: false, reason: chat.reason };
+  const cut = /(…|\.\.\.)$/.test(chat.latest.preview);
+  const seen = chat.latest.preview.replace(/(…|\.\.\.)$/, "").trim();
+  const origin = threadId ? runtime.turnOrigins?.get(threadId) : undefined;
+  const full = origin && origin.initiator === "user" && origin.senderThreadId === null && origin.input.trim().startsWith(seen) ? origin.input : null;
+  if (full === null && cut) return { ok: false, reason: "the owner's newest message here is too long to read in full, so it can't be an explicit OK; ask them for a short one, like \"Ship it\"" };
+  const said = affirmative(full ?? chat.latest.preview, "ship");
+  if (!said.ok) return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship (${said.reason})` };
+  return { ok: true };
+}
+
+/** The owner's explicit OK, pinned to the commits in the sandbox when it was checked: those, and only those, ship. */
+async function headBoundChat(runtime: Runtime, task: Task, signal?: AbortSignal): Promise<ShipConsent> {
+  const approved = await runtime.service.readHeads(task, signal);
+  if (!approved) return { ok: false, reason: "Harbormaster couldn't read the task's commits in its sandbox to bind the owner's OK to them; try again", hint: null };
+  return {
+    ok: true,
+    approval: `by the user in chat (explicit OK, bound to ${approved.map((repo) => shortSha(repo.head)).join(", ")})`,
+    async beforeShip(current) {
+      const now = await runtime.service.readHeads(current, signal);
+      if (!now || !sameHeads(approved, now))
+        throw new TaskError(`Not shipped: the task's commits changed since the owner's OK (${now ? headChange(approved, now) : "unreadable"}).`, "approval_stale", "Show the owner the new work and ask them to OK it again.");
+      return { pin: approved.map((repo) => ({ path: repo.path, head: repo.head, base: null })) };
+    },
+  };
+}
+
+/** A confirmed Team grant for this task, in its lead's home chat (Team on). `refused`: why nothing else counted. */
+function grantConsent(runtime: Runtime, threadId: string | null | undefined, task: Task, signal: AbortSignal | undefined, refused: string): ShipConsent {
+  const chat = { reason: refused };
   const engine = runtime.team?.engine;
   if (!engine?.enabled() || !threadId || threadId !== task.orchestratorThreadId) return { ok: false, reason: chat.reason, hint: null };
   // The member is the one whose home is this chat (the task's lead), never one
@@ -278,6 +335,9 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
         engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
       });
       spent = true;
+      // The use is spent on exactly these commits: the push sends them, never a
+      // rebased or later head (a commit made after this check doesn't ship).
+      return { pin: approved.heads.map((repo) => ({ path: repo.path, head: repo.head, base: null })) };
     },
     failed(reason) {
       // A failed push keeps its use spent; the ask says why. Nothing to say if

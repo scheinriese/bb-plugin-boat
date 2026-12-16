@@ -68,9 +68,9 @@ async function setup(t: { after(fn: () => unknown): void }) {
     const task = env.store.get(taskId)!;
     const consent = await shipConsent(runtime, "home-web", task);
     if (!consent.ok) throw new Error(consent.reason);
-    await consent.beforeShip!(env.store.get(taskId)!);
+    return await consent.beforeShip!(env.store.get(taskId)!);
   }
-  return { env, engine, lead, rpc, create, tray, grantOf, ship, notices, setHead: (next: string | null) => { head = next; } };
+  return { env, engine, lead, rpc, create, tray, grantOf, ship, notices, runtime, setHead: (next: string | null) => { head = next; } };
 }
 
 test("one task, one use: the confirm shows plugin-read facts, and the use must ship that head", async (t) => {
@@ -93,10 +93,35 @@ test("one task, one use: the confirm shows plugin-read facts, and the use must s
   e.setHead(null);
   await assert.rejects(e.ship("t_sticky"), /couldn't read the task's commits.*wasn't spent/);
   assert.equal(e.grantOf(ask.id).usesLeft, 1);
-  // The approved head: the use is spent right before the push.
+  // The approved head: the use is spent right before the push, pinned to that head.
   e.setHead(HEAD_A);
-  await e.ship("t_sticky");
+  assert.deepEqual(await e.ship("t_sticky"), { pin: [{ path: PATH, head: HEAD_A, base: null }] });
   assert.equal(e.grantOf(ask.id).usesLeft, 0);
+});
+
+test("a grant's use pushes exactly the approved commit: one made after the last check never ships under it", async (t) => {
+  const e = await setup(t);
+  await insertShipTask(e.env, "t_sticky", "home-web", "Sticky header");
+  // A sandbox the fake knows, so the ship reaches the push.
+  e.env.store.update("t_sticky", { sandboxId: [...e.env.boat.sandboxes.keys()][0]! });
+  const ask = await e.create(["t_sticky"], 1);
+  await e.tray(ask.id);
+  const consent = await shipConsent(e.runtime, "home-web", e.env.store.get("t_sticky")!);
+  assert.ok(consent.ok);
+  // Commit B lands right after the guard's last read of A: the push is still pinned to A.
+  const guard = consent.beforeShip!;
+  const result = await e.env.service.shipTask("t_sticky", {
+    keepOpen: true, approval: consent.approval,
+    beforeShip: async (task) => {
+      const checked = await guard(task);
+      e.setHead(HEAD_B);
+      return checked;
+    },
+  });
+  assert.equal(result.shipped.length, 1);
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: null } }]);
+  assert.equal(e.grantOf(ask.id).usesLeft, 0);
+  // (The ship script then refuses B and pushes nothing: test/auto-ship-pin.test.ts.)
 });
 
 test("a confirm whose head changes while it's open is refused and shows the new head", async (t) => {
@@ -135,8 +160,8 @@ test("a standing grant binds each use to the head the task's latest approving re
   // No approving review yet: refused, nothing spent.
   await assert.rejects(e.ship("t_two"), /latest independent review hasn't approved it/);
   assert.equal(e.grantOf(ask.id).usesLeft, 2);
-  // The reviewed head ships.
-  await e.ship("t_one");
+  // The reviewed head ships, pinned to it.
+  assert.deepEqual(await e.ship("t_one"), { pin: [{ path: PATH, head: HEAD_A, base: null }] });
   assert.equal(e.grantOf(ask.id).usesLeft, 1);
   // A review approved head A, but the sandbox has moved on: refused, nothing spent.
   reviewed("t_two", "t_rev2", HEAD_A);

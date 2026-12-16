@@ -9,8 +9,15 @@ const defineRpcContract = ((contract: unknown) => contract) as typeof DefineRpcC
 /** The delivery's name wherever it's offered. */
 export const AUTO_DELIVERY_LABEL = "Ships automatically after independent review";
 
-/** Where the switch lives, for refusals, notices and the protocol. */
+/** Where the kill switches live (Pause, Turn off, Pause all), for refusals, notices and the protocol. */
 export const autoSettingsPath = (project: string) => `Settings → Plugins → Harbormaster → Projects → ${project} → Delivery`;
+
+/**
+ * What the owner says in the project's orchestrator chat to turn it on (or
+ * resume it). bb can't tell a tap in its app from a CLI client, so no
+ * settings switch turns auto-ship on: only the owner's own words do.
+ */
+export const AUTO_ON_PHRASE = "Turn on auto-ship";
 
 /**
  * One line of a project's auto-ship audit: the policy turned on, off, paused
@@ -20,9 +27,9 @@ export const autoSettingsPath = (project: string) => `Settings → Plugins → H
 export const autoShipEntrySchema = z.object({
   id: z.string(),
   projectId: z.string(),
-  kind: z.enum(["on", "off", "paused", "resumed", "paused-all", "resumed-all", "shipped", "merged", "stopped", "failed", "undone", "undo-failed"]),
+  kind: z.enum(["on", "off", "paused", "resumed", "paused-all", "shipped", "merged", "stopped", "failed", "undone", "undo-failed"]),
   at: z.string(),
-  /** settings: the owner's switch; chat: the owner's words in the orchestrator chat; agent: an agent made it stricter; plugin: the plugin. */
+  /** settings: a kill switch or Undo in the app; chat: the owner's words in the orchestrator chat; agent: an agent made it stricter; plugin: the plugin. */
   by: z.enum(["settings", "chat", "agent", "plugin"]),
   taskId: z.string().nullable(),
   title: z.string().nullable(),
@@ -38,7 +45,7 @@ export const autoShipEntrySchema = z.object({
   reviewTaskId: z.string().nullable(),
   checks: z.array(z.object({ name: z.string(), state: z.string() })).nullable(),
   policyId: z.string().nullable(),
-  /** The owner's consent record (settings) or message (chat) behind a change. */
+  /** The owner's message (chat) or consent record (Undo) behind a change. */
   ref: z.string().nullable(),
   detail: z.string().nullable(),
   /** Undo: when, and the revert commit or revert pull request. */
@@ -47,8 +54,19 @@ export const autoShipEntrySchema = z.object({
 });
 export type AutoShipEntry = z.infer<typeof autoShipEntrySchema>;
 
-/** An automatic ship waiting out its 30-second hold. */
-export const heldAutoShipSchema = z.object({ taskId: z.string(), title: z.string(), projectId: z.string(), until: z.string() });
+/**
+ * An automatic ship on its way: the plugin running the checks (push), its
+ * 30-second hold, then the last checks up to the push. A kill switch stops it
+ * in any of them.
+ */
+export const heldAutoShipSchema = z.object({
+  taskId: z.string(),
+  title: z.string(),
+  projectId: z.string(),
+  phase: z.enum(["checks", "hold", "shipping"]),
+  /** The hold's end (hold), else null. */
+  until: z.string().nullable(),
+});
 
 export const autoShipProjectSchema = z.object({
   projectId: z.string(),
@@ -57,15 +75,15 @@ export const autoShipProjectSchema = z.object({
   /** How its tasks land: commits shipped (push) or pull requests merged (pr). */
   landing: z.enum(["pr", "push"]),
   policy: autoPolicySchema.nullable(),
-  /** off; starting: in its hold; on; paused: this project's switch, or Pause all. */
+  /** off; starting: in its hold; on; paused: Pause, or Pause all (the owner's words in the chat resume it). */
   state: z.enum(["off", "starting", "on", "paused"]),
   held: z.array(heldAutoShipSchema),
+  /** The project's orchestrator chat, where the owner turns it on or resumes it; null: none yet. */
+  orchestratorThreadId: z.string().nullable(),
 });
 export type AutoShipProject = z.infer<typeof autoShipProjectSchema>;
 
 export const autoShipStateSchema = z.object({
-  /** When every project's auto-ship was paused; null: not paused. */
-  pausedAll: z.string().nullable(),
   holdSeconds: z.number(),
   projects: z.array(autoShipProjectSchema),
   /** Newest first. */
@@ -78,18 +96,15 @@ const project = z.object({ projectId: z.string().min(1) });
 export const autoShipRpcContract = defineRpcContract({
   /** Refreshes with the projects (the server's changed() invalidates "boat:projects"). */
   autoShipState: { input: z.object({ projectId: z.string().optional() }), output: autoShipStateSchema, tags: () => ["boat:projects"] },
-  /** The owner's tap (its consent record): auto turns on after the 30-second hold, with a push notice. */
-  enableAutoShip: { input: project, output: autoShipProjectSchema },
+  // No method turns auto-ship on or resumes it: bb can't tell a tap in its app
+  // from a CLI client, so only the owner's own words in the project's
+  // orchestrator chat do (boat_delivery_policy).
   /** Stricter, so anyone: back to per-item OKs (Cancel during the hold too). */
   disableAutoShip: { input: project, output: autoShipProjectSchema },
-  /** Stricter, so anyone: this project's kill switch, instant, held ships included. */
+  /** Stricter, so anyone: this project's kill switch, instant, ships on their way included. */
   pauseAutoShip: { input: project, output: autoShipProjectSchema },
-  /** The owner's tap: on again, after a new 30-second hold. */
-  resumeAutoShip: { input: project, output: autoShipProjectSchema },
-  /** Stricter, so anyone: every project's kill switch. */
-  pauseAllAutoShips: { input: z.object({}), output: z.object({ pausedAll: z.string().nullable() }) },
-  /** The owner's tap. */
-  resumeAllAutoShips: { input: z.object({}), output: z.object({ pausedAll: z.string().nullable() }) },
+  /** Stricter, so anyone: pause every project's auto-ship at once. */
+  pauseAllAutoShips: { input: z.object({}), output: z.object({ paused: z.number() }) },
   /** The owner's tap: a revert commit on the base (push) or a revert pull request (pr); never a force-push. */
   undoAutoShip: { input: z.object({ entryId: z.string().min(1) }), output: autoShipEntrySchema },
 });

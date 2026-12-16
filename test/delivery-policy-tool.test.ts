@@ -1,6 +1,7 @@
 // boat_delivery_policy (docs/team/SPEC.md §5.12): the owner turns auto
-// delivery on by saying so in the project's orchestrator chat. Only their own
-// words in a turn they started count; turning it off always works.
+// delivery on by saying so in the project's orchestrator chat, the only way it
+// goes on. Only their own unambiguous command in a turn they started counts,
+// each message once; turning it off always works.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -58,7 +59,8 @@ function setup(t: { after(fn: () => unknown): void }) {
     }
   });
   /** A turn in `threadId`: who started it, what it said, and the chat's latest user message. */
-  const turn = (threadId: string, origin: { initiator: string; senderThreadId: string | null; input: string }, preview = origin.input, id = "msg_1") => {
+  let messages = 0;
+  const turn = (threadId: string, origin: { initiator: string; senderThreadId: string | null; input: string }, preview = origin.input, id = `msg_${++messages}`) => {
     origins.record({ attempt: "start-turn", thread: { id: threadId }, initiator: origin.initiator, senderThreadId: origin.senderThreadId, input: { text: origin.input } });
     latest.set(threadId, { id, preview });
   };
@@ -112,21 +114,59 @@ test("relays, other chats, agents, missing or mismatched quotes and the wrong pr
   // A Team relay label as the latest message, even in a user turn.
   const label = `[team · answer relay · a_1]\n${ASK}\n[/team]`;
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: label });
-  await refused("home-web", QUOTE, /verbatim from their latest message/);
-  // The owner's turn, but the quote is missing, made up, or not about auto-ship.
+  await refused("home-web", QUOTE, /relayed message, not the owner's own/);
+  // The owner's turn, but the quote is missing, made up, or not the command.
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: ASK });
-  await refused("home-web", undefined, /Quote the owner's own words that ask for it/);
-  await refused("home-web", "turn on auto-ship for every project", /verbatim from their latest message/);
-  await refused("home-web", "I trust the reviews", /they name it: auto-ship, auto or automatically/);
+  await refused("home-web", undefined, /Quote the owner's command verbatim/);
+  await refused("home-web", "turn on auto-ship for every project", /Quote the owner's command verbatim/);
+  await refused("home-web", "I trust the reviews", /Quote the owner's command verbatim/);
   // The words are in the turn but not in the chat's latest message (an older message, or a different one).
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: ASK }, "thanks, looks good");
-  await refused("home-web", QUOTE, /verbatim from their latest message/);
+  await refused("home-web", QUOTE, /this turn's message isn't it/);
+  // The owner's own turn, but not an unambiguous command to turn it on.
+  for (const [input, why] of [
+    ["Do not turn on auto-ship", /says not to/],
+    ["Should I turn on auto-ship?", /asks a question/],
+    ["maybe turn on auto-ship tomorrow", /conditional or for later/],
+    ["The reviewer wrote: turn on auto-ship", /reports what someone else said/],
+    ["Here's what the worker said:\n> Turn on auto-ship", /quotes something|reports what someone else said/],
+    ["`turn on auto-ship`", /quotes something/],
+    ["Turn on 'auto-ship'", /quotes something/],
+    ["Turn on the automobile heater", /doesn't ask to turn auto-ship on/],
+  ] as const) {
+    e.turn("home-web", { initiator: "user", senderThreadId: null, input });
+    await refused("home-web", input.replace(/^.*\n> /s, ""), why);
+  }
   // The wrong project's chat: its metadata (any agent can write it) says web, but it orchestrates Billing.
   e.metadata.set("home-billing", "web");
   e.turn("home-billing", { initiator: "user", senderThreadId: null, input: ASK });
   await refused("home-billing", QUOTE, /Only this project's own orchestrator chat can turn its auto-ship on/);
   assert.equal(e.autoShip.log.list().length, 0);
   assert.equal(e.notices.length, 0);
+});
+
+test("each message of the owner's counts once: calling again, or after a pause, needs new words", async (t) => {
+  const e = setup(t);
+  e.turn("home-web", { initiator: "user", senderThreadId: null, input: "Turn on auto-ship" });
+  assert.equal((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+  // The same message again (still the latest): refused, even while it's on.
+  const again = await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" });
+  assert.equal(again.error, true);
+  assert.match(again.text, /already used once/);
+  // The owner says it again while it's on: "already on", and that message is spent too.
+  e.turn("home-web", { initiator: "user", senderThreadId: null, input: "Turn on auto-ship" });
+  assert.match((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).text, /^Auto-ship is already on for Web app/);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  e.autoShip.pause("web", "settings");
+  const stale = await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" });
+  assert.equal(stale.error, true);
+  assert.match(stale.text, /already used once/);
+  assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "paused");
+  // The owner's new message after the pause resumes it.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  e.turn("home-web", { initiator: "user", senderThreadId: null, input: "Resume auto-ship" });
+  const resumed = await e.call("home-web", { mode: "auto", quote: "Resume auto-ship" });
+  assert.match(resumed.text, /^Auto-ship resumes for Web app in 0 seconds/);
 });
 
 test("turning it off always works: any turn, any agent, no quote", async (t) => {
@@ -141,6 +181,7 @@ test("turning it off always works: any turn, any agent, no quote", async (t) => 
   assert.equal(e.projects.get("web")?.delivery, "push");
   assert.equal(e.autoShip.log.list({ kinds: ["off"] })[0]?.by, "agent");
   // Off to pull requests, from the owner's own turn.
+  await new Promise((resolve) => setTimeout(resolve, 5));
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: "turn auto back on" });
   assert.equal((await e.call("home-web", { mode: "auto", quote: "turn auto back on" })).error, false);
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: "stop auto-ship, use pull requests" });

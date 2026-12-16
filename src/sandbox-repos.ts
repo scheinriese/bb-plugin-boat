@@ -203,6 +203,11 @@ export function parseGithubAccess(
  * The ship step, run in the sandbox: refuse uncommitted changes, bring each
  * repo's commits up to date with its base (rebase; nothing is ever forced)
  * and push them. Every check runs before the first push.
+ *
+ * A pinned target (an approval bound to a head) never rebases: HEAD must be
+ * the pinned commit, the fetched base must be its ancestor (and the reviewed
+ * base, when one is pinned), and the push sends that literal SHA as a
+ * fast-forward. A base that moved past it, or any other head, pushes nothing.
  */
 export function shipScript(targets: ShipTarget[]): string {
   const each = (body: (target: ShipTarget, index: number) => string) => targets.map(body).join("\n");
@@ -230,21 +235,24 @@ ${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missin
 DIRTY=$(git status --porcelain)
 [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"${target.expect ? `
-[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"
-[ "$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}`)}
+[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"${target.expect.base ? `
+[ "$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}
+git merge-base --is-ancestor ${shellQuote(`origin/${target.baseBranch}`)} ${shellQuote(target.expect.head)} || fail ${index} diverged "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}`)}
 ${each((target, index) => `cd ${shellQuote(target.path)}
-AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..HEAD)
+AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${target.expect ? shellQuote(target.expect.head) : "HEAD"})${target.expect ? "" : `
 if [ "$AHEAD_${index}" != "0" ]; then
   if ! git rebase --quiet ${shellQuote(`origin/${target.baseBranch}`)} >/dev/null 2>&1; then
     UNMERGED=$(git -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null)
     git rebase --abort >/dev/null 2>&1
     conflict ${index} ${shellQuote(`origin/${target.baseBranch}`)} "$UNMERGED"
   fi
-fi`)}
+fi`}`)}
 ${each((target, index) => `cd ${shellQuote(target.path)}
-if [ "$AHEAD_${index}" != "0" ]; then
+if [ "$AHEAD_${index}" != "0" ]; then${target.expect ? `
+  OUT=$(git push --no-verify --quiet origin ${shellQuote(`${target.expect.head}:refs/heads/${target.baseBranch}`)} 2>&1) || fail ${index} push "$OUT"
+  echo "BOAT_SHIPPED ${index} ${target.expect.head} $AHEAD_${index}"` : `
   OUT=$(git push --no-verify --quiet origin ${shellQuote(`HEAD:refs/heads/${target.baseBranch}`)} 2>&1) || fail ${index} push "$OUT"
-  echo "BOAT_SHIPPED ${index} $(git rev-parse HEAD) $AHEAD_${index}"
+  echo "BOAT_SHIPPED ${index} $(git rev-parse HEAD) $AHEAD_${index}"`}
 fi`)}
 echo "BOAT_SHIP_DONE"
 `;
@@ -494,7 +502,8 @@ export async function ship(provider: RepoProvider, id: string, targets: ShipTarg
       fetch: `fetching the base branch failed (${detail.at(-1) ?? "is the sandbox's GitHub login still valid?"})`,
       conflict: conflictReason(target?.baseBranch ?? "base branch", conflict ?? parseConflictDetail([]), shippedBy),
       push: `the push was refused (${detail.at(-1) ?? "the base moved on, or the GitHub login can't push there"})`,
-      moved: `its commits or the base aren't the ones the approving review recorded (${detail.at(-1) ?? "changed"}); nothing was pushed`,
+      moved: `its commits or the base aren't the approved ones (${detail.at(-1) ?? "changed"}); nothing was pushed`,
+      diverged: `${target?.baseBranch ?? "the base branch"} moved past the approved commit (${detail.at(-1) ?? "diverged"}), and an approved ship pushes exactly that commit, never a rebased one; nothing was pushed. Have the task rebase, then get the new head approved`,
     };
     const partial = parsed.shipped.length > 0 ? ` Already shipped: ${parsed.shipped.map((entry) => `${entry.path} → ${entry.baseBranch}`).join(", ")}.` : "";
     throw Object.assign(wordsOf(provider).error(`Couldn't ship ${where}: ${why[reason] ?? reason}.${partial}`, { code: `ship_${reason}` }), {

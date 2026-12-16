@@ -7,6 +7,8 @@ export interface TurnOrigin {
   initiator: string;
   senderThreadId: string | null;
   input: string;
+  /** When the turn started (ms): an enabling message older than a Pause or Turn off doesn't count. */
+  at: number;
 }
 
 export class TurnOrigins {
@@ -15,7 +17,7 @@ export class TurnOrigins {
   /** The dispatch hook: a start-turn attempt records its origin. */
   record(context: { attempt: string; thread: { id: string }; initiator: string; senderThreadId: string | null; input: { text: string } }): void {
     if (context.attempt !== "start-turn") return;
-    this.origins.set(context.thread.id, { initiator: context.initiator, senderThreadId: context.senderThreadId, input: context.input.text });
+    this.origins.set(context.thread.id, { initiator: context.initiator, senderThreadId: context.senderThreadId, input: context.input.text, at: Date.now() });
   }
 
   get(threadId: string): TurnOrigin | undefined {

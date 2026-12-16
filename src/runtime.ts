@@ -135,7 +135,12 @@ export interface Runtime {
    * throwing unshipped work away; a ship's refusal says when a newer turn
    * needs a new OK.
    */
-  chatApproval(threadId: string | null | undefined, task: Task, action?: "ship" | "discard"): Promise<{ ok: boolean; reason: string }>;
+  /**
+   * The owner wrote in the task's orchestrator chat since its latest turn was
+   * reported. `latest`: their newest message since then (outline id and
+   * preview), for checks that need an explicit OK (src/team/consent.ts).
+   */
+  chatApproval(threadId: string | null | undefined, task: Task, action?: "ship" | "discard"): Promise<{ ok: boolean; reason: string; latest?: { id: string; preview: string } }>;
   /** Tell an orchestrator something (a ship from the overview, …). */
   tellOrchestrator(threadId: string, text: string): Promise<void>;
   /** A chat in a hand-over: worker notices wait for its successor. */
@@ -785,7 +790,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   }
 
   /** A chat being handed over (asked for its note, or mid-switch): notices wait for the successor. */
-  async function chatApproval(threadId: string | null | undefined, task: Task, action: "ship" | "discard" = "ship"): Promise<{ ok: boolean; reason: string }> {
+  async function chatApproval(threadId: string | null | undefined, task: Task, action: "ship" | "discard" = "ship"): Promise<{ ok: boolean; reason: string; latest?: { id: string; preview: string } }> {
     const taskId = task.id;
     if (!threadId) return { ok: false, reason: "only the task's orchestrator chat can ship or discard it (or the user, with the buttons on the overview)" };
     if (threadId !== task.orchestratorThreadId) return { ok: false, reason: "this chat isn't the task's orchestrator" };
@@ -793,12 +798,12 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (task.finishedAt === null || task.notifiedAt === null || task.notifiedAt < task.finishedAt) {
       return { ok: false, reason: "the task's latest turn hasn't been reported in this chat yet" };
     }
-    let items: { preview: string }[];
+    let items: { id: string; preview: string }[];
     try {
       // Outline items carry only {id, preview, role, attachmentSummary} (strict
       // in the SDK): no sender. The prefixes below are the relay filter.
-      const outline = (await bb.sdk.threads.conversationOutline({ threadId, role: "user" } as never)) as { items?: { preview?: string }[] };
-      items = (outline.items ?? []).map((item) => ({ preview: (item.preview ?? "").trim() }));
+      const outline = (await bb.sdk.threads.conversationOutline({ threadId, role: "user" } as never)) as { items?: { id?: string; preview?: string }[] };
+      items = (outline.items ?? []).map((item) => ({ id: item.id ?? "", preview: (item.preview ?? "").trim() }));
     } catch (error) {
       return { ok: false, reason: `couldn't read this chat (${message(error)})` };
     }
@@ -817,7 +822,8 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     });
     const reportedAt = reports.at(-1) ?? -1;
     if (reportedAt === -1) return { ok: false, reason: "the task's work hasn't been reported in this chat" };
-    if (items.slice(reportedAt + 1).some(fromUser)) return { ok: true, reason: "" };
+    const since = items.slice(reportedAt + 1).filter(fromUser);
+    if (since.length > 0) return { ok: true, reason: "", latest: since.at(-1)! };
     // An OK to ship given before a newer turn doesn't cover it: say why it's needed again.
     if (action === "ship" && changedSinceApproval(task)) return { ok: false, reason: changedApprovalReason(task.shipApproval!) };
     const wroteBefore = reports.length > 1 && items.slice(reports[0]! + 1, reportedAt).some(fromUser);

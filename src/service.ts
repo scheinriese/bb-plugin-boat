@@ -36,11 +36,13 @@ import {
   type SavedSnapshot,
   type ShipConflict,
   type ShipResult,
+  type ShipPin,
   type EnvironmentInfo,
 } from "./providers/types.ts";
 import { providerRegistry, type ProviderRegistry, type ProviderSource } from "./providers/registry.ts";
 import { shellQuote } from "./providers/shell.ts";
 import { SANDBOX_REPOS, type RepoSteps } from "./sandbox-repos.ts";
+import { CHECKS_TIMEOUT_MS, checksScript, parseChecks as parseCheckRun, type CheckTarget, type ChecksOutcome } from "./auto-checks.ts";
 import { checkPreview, previewLink, previewView, type PreviewView } from "./previews.ts";
 import { KEEP_LIMIT_MS, describeWork, hasWork } from "./activity.ts";
 import { aiProxyPrice, type AiProxyState } from "./providers/boat/api.ts";
@@ -5382,6 +5384,20 @@ export class BoatService {
   }
 
   /**
+   * Auto delivery's checks (src/auto-checks.ts), run by the plugin in the
+   * task's sandbox at the pinned commits: never an agent's report of them.
+   */
+  async runChecks(task: Task, targets: readonly CheckTarget[], signal?: AbortSignal): Promise<ChecksOutcome> {
+    if (task.sandboxId === null || targets.length === 0) return { ok: false, reason: "the task has no checkout to run the checks in", runs: [] };
+    try {
+      const result = await this.sandboxProvider(task).exec(task.sandboxId, checksScript(targets), { timeoutMs: CHECKS_TIMEOUT_MS, signal });
+      return parseCheckRun(result.stdout, targets, result.exitCode);
+    } catch (error) {
+      return { ok: false, reason: `the checks couldn't run in the sandbox (${errorText(error)})`, runs: [] };
+    }
+  }
+
+  /**
    * The head a review saw, for push work (its review runs in the implementer's
    * sandbox): read when it starts, and again when an approving verdict
    * settles. Recorded on the implementer only when both reads agree, so a
@@ -5464,7 +5480,7 @@ export class BoatService {
    * it (the caller checks that): the worker itself can't push in these
    * projects.
    */
-  async shipTask(idOrPrefix: string, options: { keepOpen?: boolean; approval: string; signal?: AbortSignal; beforeShip?: (task: Task, targets: { path: string; baseBranch: string }[]) => Promise<void | { pin?: RepoHead[] }> }): Promise<{ task: Task; shipped: ShipResult["shipped"]; sandbox: "deleted" | "kept" | "gone" | "none" }> {
+  async shipTask(idOrPrefix: string, options: { keepOpen?: boolean; approval: string; signal?: AbortSignal; beforeShip?: (task: Task, targets: { path: string; baseBranch: string }[]) => Promise<void | { pin?: ShipPin[]; live?: () => void }> }): Promise<{ task: Task; shipped: ShipResult["shipped"]; sandbox: "deleted" | "kept" | "gone" | "none" }> {
     const task = await this.refreshChatTask(idOrPrefix);
     this.assertNotMoving(task.id);
     if (task.delivery !== "push") {
@@ -5495,15 +5511,18 @@ export class BoatService {
       // Recheck a concrete approval while this sandbox is claimed, immediately
       // before any irreversible push. A rejected guard leaves the work intact.
       const checked = await options.beforeShip?.(this.store.get(task.id) ?? task, this.shipTargets(task));
-      // A pinned ship (auto delivery) pushes exactly the reviewed head onto
-      // exactly the reviewed base, or nothing.
+      // A pinned ship (an approval bound to a head) pushes exactly that
+      // commit, never a rebased one, or nothing.
       const pin = checked ? checked.pin : undefined;
       const targets = this.shipTargets(task).map((target) => {
         if (pin === undefined) return target;
         const head = pin.find((repo) => repo.path === target.path);
-        if (!head) throw new TaskError(`Not shipped: ${target.path} has no reviewed head.`, "approval_stale");
+        if (!head) throw new TaskError(`Not shipped: ${target.path} has no approved head.`, "approval_stale");
         return { ...target, expect: { head: head.head, base: head.base } };
       });
+      // The approval's last word, with nothing awaited between it and the push
+      // (auto delivery: a Pause up to here stops it).
+      if (checked) checked.live?.();
       try {
         // Base commits another task of this plugin shipped are named with it.
         result = await this.repos.ship(this.sandboxProvider(task), task.sandboxId, targets, options.signal, (sha) => this.store.shippedBy(sha, task.id));

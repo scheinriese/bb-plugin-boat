@@ -22,8 +22,8 @@ export const ownerConsentSchema = z.object({
     z.object({ kind: z.literal("task"), taskId: z.string(), action: z.enum(["ship", "merge"]), requestId: z.string() }),
     /** A Harbormaster decision's answer, as answerDecision delivers it. Never an OK to ship or discard by itself. */
     z.object({ kind: z.literal("decision"), decisionId: z.string(), answer: z.string() }),
-    /** A standing policy: this project ships automatically after an independent review. */
-    z.object({ kind: z.literal("policy"), projectId: z.string(), mode: z.literal("auto") }),
+    // No "policy" subject: no tap in bb's app turns auto-ship on, because bb
+    // can't tell its app from a CLI client (docs/team/SPEC.md §5.12).
     /** Undo of one automatic ship (a revert commit or a revert pull request). */
     z.object({ kind: z.literal("undo"), auditId: z.string() }),
   ]),
@@ -79,12 +79,23 @@ export const autoPolicySchema = z.object({
   kind: z.literal("policy"),
   projectId: z.string(),
   mode: z.literal("auto"),
-  source: z.enum(["settings", "chat"]),
-  /** settings: the OwnerConsent's id; chat: the owner's message (conversation outline id). */
+  /**
+   * Only the owner's own words in the project's orchestrator chat turn it on
+   * (boat_delivery_policy). bb can't tell a tap in its app from a CLI client,
+   * so no settings switch can (docs/team/SPEC.md §5.12).
+   */
+  source: z.literal("chat"),
+  /** The owner's message (conversation outline id); used once. */
   ref: z.string(),
-  /** chat: the orchestrator chat and the owner's words. */
-  threadId: z.string().nullable(),
-  quote: z.string().nullable(),
+  /** The orchestrator chat and the owner's words. */
+  threadId: z.string(),
+  quote: z.string(),
+  /**
+   * The repos and base branches it was approved for (repo lowercased,
+   * sorted). A project whose set differs no longer ships automatically: its
+   * policy is revoked when saved, and ignored when read.
+   */
+  scope: z.array(z.object({ repo: z.string(), baseBranch: z.string() })).min(1),
   at: z.string(),
   effectiveAt: z.string(),
   pausedAt: z.string().nullable(),
@@ -96,3 +107,15 @@ export const autoPolicySchema = z.object({
   landing: z.enum(["pr", "push"]),
 });
 export type AutoPolicy = z.infer<typeof autoPolicySchema>;
+
+/** A project's repos and base branches as a policy's scope: repo lowercased, sorted. */
+export function policyScope(repos: readonly { repo: string; baseBranch: string }[]): AutoPolicy["scope"] {
+  return repos
+    .map((entry) => ({ repo: entry.repo.toLowerCase(), baseBranch: entry.baseBranch }))
+    .sort((a, b) => (a.repo === b.repo ? a.baseBranch.localeCompare(b.baseBranch) : a.repo.localeCompare(b.repo)));
+}
+
+/** Does the policy still cover exactly these repos and base branches? */
+export function inScope(policy: Pick<AutoPolicy, "scope">, repos: readonly { repo: string; baseBranch: string }[]): boolean {
+  return JSON.stringify(policyScope(policy.scope)) === JSON.stringify(policyScope(repos));
+}

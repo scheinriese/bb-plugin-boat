@@ -1,8 +1,10 @@
 // Project settings → Delivery and Your move's Undo (docs/team/SPEC.md §5.12).
-// Turning auto on, resuming it and Undo are the owner's taps: UI handlers
-// that mint the owner's consent record (src/owner-consent.ts), which no agent
-// tool can make. Turning it off and both kill switches make delivery
-// stricter, so any caller may.
+// Nothing here turns auto-ship on or resumes it: bb tells a plugin's RPC
+// handler only "a client" for its app and its CLI alike, so a tap can't be
+// told from an agent with CLI access. Only the owner's own words in the
+// project's orchestrator chat turn it on (boat_delivery_policy). Turning it
+// off and both kill switches make delivery stricter, so any caller may. Undo
+// is a UI handler (its consent record): a revert, never forced.
 import { autoShipRpcContract } from "../contract-auto.ts";
 import { ownerHandler } from "./owner-consent.ts";
 import { refuse } from "./rpc.ts";
@@ -16,15 +18,9 @@ export function registerAutoShipRpc(runtime: Runtime): void {
   };
   runtime.bb.rpc.register(autoShipRpcContract, {
     autoShipState: ({ projectId }: { projectId?: string }) => refuse(async () => auto().state(projectId)),
-    enableAutoShip: ownerHandler("enableAutoShip", ({ projectId }: { projectId: string }, owner) =>
-      refuse(async () => auto().enableFromSettings(projectId, owner.consent({ kind: "policy", projectId, mode: "auto" })))),
     disableAutoShip: ({ projectId }: { projectId: string }) => refuse(async () => auto().turnOff(projectId, "settings")),
     pauseAutoShip: ({ projectId }: { projectId: string }) => refuse(async () => auto().pause(projectId, "settings")),
-    resumeAutoShip: ownerHandler("resumeAutoShip", ({ projectId }: { projectId: string }, owner) =>
-      refuse(async () => auto().resume(projectId, owner.consent({ kind: "policy", projectId, mode: "auto" })))),
-    pauseAllAutoShips: () => refuse(async () => ({ pausedAll: auto().pauseAll("settings") })),
-    resumeAllAutoShips: ownerHandler("resumeAllAutoShips", (_input: Record<string, never>, owner) =>
-      refuse(async () => ({ pausedAll: auto().resumeAll(owner.consent({ kind: "policy", projectId: "*", mode: "auto" })) }))),
+    pauseAllAutoShips: () => refuse(async () => ({ paused: auto().pauseAll("settings") })),
     undoAutoShip: ownerHandler("undoAutoShip", ({ entryId }: { entryId: string }, owner) =>
       refuse(async () => auto().undo(entryId, owner.consent({ kind: "undo", auditId: entryId })))),
   } as never);
