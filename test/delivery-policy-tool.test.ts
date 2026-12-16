@@ -150,3 +150,15 @@ test("turning it off always works: any turn, any agent, no quote", async (t) => 
   // Already off: says so, changes nothing else.
   assert.match((await e.call("home-web", { mode: "pr" })).text, /already off/);
 });
+
+test("an agent's turn turns auto-ship off but never switches pull requests and shipping", async (t) => {
+  const e = setup(t);
+  e.turn("home-web", { initiator: "user", senderThreadId: null, input: ASK });
+  assert.equal((await e.call("home-web", { mode: "auto", quote: "turn on auto-ship" })).error, false);
+  e.turn("home-web", { initiator: "agent", senderThreadId: null, input: "[team · relay] use pull requests" });
+  const off = await e.call("home-web", { mode: "pr" });
+  assert.equal(off.error, false, off.text);
+  assert.match(off.text, /^Auto-ship is off for Web app: work ships only after the owner's OK \(it lands as before; only the owner switches/);
+  assert.equal(e.projects.get("web")?.delivery, "push");
+  assert.equal(e.projects.get("web")?.autoShip, undefined);
+});

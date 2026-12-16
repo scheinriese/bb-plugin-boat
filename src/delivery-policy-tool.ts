@@ -50,9 +50,12 @@ export function registerDeliveryPolicyTool(runtime: Runtime, attempt: (fn: () =>
         }
         const fromOwner = origin?.initiator === "user" && origin.senderThreadId === null;
         const off = auto.turnOff(project.id, fromOwner ? "chat" : "agent");
-        if (params.mode !== off.landing) runtime.projects.save({ ...projectInput(runtime.projects.get(project.id)!), delivery: params.mode });
+        // Switching between pull requests and shipping is the owner's: only in a turn they started.
+        const mode = fromOwner ? params.mode : off.landing;
+        if (mode !== off.landing) runtime.projects.save({ ...projectInput(runtime.projects.get(project.id)!), delivery: mode });
         runtime.changed();
-        return `Auto-ship is off for ${project.name}: ${params.mode === "pr" ? "tasks open pull requests the owner merges" : "work ships only after the owner's OK"}. The owner can turn it on again in this chat or in ${autoSettingsPath(project.name)}.`;
+        const kept = mode !== params.mode ? ` (it lands as before; only the owner switches between pull requests and shipping, in their own message here or in ${autoSettingsPath(project.name)})` : "";
+        return `Auto-ship is off for ${project.name}: ${mode === "pr" ? "tasks open pull requests the owner merges" : "work ships only after the owner's OK"}${kept}. The owner can turn it on again in this chat or in ${autoSettingsPath(project.name)}.`;
       }) as never,
   });
 }
