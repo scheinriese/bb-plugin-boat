@@ -70,8 +70,12 @@ What limits it today:
 
 - A ship under a Team grant, and a merge you approve with a Team ask's own
   **Merge…**, wait 30 seconds before they run. Your tray shows "Shipping in N s" or "Merging
-  in N s" with **Cancel**, and your devices get a push notice, even with
-  Notify my devices off. Cancel stops it and spends nothing.
+  in N s" with **Cancel**, and your devices get a push notice. Cancel stops
+  it and spends nothing.
+- That notice is always sent, even with **Notify my devices** off (the
+  setting says so: "Ship and merge safety notices are always sent"). It's
+  the only signal you get when something reached these handlers without
+  you, so it can't be turned off.
 - Each use ships only the head that was approved: the one Harbormaster read
   in the sandbox when you confirmed, or, for a standing grant, the one the
   task's latest approving review recorded.

@@ -124,7 +124,7 @@ export const SETTINGS = {
     type: "boolean",
     label: "Notify my devices",
     description:
-      "A desktop or phone notice when work needs your answer or is ready to inspect. Tapping opens the chat.",
+      "A desktop or phone notice when work needs your answer or is ready to inspect. Tapping opens the chat. Ship and merge safety notices are always sent.",
     default: false,
   },
   workerInstructions: {

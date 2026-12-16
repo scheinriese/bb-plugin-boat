@@ -1309,8 +1309,10 @@ owner can see:
   machinery: `after.heldUntil` on the ask, the tray's and strip's countdown
   ("Shipping in N s", "Merging in N s") and its Cancel (`cancelHeldSend`).
 - Each sends a push notice to the owner's devices through the
-  push-notifications plugin, even with Notify my devices off, like the
-  relay's rare notices.
+  push-notifications plugin, always: it's the only signal against an
+  action that reached these handlers without the owner, so Notify my
+  devices off doesn't stop it, and that setting's help says "Ship and merge
+  safety notices are always sent".
 - Cancel before the claim revokes a ship's grant, or drops a merge's answer,
   reopens the ask, and nothing runs. The ship spends its use, and the merge
   starts, only in a transaction that first checks the hold is still theirs,
