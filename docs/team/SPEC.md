@@ -1452,7 +1452,14 @@ orchestrator chat:
   (`--git-dir=<path>/.git --work-tree=<path>`), after git's local
   environment variables are unset (`git rev-parse --local-env-vars`:
   `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`…),
-  so git always describes the files the checks run on; a `core.worktree`
+  so git always describes the files the checks run on. Every call also
+  pins, with `-c` (which wins over the repo's, global and system config),
+  each setting that changes what `status` or `ls-files` report about
+  modified or untracked files (`PINNED_GIT_CONFIG`: `core.ignoreCase=false`,
+  so an untracked `makefile` beside a tracked `Makefile` shows; no
+  fsmonitor, untracked cache or stat shortcuts; no excludes or attributes
+  file; no line-ending conversion; `core.fileMode` and `core.symlinks` on;
+  `status.showUntrackedFiles=all`; submodules never ignored). A `core.worktree`
   (`config.worktree` included) or a top level whose real path isn't the
   checkout's refuses. Before each required check, and after the last, it
   confirms HEAD is still the commit and the checkout is exactly that

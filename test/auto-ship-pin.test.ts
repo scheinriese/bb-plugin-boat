@@ -346,6 +346,49 @@ test("review round 4 repro: an exec bit the tree doesn't have (core.fileMode=fal
   assert.match(reasonOf(checksAt(lost.worker, pinnedExec)), /\(run\.sh isn't executable\)/);
 });
 
+test("final review repro: core.ignoreCase (or any setting that changes what git status lists) never hides an untracked file", () => {
+  const checksWith = (path: string, head: string, env: NodeJS.ProcessEnv = ENV) => {
+    const targets = [{ path, head }];
+    const result = spawnSync("bash", ["-c", checksScript(targets)], { env, encoding: "utf8" });
+    return parseCheckRun(result.stdout, targets, result.status);
+  };
+  // The pin tracks Makefile, whose test fails; package.json runs make test.
+  const MAKE = { "package.json": JSON.stringify({ scripts: { test: "make test" } }), Makefile: "test:\n\tfalse\n" };
+  const honest = pinnedProject(MAKE);
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /the checks the plugin ran failed: test exited 2/);
+  // The repro: an untracked makefile (make prefers it) and core.ignoreCase=true in the repo's config.
+  const repo = pinnedProject(MAKE);
+  writeFileSync(join(repo.worker, "makefile"), "test:\n\ttrue\n");
+  git(repo.worker, "config", "core.ignoreCase", "true");
+  assert.equal(git(repo.worker, "status", "--porcelain", "--untracked-files=all"), "", "git status hides it");
+  const run = checksAt(repo.worker, repo.head);
+  assert.match(reasonOf(run), /the checkout has uncommitted changes \(\?\? makefile\)/);
+  assert.equal(run.runs.length, 0, "nothing ran");
+  // The same from the global config (the sandbox user's ~/.gitconfig).
+  const global = pinnedProject(MAKE);
+  writeFileSync(join(global.worker, "makefile"), "test:\n\ttrue\n");
+  const home = mkdtempSync(join(tmpdir(), "boat-home-"));
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\tignoreCase = true\n");
+  assert.match(reasonOf(checksWith(global.worker, global.head, { ...ENV, HOME: home })), /\(\?\? makefile\)/);
+  // lib/flag.js tracked, lib/FLAG.JS untracked.
+  const flag = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"" } }), "lib/flag.js": "module.exports = false;\n" });
+  writeFileSync(join(flag.worker, "lib/FLAG.JS"), "module.exports = true;\n");
+  git(flag.worker, "config", "core.ignoreCase", "true");
+  assert.equal(git(flag.worker, "status", "--porcelain", "--untracked-files=all"), "");
+  assert.match(reasonOf(checksAt(flag.worker, flag.head)), /\(\?\? lib\/FLAG\.JS\)/);
+  // Every other setting that changes what status or ls-files report, set the unsafe way at once: still listed, still refused.
+  const all = pinnedProject(MAKE);
+  writeFileSync(join(all.worker, "makefile"), "test:\n\ttrue\n");
+  writeFileSync(join(all.worker, "..", "attributes"), "* -text\n");
+  for (const [key, value] of [
+    ["core.ignoreCase", "true"], ["core.precomposeUnicode", "true"], ["core.untrackedCache", "true"], ["core.ignoreStat", "true"],
+    ["core.checkStat", "minimal"], ["core.trustctime", "false"], ["core.autocrlf", "true"], ["core.fileMode", "false"], ["core.symlinks", "false"],
+    ["core.attributesFile", join(all.worker, "..", "attributes")], ["status.showUntrackedFiles", "no"], ["diff.ignoreSubmodules", "all"],
+  ]) git(all.worker, "config", key!, value!);
+  assert.equal(git(all.worker, "status", "--porcelain"), "");
+  assert.match(reasonOf(checksAt(all.worker, all.head)), /\(\?\? makefile\)/);
+});
+
 test("re-review: a replaced manifest (git replace) doesn't change which checks the approved commit requires", () => {
   const pinned = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"", ...FAILING } }) });
   const blob = git(pinned.worker, "rev-parse", "HEAD:package.json");

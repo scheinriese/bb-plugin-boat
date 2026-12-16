@@ -40,6 +40,36 @@ export interface CheckRun {
 export type ChecksOutcome = { ok: true; runs: CheckRun[] } | { ok: false; reason: string; runs: CheckRun[] };
 
 /**
+ * Git settings that change what status and ls-files report about modified or
+ * untracked files, pinned in every git call the check run makes (a -c on the
+ * command line wins over every config scope: the repo's, config.worktree,
+ * global, system). Not ignoring case (an untracked "makefile" beside a
+ * tracked "Makefile" shows), no fsmonitor, untracked cache or stat shortcuts
+ * (ignoreStat, checkStat, trustctime), no excludes or attributes file of the
+ * sandbox's, no line-ending conversion, exec bits and symlinks taken as they
+ * are, no precomposed Unicode, every untracked file listed, submodules never
+ * ignored, and a work tree (not bare, not sparse).
+ */
+export const PINNED_GIT_CONFIG = [
+  "core.ignoreCase=false",
+  "core.precomposeUnicode=false",
+  "core.fsmonitor=false",
+  "core.untrackedCache=false",
+  "core.ignoreStat=false",
+  "core.checkStat=default",
+  "core.trustctime=true",
+  "core.excludesFile=/dev/null",
+  "core.attributesFile=/dev/null",
+  "core.autocrlf=false",
+  "core.fileMode=true",
+  "core.symlinks=true",
+  "core.bare=false",
+  "core.sparseCheckout=false",
+  "status.showUntrackedFiles=all",
+  "diff.ignoreSubmodules=none",
+] as const;
+
+/**
  * Run with the pinned commit and the checkout's path as its arguments:
  * exits 0 when the checkout the checks run in is exactly that commit, else
  * prints a kind (worktree, manifest, changed, submodule, excluded,
@@ -62,7 +92,8 @@ const crypto = require("crypto");
 const say = (kind, detail) => { process.stdout.write(kind + "\n" + String(detail).replace(/\s+/g, " ").slice(0, 300) + "\n"); process.exit(1); };
 const [pin, target] = process.argv.slice(1);
 // Every git call names this checkout's own git dir and work tree: no GIT_* variable or core.worktree moves it.
-const git = (...args) => execFileSync("git", ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.excludesFile=/dev/null", ...args], { cwd: target, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+const pinned = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
+const git = (...args) => execFileSync("git", ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, ...pinned, ...args], { cwd: target, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
 const setting = (...args) => { try { return git("config", ...args).toString().trim(); } catch { return ""; } };
 try {
   const root = fs.realpathSync(target);
@@ -133,7 +164,7 @@ unset $(git rev-parse --local-env-vars 2>/dev/null)
 export GIT_NO_REPLACE_OBJECTS=1
 PIN=${shellQuote(target.head)}
 # git for this checkout only: its own .git and work tree, whatever the environment or core.worktree say.
-G() { git --git-dir="$T/.git" --work-tree="$T" -c core.fsmonitor=false -c core.untrackedCache=false -c core.excludesFile=/dev/null -c core.fileMode=true "$@"; }
+G() { git --git-dir="$T/.git" --work-tree="$T" ${PINNED_GIT_CONFIG.map((setting) => `-c ${setting}`).join(" ")} "$@"; }
 pinned() {
   [ "$(G rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(G rev-parse HEAD 2>&1)"
   if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" 2>&1); then

@@ -113,7 +113,11 @@ fsmonitor, `chmod +x` under `core.fileMode=false`) still fails the ship,
 and nothing untracked may be there, with the checkout's own exclude rules
 and untracked `.gitignore` files refused. Git is pointed at that checkout
 explicitly, with git's environment variables unset, and a `core.worktree`
-that would point it at another copy refuses.
+that would point it at another copy refuses. Every setting that changes
+what git lists as modified or untracked (`core.ignoreCase`, which would
+hide an untracked `makefile` beside a tracked `Makefile`, among them) is
+pinned to a safe value on each git call, whatever the sandbox's git config
+says.
 A required check never counts as "none", so a test that edits package.json
 while it runs fails the ship instead of skipping the rest. Repos with
 submodules, or files git converts on checkout (`eol=crlf`, LFS), can't be
