@@ -11,6 +11,7 @@ import type { AutoShipEntry, AutoShipState } from "../contract-auto";
 import type { ProjectDto } from "../contract";
 export { heldFixture } from "./team-held-fixture";
 export { shipReadFixture } from "./team-ship-read-fixture";
+export { taskAsksFixture } from "./team-task-asks-fixture";
 import { RETIRED_REPO_WIDE, RETIRED_SHIPPED } from "../src/team/stale-asks";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
@@ -75,6 +76,7 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-ship-held",
   "tray-ship-failed",
   "tray-unreadable-ship",
+  "tray-task-asks",
   "tray-calm",
   "tray-calm-open",
   "tray-long-labels",
