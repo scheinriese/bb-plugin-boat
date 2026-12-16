@@ -67,7 +67,10 @@ existing task chats. Existing open project decisions still count. Only work
 becoming ready after the original enable creates new counted Review asks; the
 cutoff survives reloads and disabling/re-enabling. Existing installs recover it
 from the chief's first saved home event. Board mirrors open work and the last
-24 hours of native task activity; older copies remain stored for audit.
+24 hours of native task activity; older copies remain stored for audit. A
+mirrored task belongs to the member whose chat runs it (the chief only for its
+own), never counts toward anyone's open-assignment limit, and shows as done
+once its commits shipped after its last turn; the task itself stays open.
 
 The pinned home is a fixed database pointer, never inferred from sidebar
 order or writable thread metadata. `teamSave.homeThreadId` can explicitly

@@ -364,7 +364,7 @@ already wakes on task events). A progress line never counts as waiting.
 | Wall time per assignment | 12 h by default (overnight chains fit). The requester may set up to 72 h when creating a multi-day assignment; it's recorded as a `budget-set` event | `expired: deadline` |
 | Turns per root tree | 120 | The tree **pauses** with one Inbox card, "Keep going? (summary, turns used)"; one tap adds the same again |
 | Automatic continues | 1 | Paused, stopped early (§4.6) |
-| Open assignments per requester / queued per assignee | 16 / 8 | `refused: policy` / stays `queued` with a position |
+| Open assignments per requester / queued per assignee | 16 / 8 | `refused: policy`, naming the open work by status and the oldest titles / stays `queued` with a position. Only real Team work counts: a notification never takes a slot and is never refused, and a Harbormaster task's mirror isn't anyone's assignment |
 | No activity while running | 30 min | One nudge, then an incident |
 | Brief / relayed message | 12,000 / 4,000 characters | Use a file link (§8.3) |
 

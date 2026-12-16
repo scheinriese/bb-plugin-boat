@@ -24,6 +24,16 @@
   check run's script is unchanged. The manual disk trim that Needs you
   shows for a sandbox too large for its size now uses
   `boat exec <id> --timeout 900`, so it streams too.
+- **Team: the open-assignment limit counts only real Team work.** Harbormaster
+  tasks shown on the board no longer fill the chief's 16 slots, so a busy day
+  of cloud tasks can't stop the chief from assigning work. Notifications never
+  count and are never refused. When the limit is reached, the refusal says
+  what holds it: how many are queued, running, waiting and so on, and the
+  oldest three by title. A task's board entry now belongs to the member whose
+  chat runs it (a project lead's tasks are the lead's, not the chief's), and a
+  task whose commits shipped after its last turn shows as done, so Ship clears
+  it from the board. The task and its sandbox stay as they are; a new turn
+  opens it again.
 - **Team: Your move is one place for everything waiting on you.** Today's Your
   move now lists, besides every open Team ask, Harbormaster's open decisions
   no ask adopted (with an adopted decision's concise title), work ready to
