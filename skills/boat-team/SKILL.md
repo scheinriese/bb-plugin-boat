@@ -17,6 +17,17 @@ without evidence is partial. An unstructured ending continues once, then
 pauses and raises an ask. Do not sleep or poll for results.
 
 `team_create_ask` asks one explicit question with options and optional scope.
+Every option's label says its outcome in a few words ("Restart the staging
+API", "Use the three-card layout"), never "Approve", "Yes" or "Apply"; the
+owner's button shows it in full. Every ask recommends exactly one option:
+set `recommended: true` on the one you would pick and `false` on the rest,
+and say why in `recommendedBecause`, as the words after "because" ("its
+review approved it and nothing changed since"). The card shows
+"Recommended: <option> because <why>" and makes that option the primary
+button; the tool refuses an ask with none or several. The chief can record
+a recommendation on an open ask whose asker gave none (an older ask, or a
+Harbormaster decision without one) with `team_recommend` (`askId`,
+`option`, `because`); it never answers the ask.
 Every ask is attached to a chat: leave `threadId` out and it shows in your own
 home chat's strip (and the chief's tray). The chief may ask for an active
 project lead by passing that lead's `memberId`; the ask then shows in the
@@ -45,11 +56,14 @@ sends it. When `boat_ship` is refused for lack of the owner's OK, raise a
 scoped Approve ask instead:
 
 - `team_create_ask` with verb `Approve`, one Confirm-tier option (`tier:
-  "confirm"`), and `scope: {actionClass: "ship", targets: ["<task id>"],
-  members: ["<the lead's member id>"], expiresAt: <within 7 days>, uses: 1}`.
-  Targets must be tasks the lead runs from its home chat. Leave `threadId`
-  out. The confirm shows the owner what Harbormaster reads (title, base,
-  commit count, head), not your words.
+  "confirm"`, `recommended: true`, with `recommendedBecause`), and `scope:
+  {actionClass: "ship", targets: ["<task id>"], members: ["<the lead's
+  member id>"], expiresAt: <within 7 days>, uses: 1}`. Targets must be
+  tasks the lead runs from its home chat. Leave `threadId` out. Harbormaster
+  labels the approve button and the confirm with where the work lands
+  ("Ship to Web app main"), and the confirm shows what it reads (title,
+  base, commit count, head), not your words. If the task's sandbox is
+  stopped, the confirm wakes it; don't ask the owner to resume it.
 - The owner taps it in their tray and confirms; you get a labelled answer
   relay. Then call `boat_ship` again: it checks the grant itself and spends
   one use. Don't call `team_grant_use` for it yourself.

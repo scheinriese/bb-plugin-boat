@@ -773,7 +773,9 @@ same record.
 | `unblocks` | What happens after the answer, in words and never an id (≤120 characters) |
 | `due` | A time or none; past it, the ask shows "overdue" |
 | `tier` | `contained` or `confirm`: the highest tier among its options |
-| `options` | Labelled choices, each with its effect and tier. **A recommended option is optional**: at most one, and only when the member actually recommends it |
+| `options` | Labelled choices, each with its effect and tier. Each label says its outcome in a few words ("Restart the staging API", not "Approve"); a ship ask's approving option is labelled by Harbormaster ("Ship to Web app main"). **Exactly one option is recommended** when a member asks through `team_create_ask` (the tool refuses anything else), with `recommendedBecause` |
+| `recommendedBecause` | Why the asker recommends that option: the words after "because" on the card ("Recommended: Merge PR #126 into main because its independent review approved it") |
+| `chiefRecommends` | The chief's recommendation (`team_recommend`) on an ask whose asker recommended nothing, such as one raised before every ask had to: the card shows it instead, as the chief's. It never answers the ask |
 | `secondary` | The verb's secondary action (below) |
 | `scope` | Approvals only: action class, targets, members (one by default), expiry, uses |
 | `state` | `open`; `confirming` (Confirm tier: an option was chosen and the confirm step is open); `verifying` (Do asks: the user did it and Team is checking the effect); `answered`; `expired`; `withdrawn`; `superseded` |
@@ -910,8 +912,9 @@ public status for every open task each time.
   `answerAsk` and the Confirm state machine below, with its receipt, held
   send and Undo, exactly as on the other surfaces; a Team merge ask opens
   Harbormaster's shared merge confirmation in the task chat. A decision no
-  ask adopted offers its own options as Decide buttons, recommended first
-  with ★, and a tap answers it exactly as on the overview's card and the chat
+  ask adopted offers its own options as Decide buttons, the recommended one
+  first and primary with "Recommended: … because …" under the row, and a
+  tap answers it exactly as on the overview's card and the chat
   tray (one shared hook: queued 4 s with Undo, then `answerDecision`; the
   recommended option accepts the recommendation). Its result ("You chose …",
   or that it was saved without a chat to deliver it to) shows as a short
@@ -996,11 +999,19 @@ open ──choose a Confirm option (any path)──▶ confirming ──confirmA
 
 **Button labels: one rule.**
 
-- **On every answer surface:** a Confirm action keeps its verb label with
-  "…" and the **lock**: **Approve…** or **Merge…**, as in the per-verb
-  defaults.
+- **On every answer surface:** a button says its outcome in full ("Ship to
+  Web app main", "Merge PR #126 into main") and is never cut: a long label
+  wraps to a second line. No surface adds "…" (it read as cut-off text);
+  a Confirm action keeps the **lock**.
+- **One recommendation per card:** the recommended option is the primary
+  button, with one line on the card, "Recommended: … because …". The
+  asker's recommendation wins; without one, the chief's
+  (`team_recommend`, "Recommended by Nora: …"); without either, an
+  Approve, Do or Review ask's first option is the primary and Decide
+  favours none.
 - **In the confirm step:** the button restates the action (step 2 above),
-  never a generic "Confirm".
+  never a generic "Confirm" or "Apply this action": an older ask stored
+  with that placeholder shows the chosen option's words instead.
 - **On the phone only:** the compact Team page and a push can't run the
   confirm step, so they offer **Review and confirm**, which opens it in the
   bb phone app. That's the only place this wording is used.
@@ -1233,10 +1244,23 @@ It leaves Your move, the tray and the strip; its confirm never opens, so
 `readShipWork` never runs for it. Retiring only narrows: a grant of the ask
 that is still active is revoked with its uses left, and the event
 `retired` keeps the reason, state, answer, scope and revoked grants. A
-ship or merge in its hold is left to finish or refuse on its own. When a
-ship confirm's facts can't be read for any other reason (a stopped
-sandbox), the ask stays `confirming`: the confirm says why in place of the
-facts, with **Try again** and **Cancel**, until the usual confirm timeout.
+ship or merge in its hold is left to finish or refuse on its own.
+
+**A stopped sandbox is woken, not handed to the owner.** When a ship
+confirm opens (or confirms) and the task's commits can't be read because
+its sandbox is stopped, Harbormaster resumes it the way a ship would and
+reads once more: one resume per try, one at a time per sandbox. The tap
+that chose the option never waits for it; the confirm does, saying it
+may wake the sandbox first. Only if that fails does the ask stay
+`confirming` with the reason in plain words in place of the facts ("Couldn't
+wake the sandbox of … to read its commits. Try again in a few minutes."),
+one button, **Try again**, and a quiet **Cancel**, until the usual confirm
+timeout. The owner is never asked to resume anything.
+
+**Work that's already done leaves the tray.** Until Team retires it, an
+ask whose work is done (a ship ask whose task shipped or closed, by its
+board entry; an ask whose assignment closed) stays out of the tray and the
+strip. A held ship, merge or send keeps its row and its Cancel.
 
 ### 5.11 One trust model for taps and clicks
 
@@ -2487,7 +2511,7 @@ what it must offer.
 | --- | --- | --- | --- |
 | **Sidebar, top to bottom** | One large **Nora tile** (the chief) carrying the one needs-you count; compact member rows; then project sections, each with a small project icon, its lead (the orchestrator) and its task threads nested as today. Members' work for a project sits in that project's section, and the member row says "in <project>". One amber marker per ask, on the blocked thread's row (§5.9) | Open each; drag member rows to reorder; collapse the Team block; every native row behaviour (§11.3) | Team off (no block); no members (first run); Workbench absent (native fallback, §11.2); many members (>8: scroll or collapse) |
 | **Team page (full screen)** | Replaces Harbormaster's Cloud agents page. Tabs: **Today** ("Your move": everything waiting on you, grouped by lead and newest first, with Ship, Merge, answer and Open in place (§5.9); then Answered today with receipts, then problems), **Board** (by flow: Queued, Running, Waiting, Needs you, Done today; or by project). Finished work waiting for your review sits in **Needs you** and moves to **Done today** only after it's merged or accepted. A paused (stopped-early) assignment sits in Needs you while its ask is open. Also **Sandboxes**, **Usage** and **Projects**. Answered today is ordered newest first | Answer asks in Today; switch the Board grouping; open the detail panel (with ask buttons); Pause and revoke from a receipt; Cancel a held send | Nothing waiting ("You're clear"); **overdue asks** (first, marked overdue); a Confirm ask mid-confirmation; a held send counting down; **≥20 asks** (grouped by due day, with the first 20 shown and "Show all") |
-| **Nora's ask tray** (in Nora's chat, above the composer) | Every open ask: member, title, unblocks, due; the options with the recommended one first, if the member recommends one; a lock on actions that need the confirm step | Answer; Approve… or Merge… (with the lock), then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); one; many (the first 3, then "Show all"); **overdue** (first); **≥20 asks** (the first 3, then "Show all" to Today); a held send's pill |
+| **Nora's ask tray** (in Nora's chat, above the composer) | Folded by default to one line, "3 things could use you · Nora recommends: …", kept per chat. Open: every open ask whose work isn't done yet: member, title, unblocks, due; the recommended option as the primary button with "Recommended: … because …"; a lock on actions that need the confirm step | Unfold or fold (the whole line); answer with buttons that say their outcome in full, then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); folded (one line; the dot amber only when something is overdue); one; many (the first 3, then "Show all · N more" to Today); **overdue** (first); a held send's pill; on a phone, three open cards scroll inside the tray so the composer stays on screen |
 | **Composer strip** (the blocked thread) | The asks that block this thread | Answer; confirm step for short Confirm scopes; receipt with Undo or Pause and revoke; Cancel a held send | Open; overdue; confirming; held send ("Sending in 18 s · Cancel"); answered (receipt); stale ("Already answered…") |
 | **Ask Nora** (default ⌘⇧J, rebindable) | A one-line ask to Nora from anywhere, and the full list of waiting asks in the §5.9 order. mod+J stays bb's `panel.toggle` (`bb settings keyboard list`) | Send to Nora; answer any ask; jump to its thread | No asks; overdue first; ≥20 asks (searchable list); a Confirm ask (Approve… or Merge…, then the confirm step by the §5.9 rule) |
 | **Board detail panel** | The assignment or ask: brief, done-when, "<member>'s plan" (self-reported), measured activity (quiet, or stalled in slate), budget with projection (amber when projected over), evidence, files; the one copyable id handle (§10.4) | Answer its ask: the options first. Only after a Confirm option is chosen does the confirm step appear, with the button that restates the action ("Merge PR #128 into main") and Cancel (§5.9); continue, reassign or cancel | Each status (§4.1); needs attention (amber); stalled · nudged (slate); paused (stopped early) |

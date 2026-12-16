@@ -12,6 +12,39 @@
   plugin refuses to make one an orchestrator from anywhere, the command line
   included, with the reason. A project lead's chat is the one exception to
   the refusal, so Team can adopt the lead again when it manages tasks again.
+- **Team: a calm, unambiguous Waiting on you tray.** In the chief's chat
+  the tray now starts folded to one line, "3 things could use you · Nora
+  recommends: Ship to Web app main", and remembers per chat whether you
+  opened it. Open, it shows at most three cards, then "Show all · N more".
+  Its dot is grey, and turns amber only when something is overdue.
+  - **Buttons say what happens, in full.** A label is never cut: a long
+    one wraps to a second line, on a phone too, and nothing adds "…" any
+    more ("Ship…" looked cut off). A ship ask's button says where the
+    work lands, "Ship to Web app main", written by Harbormaster from the
+    task, not the agent; open ship asks raised before this are relabelled
+    once. A pull request's reads "Merge PR #126 into main". The confirm
+    button never says "Apply this action": an older ask shows the
+    option you chose, and an adopted decision "Send “Ship it” to Web app
+    lead". Your move's decision options show whole too.
+  - **One recommended action per card.** The recommended option is the
+    primary button, with "Recommended: … because …" on the card.
+    `team_create_ask` now requires exactly one recommended option and a
+    reason (`recommendedBecause`), and its text asks for labels that say
+    their outcome. For an older ask with none, the chief can record one
+    with the new `team_recommend` ("Recommended by Nora: …"). An adopted
+    Harbormaster decision takes the orchestrator's own recommendation and
+    reason, and a pull request's review recommends the merge once its
+    independent review approved it.
+  - **Harbormaster fixes it instead of handing you homework.** When a
+    ship confirm can't read the task's commits because its sandbox is
+    stopped, it resumes the sandbox and reads again. Only if that fails
+    does it say so, plainly ("Couldn't wake the sandbox of … to read its
+    commits. Try again in a few minutes."), with one Try again button.
+  - **Finished work leaves.** An ask whose work is already done, such as a
+    ship ask for a task that has shipped or closed, no longer shows in the
+    tray or a chat's strip.
+  - On a phone, tray buttons are at least 36 px tall, and three open
+    cards scroll inside the tray so the composer stays on screen.
 - **Ships work again on connections that drop silent requests at 60 s.**
   Every ship failed with "the checks couldn't run in the sandbox (could not
   reach the Boat API … peer closed connection without sending TLS
