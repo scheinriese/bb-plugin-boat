@@ -1301,9 +1301,11 @@ wake the sandbox of … to read its commits. Try again in a few minutes."),
 one button, **Try again**, and a quiet **Cancel**, until the usual confirm
 timeout. The owner is never asked to resume anything.
 
-**Work that's already done leaves the tray.** Until Team retires it, an
-ask whose work is done stays out of the tray, the strip and Your move (so
-the chief's tile doesn't count it), and it isn't closed. That's decided
+**Work that's already done leaves the tray.** Until Team retires it (as
+above: once every task a ship scope names has its work on the base branch,
+or was closed, and none is running), an ask whose work is done stays out of
+the tray, the strip and Your move (so the chief's tile doesn't count it),
+and it isn't closed. That's decided
 from Harbormaster's own task records, never Team's board entries (a task
 from before Team was turned on has none): every task a ship or merge ask
 names was closed (done or cancelled), its pull request merged, or it
