@@ -105,6 +105,19 @@ function gh(args: string[], signal?: AbortSignal): Promise<string> {
     (error, stdout, stderr) => error ? reject(new Error((String(stderr).trim() || error.message).slice(0, 600))) : resolve(stdout)));
 }
 
+/**
+ * `gh api` for auto delivery's Undo (src/auto-ship.ts): a revert commit, a
+ * fast-forward ref update, a branch, a merge or a revert pull request. Never
+ * a DELETE and never a forced ref update: those refuse here, before gh runs.
+ */
+export async function ghApi(args: string[], signal?: AbortSignal): Promise<unknown> {
+  const method = args.findIndex((arg) => arg === "-X" || arg === "--method");
+  if (method !== -1 && /^delete$/i.test(args[method + 1] ?? "")) throw new Error("Harbormaster never deletes anything on GitHub.");
+  if (args.some((arg) => /^force=(?!false$)/i.test(arg))) throw new Error("Harbormaster never force-updates a branch.");
+  const out = await gh(["api", ...args], signal);
+  return out.trim() === "" ? null : JSON.parse(out);
+}
+
 const PR_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed pullRequest(number:$number){number url title headRefOid baseRefOid headRefName baseRefName additions deletions state isDraft mergeable mergeStateStatus reviewDecision files(first:50){totalCount pageInfo{hasNextPage} nodes{path additions deletions}} commits(last:1){totalCount nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}}}}`;
 
 /** No cache: confirmations always see fresh HEAD, branch rules and checks. */
@@ -129,6 +142,11 @@ export async function getPullRequest(repo: string, url: string, signal?: AbortSi
   });
   if (facts.number !== number || pullRequestNumber(repo, facts.url) !== number) throw new Error("GitHub returned a different pull request.");
   return facts;
+}
+
+/** Take a draft pull request out of draft (auto delivery, once everything else checks out). */
+export async function markPullRequestReady(facts: Pick<import("../contract-merge.ts").PullRequestFacts, "repo" | "url">, signal?: AbortSignal): Promise<void> {
+  await gh(["pr", "ready", String(pullRequestNumber(facts.repo, facts.url)), "--repo", facts.repo], signal);
 }
 
 /** Atomic server-side HEAD guard; no admin bypass, auto-merge or branch deletion. */

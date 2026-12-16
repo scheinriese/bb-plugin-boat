@@ -58,7 +58,11 @@ import { createAttentionNotifications, type AttentionNotifications } from "./src
 import { MODEL_TIERS_KEY } from "./src/runtime.ts";
 import { parseTierMap } from "./src/tiers.ts";
 import { registerRpc } from "./src/rpc.ts";
-import { registerMergeRpc } from "./src/merge.ts";
+import { mergeTaskPullRequest, registerMergeRpc } from "./src/merge.ts";
+import { AutoShip, autoProjectFor } from "./src/auto-ship.ts";
+import { registerAutoShipRpc } from "./src/auto-ship-rpc.ts";
+import { TurnOrigins } from "./src/turn-origins.ts";
+import { getPullRequest, ghApi, markPullRequestReady } from "./src/github.ts";
 import { registerStartQueueRpc } from "./src/start-queue-rpc.ts";
 import { registerNativeReviews } from "./src/native-review.ts";
 import { nativeStart, adoptNativeChat } from "./src/native-start.ts";
@@ -411,6 +415,7 @@ export default async function plugin(bb: BbPluginApi) {
       // In two projects with different settings, the careful one wins.
       return owners.some((project) => project.workerMode === "boat") ? "boat" : "chat";
     },
+    autoDelivery: (task) => autoProjectFor(projects.list(), task) !== null,
     repoDelivery: (repo, baseBranch) => {
       const lower = repo.toLowerCase();
       const owners = projects.list().filter((project) => project.repos.some((entry) => entry.repo.toLowerCase() === lower && entry.baseBranch === baseBranch));
@@ -671,11 +676,24 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("turn.failed", (payload: unknown) => {
     void resets.failed(payload as LimitFailure).catch((error: unknown) => bb.log.warn(`reset resume: ${error instanceof Error ? error.message : String(error)}`));
   });
+  // Auto delivery: the owner's standing policy, its guard, audit, kill switches and Undo.
+  runtime.turnOrigins = new TurnOrigins();
+  runtime.autoShip = new AutoShip({
+    db: () => bb.storage.database(),
+    projects,
+    service,
+    notify: (notice) => runtime.notify?.(notice) ?? Promise.resolve(),
+    changed: () => runtime.changed(),
+    warn: (message) => bb.log.warn(message),
+    github: { pullRequest: getPullRequest, markReady: markPullRequestReady, api: ghApi },
+    merge: (id, facts, signal, guard, approval) => mergeTaskPullRequest(runtime, id, facts, signal, guard, approval),
+  });
   runtime.team = createTeamRuntime(runtime);
   await runtime.team.prepare().catch((error:unknown)=>bb.log.warn(`Team setup needs attention: ${describeTeamSetupError(error)}`));
   registerTools(runtime);
   registerRpc(runtime);
   registerMergeRpc(runtime);
+  registerAutoShipRpc(runtime);
   registerStartQueueRpc(runtime);
 
   // Tasks at once before asking, for the instructions (bb asks for them synchronously).
@@ -747,6 +765,10 @@ export default async function plugin(bb: BbPluginApi) {
       .catch((error: unknown) => bb.log.warn(`adopt ${thread.id}: ${error instanceof Error ? error.message : String(error)}`));
   });
   bb.events.on("thread.idle", onThread("idle"));
+  bb.events.on("thread.idle", (payload: unknown) => {
+    const id = (payload as { thread?: { id?: string } }).thread?.id;
+    if (typeof id === "string") runtime.turnOrigins?.clear(id);
+  });
   // Notices held back while a chat was busy go out once its turn ends.
   bb.events.on("thread.idle", () => {
     void service.deliverPending().catch(() => undefined);
@@ -936,6 +958,8 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
   bb.experimental_hooks.on("message.dispatch", async (context) => {
+    // Who started this turn (boat_delivery_policy acts only on the owner's own words).
+    runtime.turnOrigins?.record(context);
     const teamDecision=runtime.team?.dispatch(context);
     if(teamDecision && teamDecision.action!=="proceed")return teamDecision;
     // A steer retry or chat recovery the plugin withdrew but bb's queue may still hold: never let it run.

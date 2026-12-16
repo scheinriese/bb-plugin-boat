@@ -59,6 +59,8 @@ import { START_QUEUE_TAG } from "../contract-start-queue.ts";
 import { CONTINUATION_GOAL, continuationGoalSchema, continuationGoalText, readContinuationGoal, type ContinuationGoal } from "./goal-handoff.ts";
 import type { ProviderState } from "./provider-status.ts";
 import type { InstaboxSetupStatus } from "./providers/instabox/setup.ts";
+import type { AutoShip } from "./auto-ship.ts";
+import type { TurnOrigins } from "./turn-origins.ts";
 
 /** How a caller names a project: a configured one, or a local bb project. */
 export type ProjectRef = { kind: "boat"; id: string } | { kind: "local"; bbProjectId: string };
@@ -91,7 +93,11 @@ export interface Runtime {
    * A push notice to the owner's devices (the push-notifications plugin), for
    * a guarded ship or merge that is about to run. Set by the plugin entry.
    */
-  notify?: (notice: { title: string; body: string; threadId: string }) => Promise<void>;
+  notify?: (notice: { title: string; body: string; threadId?: string }) => Promise<void>;
+  /** Auto delivery (src/auto-ship.ts): the owner's standing policy, its guard, audit, kill switches and Undo. */
+  autoShip?: AutoShip;
+  /** Who started each chat's current turn (bb's dispatch hook), for tools that act on the owner's own words. */
+  turnOrigins?: TurnOrigins;
   bb: BbPluginApi;
   service: BoatService;
   projects: ProjectStore;

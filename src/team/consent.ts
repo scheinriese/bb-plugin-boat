@@ -191,7 +191,14 @@ export function shippedEvidence(shipped: readonly { commits: number; baseBranch:
 }
 
 export type ShipConsent =
-  | { ok: true; approval: string; beforeShip?: (task: Task) => Promise<void>; ran?: (evidence: string) => void; failed?: (reason: string) => void }
+  | {
+      ok: true;
+      approval: string;
+      /** Right before the push; a pin (auto delivery) ships exactly those heads onto exactly those bases. */
+      beforeShip?: (task: Task) => Promise<void | { pin?: RepoHead[] }>;
+      ran?: (evidence: string, shipped?: readonly { path: string; baseBranch: string; sha: string; commits: number }[]) => void;
+      failed?: (reason: string) => void;
+    }
   | { ok: false; reason: string; hint: string | null };
 
 /**
@@ -203,6 +210,10 @@ export type ShipConsent =
 export async function shipConsent(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<ShipConsent> {
   const chat = await runtime.chatApproval(threadId, task);
   if (chat.ok) return { ok: true, approval: "by the user in chat" };
+  // A project that ships automatically (src/auto-ship.ts): no per-item ask,
+  // only the plugin's checks of the independent review, head and checks.
+  const auto = runtime.autoShip?.shipConsent(task, threadId, signal) ?? null;
+  if (auto !== null) return auto;
   const engine = runtime.team?.engine;
   if (!engine?.enabled() || !threadId || threadId !== task.orchestratorThreadId) return { ok: false, reason: chat.reason, hint: null };
   // The member is the one whose home is this chat (the task's lead), never one

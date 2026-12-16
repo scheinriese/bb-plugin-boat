@@ -1032,8 +1032,15 @@ export function buildCli(runtime: Runtime) {
         async run({ positionals, options }, ctx) {
           return guard(async () => {
             const task = service.mustGet(positionals.id);
+            // A pull request task of a project that ships automatically: merge it (src/auto-ship.ts).
+            if (task.delivery === "pr" && task.role !== "review" && runtime.autoShip) {
+              const merged = await runtime.autoShip.merge(task, ctx.threadId, ctx.signal);
+              runtime.changed();
+              return out(merged, options.json, () => merged.text);
+            }
             // Only from the task's orchestrator chat, after the user wrote there since the work was
-            // reported, or (Team on) with a grant the owner confirmed in the tray.
+            // reported, or (Team on) with a grant the owner confirmed in the tray, or (auto
+            // delivery) after an independent review approved this head and its checks passed.
             const check = await shipConsent(runtime, ctx.threadId, task, ctx.signal);
             if (!check.ok) {
               throw new PluginCliError(`Not shipped: ${check.reason}.`, {
@@ -1045,7 +1052,7 @@ export function buildCli(runtime: Runtime) {
               check.failed?.(error instanceof Error ? error.message : String(error));
               throw error;
             });
-            check.ran?.(shippedEvidence(result.shipped));
+            check.ran?.(shippedEvidence(result.shipped), result.shipped);
             runtime.changed();
             const outcome = await describeClose(service, result);
             return out({ ...result, keptBecause: outcome.keptBecause }, options.json, () =>

@@ -1,12 +1,49 @@
 // Root registers this alongside the existing RPC helpers.
-import { mergeRpcContract } from "../contract-merge.ts";
+import { mergeRpcContract, type PullRequestFacts } from "../contract-merge.ts";
 import { getPullRequest, mergePullRequest } from "./github.ts";
 import { createMergeInteractions, mergeGeneration } from "./merge-interaction.ts";
 import { TaskError } from "./service.ts";
 import { refuse } from "./rpc.ts";
 import type { Runtime } from "./runtime.ts";
+import type { Task } from "./store.ts";
 import { registerOwnerRpc } from "./owner-consent.ts";
 import { waitOut } from "./team/consent.ts";
+
+/**
+ * Merge a task's pull request at exactly `facts.head` (gh's
+ * --match-head-commit; never --admin, --auto or --delete-branch) under the
+ * task's claim, after `guard`, and close it once GitHub says MERGED. The
+ * owner's Merge and auto delivery (src/auto-ship.ts) both come here.
+ */
+export async function mergeTaskPullRequest(runtime: Pick<Runtime, "service" | "changed">, id: string, facts: PullRequestFacts, signal: AbortSignal | undefined, guard: (task: Task) => Promise<void>, approval = "approved"): Promise<"merged" | "queued"> {
+  const { service } = runtime;
+  let generation = "";
+  let confirmedMerged = false;
+  await service.withMergeClaim(id, async (task) => {
+    await guard(task);
+    generation = mergeGeneration(task);
+    await mergePullRequest(facts, signal);
+    service.store.addEvent(id, "merge-submitted", `GitHub accepted the merge request for PR #${facts.number}; ${approval} HEAD ${facts.head}`);
+    // gh can enqueue a PR under repository rules. Only actual MERGED is shipped.
+    const after = await getPullRequest(facts.repo, facts.url, signal).catch(() => {
+      throw new TaskError("GitHub accepted the merge request, but its final status couldn't be verified. Check the pull request on GitHub before trying again.", "merge_unverified");
+    });
+    if (after.state !== "MERGED") {
+      service.store.addEvent(id, "merge-queued", `PR #${facts.number} was submitted to GitHub; merge is not yet confirmed`);
+      return;
+    }
+    confirmedMerged = true;
+    service.store.addEvent(id, "merged", `Merged PR #${facts.number} into ${facts.baseBranch}; ${approval} HEAD ${facts.head}`);
+  });
+  // No close under the claim; new work during the GitHub call stays open.
+  const current = service.mustGet(id);
+  if (confirmedMerged && mergeGeneration(current) === generation) {
+    // Synchronous conditional transition: no await can close newly started work.
+    service.store.transition(id, ["idle"], { status: "done", finishedAt: new Date().toISOString(), readyAt: null }, { promptId: current.promptId });
+  }
+  runtime.changed();
+  return confirmedMerged ? "merged" : "queued";
+}
 
 export function registerMergeRpc(runtime: Runtime): void {
   const { bb, service } = runtime;
@@ -16,31 +53,7 @@ export function registerMergeRpc(runtime: Runtime): void {
     facts: (task, signal) => getPullRequest(task.repo!, task.prUrl!, signal),
     requestInput: (request, options) => bb.ui.requestInput(request, options),
     async merge(id, facts, signal, guard) {
-      let generation = "";
-      let confirmedMerged = false;
-      await service.withMergeClaim(id, async (task) => {
-        await guard(task);
-        generation = mergeGeneration(task);
-        await mergePullRequest(facts, signal);
-        service.store.addEvent(id, "merge-submitted", `GitHub accepted the merge request for PR #${facts.number}; approved HEAD ${facts.head}`);
-        // gh can enqueue a PR under repository rules. Only actual MERGED is shipped.
-        const after = await getPullRequest(facts.repo, facts.url, signal).catch(() => {
-          throw new TaskError("GitHub accepted the merge request, but its final status couldn't be verified. Check the pull request on GitHub before trying again.", "merge_unverified");
-        });
-        if (after.state !== "MERGED") {
-          service.store.addEvent(id, "merge-queued", `PR #${facts.number} was submitted to GitHub; merge is not yet confirmed`);
-          return;
-        }
-        confirmedMerged = true;
-        service.store.addEvent(id, "merged", `Merged PR #${facts.number} into ${facts.baseBranch}; approved HEAD ${facts.head}`);
-      });
-      // No close under the claim; new work during the GitHub call stays open.
-      const current = service.mustGet(id);
-      if (confirmedMerged && mergeGeneration(current) === generation) {
-        // Synchronous conditional transition: no await can close newly started work.
-        service.store.transition(id, ["idle"], { status: "done", finishedAt: new Date().toISOString(), readyAt: null }, { promptId: current.promptId });
-      }
-      runtime.changed();
+      await mergeTaskPullRequest(runtime, id, facts, signal, guard);
     },
     record: (id, kind, text) => { service.store.addEvent(id, kind, text); },
     changed: () => runtime.changed(),

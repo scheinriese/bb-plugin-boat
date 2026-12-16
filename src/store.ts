@@ -40,6 +40,20 @@ export type Provider = (typeof PROVIDERS)[number];
 export const RUNNERS = ["chat", "boat"] as const;
 export type Runner = (typeof RUNNERS)[number];
 
+/** Auto delivery's audit and Pause all (src/auto-ship.ts). */
+export const AUTO_SHIP_MIGRATIONS = [
+  `CREATE TABLE IF NOT EXISTS auto_ship_log (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    task_id TEXT,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS auto_ship_log_project ON auto_ship_log (project_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS auto_ship_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+];
+
 export interface Task {
   id: string;
   title: string;
@@ -599,7 +613,7 @@ export class TaskStore {
       ...SCOPED_START_QUEUE_MIGRATIONS,
       `ALTER TABLE tasks ADD COLUMN purpose TEXT`,
       `ALTER TABLE tasks ADD COLUMN design_claude_preference INTEGER NOT NULL DEFAULT 0`,
-      `ALTER TABLE tasks ADD COLUMN claude_normal_routing INTEGER NOT NULL DEFAULT 0`, MAC_LEASE_END_EVIDENCE_MIGRATION, MAC_LEASE_ADOPTIONS_MIGRATION, MAC_RELEASE_INTENTS_MIGRATION, MAC_LEASE_OBSERVATIONS_MIGRATION, ...TEAM_MIGRATIONS];
+      `ALTER TABLE tasks ADD COLUMN claude_normal_routing INTEGER NOT NULL DEFAULT 0`, MAC_LEASE_END_EVIDENCE_MIGRATION, MAC_LEASE_ADOPTIONS_MIGRATION, MAC_RELEASE_INTENTS_MIGRATION, MAC_LEASE_OBSERVATIONS_MIGRATION, ...TEAM_MIGRATIONS, ...AUTO_SHIP_MIGRATIONS];
   }
 
   insert(task: Task): Task {
