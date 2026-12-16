@@ -1443,11 +1443,22 @@ orchestrator chat:
   all refuses). Push projects: the plugin runs the checks itself in the
   task's sandbox at the reviewed head (`src/auto-checks.ts`, through its
   own sandbox exec). Before running anything it confirms `git rev-parse
-  HEAD` is that commit and works out the required checks from that
-  commit's own package.json (`git cat-file blob <sha>:package.json`, never
-  the file on disk), with `GIT_NO_REPLACE_OBJECTS=1` so a `git replace` in
-  the sandbox can't swap it: `test` always, `typecheck` and `build` when
-  that manifest defines them; it prints them (`BOAT_CHECK_REQUIRED`).
+  HEAD` is that commit and the checkout is exactly that commit (`VERIFY`,
+  below). Only then does it work out the required checks, from that
+  commit's own package.json as the bytes `VERIFY` just hashed against the
+  commit's verified tree: `VERIFY` writes those bytes to `manifest` in the
+  run's own temporary folder, the script checks that `git hash-object
+  --no-filters` of that file equals `git rev-parse <sha>:package.json`
+  (refusing on any mismatch), and only then parses its scripts: `test`
+  always, `typecheck` and `build` when that manifest defines them; it
+  prints them (`BOAT_CHECK_REQUIRED`). No blob is ever parsed from the
+  checkout's object store: git doesn't check a blob it reads (`git cat-file
+  blob <sha>:package.json`) against its ID, so a forged loose object
+  written into `.git/objects` under the ID the tree records could drop
+  `typecheck` and `build`. A package.json that's missing, isn't a regular
+  file, can't be parsed or doesn't verify refuses; a required check is
+  never downgraded to "none". `GIT_NO_REPLACE_OBJECTS=1` is set for every
+  git call, so a `git replace` in the sandbox can't swap an object.
   Every git call names the checkout's own git dir and work tree
   (`--git-dir=<path>/.git --work-tree=<path>`), after git's local
   environment variables are unset (`git rev-parse --local-env-vars`:
@@ -1471,9 +1482,15 @@ orchestrator chat:
   checkout's refuses. Before each required check, and after the last, it
   confirms HEAD is still the commit and the checkout is exactly that
   commit, whatever the checkout's git settings or index say (`VERIFY`,
-  run with the fresh index): it hashes every file of the pinned tree itself,
-  relative to the checkout (git's blob format; symlinks by their target),
-  compares it with `git ls-tree -r <sha>`, and requires each exec bit to
+  run with the fresh index): it reads the commit and every tree under it
+  raw (`git cat-file --batch`, one call per level of folders) and hashes
+  each against its ID itself, since git checks a commit's root tree when
+  `read-tree` or `ls-tree` reads it but not the trees under it (a forged
+  loose subtree could list an edited file's hash as the pinned one); the
+  fresh index (`git ls-files -s`) must hold exactly those trees' files,
+  modes and IDs; it hashes every file of those trees itself, relative to
+  the checkout (git's blob format; symlinks by their target), compares it
+  with the tree's ID, and requires each exec bit to
   match the tree's mode (100755 executable, 100644 not, whatever
   `core.fileMode` says), so an edit hidden by an fsmonitor or filter, or a
   `chmod +x` under `core.fileMode=false`, still counts; `git status
@@ -1492,7 +1509,8 @@ orchestrator chat:
   `build` from package.json while it runs, even if it restores them
   later, refuses the ship. A failure, a missing test script, or a run that
   can't happen (no node, no package.json in the commit, one that can't be
-  read, another HEAD, a dirty tree, a changed or hidden file, a fresh
+  read or verified, a commit or tree whose content doesn't match its ID,
+  another HEAD, a dirty tree, a changed or hidden file, a fresh
   index that can't be built, an exec error, no end marker) refuses with an "Auto-ship failed" row and notice. The
   review's own CHECKS line is kept for information and never counts.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and

@@ -582,7 +582,7 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     `typecheck` and `build` when the approved commit's package.json has
     them) itself in the sandbox at that commit, and stops if the checkout
     isn't exactly that commit before any of them, whatever the
-    checkout's git config or index says (against a fresh index built from
+    checkout's git config, index or object store says (against a fresh index built from
     that commit: every file of the commit is compared byte for byte and by
     its exec bit, so an edit hidden from git status counts, and no file
     that isn't in the commit may be there). After a rebase or new commits, a new approving

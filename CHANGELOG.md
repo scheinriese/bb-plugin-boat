@@ -243,6 +243,16 @@
   OK in an auto project, or under a Team grant, pushes exactly the head it
   was approved at, without rebasing it; if the base moved past it, nothing
   is pushed and the task rebases for a new approval.
+- **Auto-ship's own check run trusts no unverified git object.** Which
+  checks an approved commit requires now comes from the package.json bytes
+  the plugin hashed against the commit's tree, hashed again with `git
+  hash-object` against the tree's entry and read only once the checkout is
+  confirmed to be that commit, never from a blob in the sandbox's object
+  store, so a forged loose package.json blob can't drop `typecheck` and
+  `build`. The commit and every tree under it are hashed against their IDs
+  too, so a forged subtree can't make an edited file look like the
+  commit's. A manifest or object that doesn't verify refuses the ship
+  ("Auto-ship failed").
 
 ## 0.3.0 (release candidate, not tagged)
 

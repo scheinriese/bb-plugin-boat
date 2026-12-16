@@ -101,17 +101,33 @@ the plugin reads GitHub's checks on the head. For projects that ship
 without pull requests, the plugin runs the checks itself in the task's
 sandbox at that exact commit and records each exit code; a review's own
 report of its checks never counts. Which checks are required comes from
-the approved commit's own package.json (`git cat-file blob
-<commit>:package.json`, with git's replace objects off), read before
-anything runs: `test` always (a commit without one doesn't ship),
-`typecheck` and `build` when it defines them. Before each check, and after
+the approved commit's own package.json: `test` always (a commit without one
+doesn't ship), `typecheck` and `build` when it defines them. The plugin
+works this out before any check runs, but only after it has confirmed the
+checkout is exactly that commit (below), and from bytes it has verified,
+never from a blob in the checkout's object store: git doesn't check a blob
+it reads (`git cat-file blob <commit>:package.json`) against its ID, so a
+forged loose object written into `.git/objects` under the ID the commit's
+tree records could drop `typecheck` and `build`. The plugin takes the
+package.json bytes it just hashed against the commit's tree, writes them to
+the run's temporary folder, checks that `git hash-object --no-filters` of
+that copy equals the tree's entry (`git rev-parse <commit>:package.json`),
+and only then reads the scripts from it. A package.json that's missing,
+isn't a regular file, can't be parsed or doesn't verify refuses the ship.
+Before each check, and after
 the last, the sandbox must still be exactly at that commit, whatever the
-checkout's git config or index says. The plugin builds a fresh index from
-the commit (`git read-tree` into a temporary file, removed on every exit)
+checkout's git config, index or object store says. The plugin reads the
+commit and every tree under it raw (`git cat-file --batch`) and hashes
+each against its ID itself, with git's replace objects off: git checks a
+commit's root tree when it reads it, but not the trees under it, so a
+forged subtree could otherwise make an edited file look like the commit's.
+It builds a fresh index from
+the commit (`git read-tree` into a temporary file, removed on every exit),
+which must hold exactly the files of those verified trees,
 and every git call it makes reads that one, never the checkout's own
 `.git/index`, so no index flag (assume-unchanged, skip-worktree),
 intent-to-add entry (`git add -N`) or index extension of the checkout's
-counts. Against that, the plugin hashes every file of the commit's tree in
+counts. Against those trees, the plugin hashes every file of the commit in
 the checkout the checks run in itself and checks each file's exec bit, so
 an edit hidden from `git status` (a lying fsmonitor, `chmod +x` under
 `core.fileMode=false`) still fails the ship; `git status
