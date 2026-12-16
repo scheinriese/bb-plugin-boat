@@ -348,7 +348,7 @@ function renderDelivery(scene: string) {
   const on = scene !== "delivery-asking";
   const policy = {
     id: "pol_preview", kind: "policy" as const, projectId: "web", mode: "auto" as const,
-    source: "chat" as const, ref: "msg_preview", threadId: "home-web", quote: "turn on auto-ship for the web app",
+    source: "chat" as const, ref: "msg_preview", threadId: "home-web", quote: "Turn on auto-ship for this project",
     scope: [{ repo: "acme/web", baseBranch: "main" }],
     at: at(scene === "delivery-starting" ? -9 : -7200), effectiveAt: at(scene === "delivery-starting" ? 21 : -7170),
     pausedAt: scene === "delivery-paused" ? at(-300) : null, landing: "push" as const,
@@ -364,7 +364,7 @@ function renderDelivery(scene: string) {
         entry("as_3", "shipped", -720, "Sticky header on mobile", { head: "4f2c9a1".padEnd(40, "0"), reviewTaskId: "t_rev_sticky", checks: ran }),
         entry("as_2", "undone", -3400, "Promo banner copy"),
         entry("as_1", "shipped", -5400, "Promo banner copy", { checks: ran }),
-        entry("as_0", "on", -7200, null, { by: "chat", detail: "“turn on auto-ship for the web app”" }),
+        entry("as_0", "on", -7200, null, { by: "chat", detail: "“Turn on auto-ship for this project”" }),
       ]
     : scene === "delivery-paused"
       ? [entry("as_p", "paused-all", -300, null, { by: "settings", projectId: "*", detail: "1 project paused" }), entry("as_1", "shipped", -5400, "Promo banner copy", { checks: ran })]
