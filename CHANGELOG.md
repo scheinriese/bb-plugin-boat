@@ -19,7 +19,11 @@
   Its dot is grey, and turns amber only when something is overdue.
   - **Buttons say what happens, in full.** A label is never cut: a long
     one wraps to a second line, on a phone too, and nothing adds "…" any
-    more ("Ship…" looked cut off). A ship ask's button says where the
+    more ("Ship…" looked cut off). One rule does this for every button that
+    answers an ask or a decision, wherever it shows: the tray, a chat's
+    strip, Today, an ask's own page and its confirmation, the board's
+    detail, and Harbormaster's decision cards in the chat, on the overview,
+    the homepage and Today. No button grows past its container. A ship ask's button says where the
     work lands, "Ship to Web app main", written by Harbormaster from the
     task, not the agent; open ship asks raised before this are relabelled
     once. A pull request's reads "Merge PR #126 into main". The confirm

@@ -1002,7 +1002,10 @@ open ──choose a Confirm option (any path)──▶ confirming ──confirmA
 - **On every answer surface:** a button says its outcome in full ("Ship to
   Web app main", "Merge PR #126 into main") and is never cut: a long label
   wraps to a second line. No surface adds "…" (it read as cut-off text);
-  a Confirm action keeps the **lock**.
+  a Confirm action keeps the **lock**. One rule (web/boat-ui.css) wraps
+  and bounds every such button to its container, wherever it shows: the
+  tray, the strip, Today, the ask and confirm page, the board's detail,
+  and Harbormaster's decision cards.
 - **One recommendation per card:** the recommended option is the primary
   button, with one line on the card, "Recommended: … because …". The
   asker's recommendation wins; without one, the chief's
