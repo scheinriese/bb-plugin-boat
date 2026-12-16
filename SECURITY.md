@@ -131,9 +131,13 @@ there: the chief's tool refuses it, and you do it in the task's lead chat
 or with Close on the overview. Each message of yours approves each item
 once: if you Cancel a held send it approved, only new words of yours
 approve it again. Pausing a lead, or the chief, stops the approvals they
-would use, even for a ship whose checks are already running: the last
-check, in the same step that spends the approval right before the push,
-reads whether they're paused then.
+would use, even for a ship whose checks are already running. Right before
+each approval is recorded, and again right before each push or merge, the
+plugin checks in one step, with nothing in between: your message is
+unchanged (the same turn and text, nothing added to it), it's still in the
+chief's current home chat, Team is on, and neither the chief nor the lead
+acting on it is paused. An edit to your message or a move of the chief's
+home while it works voids the approval.
 
 What's left is the same as for auto-ship: bb's CLI can post a message into a
 chat, so your words are only as strong as bb's own record of who sent them,

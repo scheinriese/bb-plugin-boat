@@ -1826,13 +1826,30 @@ right before the push, and again after every awaited step, the approval is
 live, the task's latest approving independent review is the one it names,
 the head and fetched base are the ones that review recorded, and the checks
 the plugin runs at that head pass (GitHub's on a pull request's head).
-The push is pinned to that head. The approval is spent in one transaction
-with nothing awaited between it and the push or merge
-(`engine.spendApproval`), and that step checks everything again as it is
-then: Team on, the record's status and expiry, and the chief and the
-member acting on it (the chief for its own ships, the task's lead for its
-`boat_ship`) not paused. A pause while the checks run stops it, and spends
-nothing. It's the owner's explicit OK, so there's no hold and no
+The push is pinned to that head, and the approval is spent in its last
+word, right before the push or merge, through the final gate (below). A
+pause while the checks run stops it, and spends nothing.
+
+**One final gate.** Every write of this consent (an approval recorded,
+each batch item's too; an ask answered; auto-ship turned on) and every act
+under it (the push or merge, in the step that spends its approval) goes
+through `assertConsentStillValid` (`src/team/consent-gate.ts`),
+synchronously, with nothing awaited between the gate and the write or act.
+It reads everything again, against what was verified at the start: the
+owner's turn is still the same dispatch record (by identity: an edit, a new
+message or a steer replaces it), nothing joined it, and its text hashes the
+same; the chat the words were said in is still the chief's current home;
+Team is on; neither the chief nor the member acting on it (the chief for
+its own ships, the task's lead for its `boat_ship`) is paused; and, when
+spending, the approval is unused and unexpired. A lead acting later on a
+stored approval goes through the same gate without the turn checks, since
+that turn is long over. A push's last word runs right before the push
+(`shipTask` calls it), and a merge's right before the merge request
+(`mergeTaskPullRequest` calls the last word its guard returns). Checks
+anywhere else are early refusals. When the owner's words stop counting
+during the chief's own attempt (their turn edited, added to or replaced,
+or the chief's home moved), the approvals made from them in that call are
+voided for good; a pause or Team being off only holds them. It's the owner's explicit OK, so there's no hold and no
 kill switch, as for an OK in the task's own chat. Each ship or merge is an
 audit entry (`by: chief`), shown in Your move as "Shipped with your OK:
 <title>" with **Undo** for 24 hours; a merge GitHub only queues is logged

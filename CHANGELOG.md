@@ -123,7 +123,10 @@
   the task's lead chat or with Close on the overview. Each message of
   yours approves each item once, so a held send you Cancel needs new
   words, and pausing a lead or the chief stops their approvals, even for a
-  ship whose checks are already running. Auto-ship turned on from the
+  ship whose checks are already running. Every approval written from your
+  words, and the push or merge itself, goes through one final check run
+  with nothing in between: an edit to your message, a move of the chief's
+  home chat or a pause while the plugin works stops it. Auto-ship turned on from the
   chief's chat keeps its 30-second hold, notice, Cancel and Undo, covers the
   projects as they were when you wrote, and each message counts once per
   project (docs/team/SPEC.md §5.13, SECURITY.md).
