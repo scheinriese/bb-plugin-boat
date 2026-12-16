@@ -904,7 +904,10 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     async orchestratorProtocol(project, signal) {
       const shared = renderSharedProtocol(deps.protocol.read().text, (await modelTiers()).tiers, await service.settings());
       const rules = await loadProjectRules(project, deps.readRepoFile, signal);
-      return composeProtocol(shared, project, rules);
+      // Auto delivery comes from the project store (the chat's metadata never says auto).
+      const stored = project?.source === "boat" ? projects.get(project.id) : null;
+      const auto = stored && this.autoShip ? this.autoShip.project(stored) : null;
+      return composeProtocol(shared, project, rules, auto);
     },
     async continuationGoal(threadId, update, sourceThreadId) {
       const metadata = await bb.sdk.threads.getPluginMetadata({threadId});
