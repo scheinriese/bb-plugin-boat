@@ -148,6 +148,18 @@ verified this way and don't ship automatically. Those checks are only as good as
 live in the branch the task's agent wrote. Keep CI and branch rules on the
 base branch.
 
+The run's output reaches the plugin as a stream (`boat exec --timeout 0`),
+so a connection that drops on the way (a VPN that cuts silent requests at
+60 seconds, say) doesn't decide anything. The plugin reattaches
+(`boat exec --attach`), boat's offsets make sure each byte of output counts
+once, and only the run's own lines and exit code decide. Output the plugin
+can't account for refuses the ship as a run that couldn't happen, never as
+a failed check. The run has 65 minutes in all (20 per check). When that
+passes, or the ship is stopped, the plugin stops the run
+(`boat exec --kill`). boat itself no longer limits it, so if bb stops while
+the checks run, they run on in the sandbox until they end (each check still
+stops at 20 minutes), and the ship doesn't happen.
+
 The push sends exactly the approved commit, never a rebased one: the
 sandbox pushes it only if the base hasn't moved past it, else it refuses
 and pushes nothing. A ship under your explicit OK in the chat or a Team
