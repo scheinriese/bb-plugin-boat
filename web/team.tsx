@@ -4,7 +4,7 @@ import {
   answerSurface,
   receiptKind,
   receiptState,
-  closedAskCopy,
+  closedAskText,
 } from "../lib/team-copy";
 import { mergeRpcContract } from "../contract-merge";
 import { answerSource, needsReconfirm } from "../contract-consent.ts";
@@ -36,6 +36,7 @@ import {
   isHeldSend,
   heldVerb,
   isSendAsk,
+  isShipAsk,
   showsReceipt,
   receiptExpiresAt,
   nextLineText,
@@ -174,9 +175,15 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
   const merge = experimental_useRpcMutation({ contract: mergeRpcContract, method: "requestMerge" });
   const [reply, setReply] = useState("");
   const [notice, setNotice] = useState("");
+  // Why the open confirm couldn't get its token (a ship's commits couldn't be
+  // read, say). The confirm shows it with Try again, so the card stays the
+  // confirm the owner tapped into; a newer revision of the ask clears it.
+  const [openError, setOpenError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const navigate = useBbNavigate();
   useEffect(() => {
     setToken(null);
+    setOpenError("");
     let current = true;
     if (ask.state === "confirming" && !ask.taskId)
       void open
@@ -188,14 +195,14 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
         })
         .catch((error) => {
           if (current)
-            setNotice(
+            setOpenError(
               error instanceof Error ? error.message : "Review this ask again",
             );
         });
     return () => {
       current = false;
     };
-  }, [ask.id, ask.revision, ask.state]);
+  }, [ask.id, ask.revision, ask.state, attempt]);
   const run = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
@@ -220,7 +227,14 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
         text: reply,
         surface,
       });
-      setNotice(result.ask.taskId && result.ask.state === "confirming" ? "" : result.message);
+      // A ship confirm without its facts reads them again as it opens and
+      // shows the outcome itself: no second copy of a failed read below it.
+      setNotice(
+        result.ask.state === "confirming" &&
+          (result.ask.taskId || (isShipAsk(result.ask) && !result.ask.work))
+          ? ""
+          : result.message,
+      );
       const picked = ask.options.find((o) => o.id === option);
       if (
         result.ask.state === "confirming" &&
@@ -258,6 +272,8 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     reply,
     setReply,
     notice,
+    openError,
+    retryOpen: () => setAttempt((n) => n + 1),
     choose,
     confirmNow,
     cancelNow: () =>
@@ -362,7 +378,12 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
       <p className="whitespace-pre-wrap">
         {ask.options.find((o) => o.id === ask.answer?.option)?.effect}
       </p>
-      {ship && <ShipFacts ask={ask} />}
+      {ship && (ask.work || !actions.openError) && <ShipFacts ask={ask} />}
+      {actions.openError && (
+        <p className="team-confirm-error" role="alert">
+          {actions.openError}
+        </p>
+      )}
       {ask.scope && (
         <p className="text-xs text-muted-foreground">
           For {ask.scope.targets.join(", ")} · {ask.scope.uses} use
@@ -378,6 +399,17 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
         >
           {ask.confirmLabel}
         </Button>
+        {actions.openError && (
+          <Button
+            size="sm"
+            data-kind="secondary"
+            variant="outline"
+            disabled={actions.confirming}
+            onClick={actions.retryOpen}
+          >
+            Try again
+          </Button>
+        )}
         <Button
           size="sm"
           data-kind="secondary"
@@ -643,7 +675,7 @@ export function AskView({
       ) : ask.state === "open" ? (
         <AskButtons ask={ask} member={member} actions={actions} />
       ) : (
-        <p className="team-receipt">{closedAskCopy[ask.state as keyof typeof closedAskCopy]}</p>
+        <p className="team-receipt">{closedAskText(ask)}</p>
       )}
       {actions.notice && (
         <p role="status" className="team-notice">
@@ -684,7 +716,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             {reconfirm && <Reconfirm actions={actions} />}
           </>
         ) : (
-          <p className="team-strip-context">{closedAskCopy[ask.state as keyof typeof closedAskCopy]}</p>
+          <p className="team-strip-context">{closedAskText(ask)}</p>
         )}
         {actions.notice && (
           <p role="status" className="team-notice">

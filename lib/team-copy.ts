@@ -48,3 +48,6 @@ export const closedAskCopy = {
   withdrawn: "This ask was withdrawn.",
   superseded: "This ask was replaced.",
 };
+/** A closed ask's line: the reason Harbormaster closed it, when it said one. */
+export const closedAskText = (ask: { state: string; closedReason?: string | null }) =>
+  ask.closedReason ?? closedAskCopy[ask.state as keyof typeof closedAskCopy] ?? "";

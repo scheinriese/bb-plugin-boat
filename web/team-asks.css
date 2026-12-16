@@ -809,3 +809,10 @@
 .team-receipt-failed {
   color: var(--tt-amber);
 }
+/* Why an open confirm couldn't continue (a ship's commits couldn't be read). */
+.team-confirm-error {
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tt-amber);
+}
