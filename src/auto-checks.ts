@@ -1,9 +1,12 @@
 // The checks an automatic ship needs (push projects), run by the plugin
 // itself in the task's sandbox at the pinned commit (docs/team/SPEC.md §5.12).
 // No agent's words count. Which checks are required comes from the pinned
-// commit's own package.json (git cat-file blob <pin>:package.json, with
-// replace objects off), read before anything runs: test always, typecheck
-// and build when that manifest defines them. Before each check, and after the
+// commit's own package.json, worked out before any check runs and only once
+// the checkout is confirmed to be the pin: from the package.json bytes VERIFY
+// hashed against the pin's tree, never from a blob in git's object store (git
+// doesn't check a blob it reads against its ID, so a forged loose object
+// would pass): test always, typecheck and build when that manifest defines
+// them. Before each check, and after the
 // last, the plugin confirms HEAD is the pin and the checkout is exactly the
 // pinned commit: every tracked file's bytes hashed and its exec bit compared
 // with the pinned tree, in the checkout the checks run in (VERIFY: git's
@@ -76,9 +79,9 @@ export const PINNED_GIT_CONFIG = [
 
 /**
  * Run with the pinned commit, the checkout's path and the fresh index built
- * from the pin (git read-tree) as its arguments: exits 0 when the checkout
- * the checks run in is exactly that commit, else
- * prints a kind (worktree, manifest, changed, submodule, excluded,
+ * from the pin (git read-tree) as its arguments, and optionally a file to
+ * write the pin's package.json to: exits 0 when the checkout the checks run
+ * in is exactly that commit, else prints a kind (worktree, manifest, changed, submodule, excluded,
  * ignorefile, verify) and a detail on two lines and exits 1. Every git call
  * names the checkout's own .git and work tree, and a core.worktree (or a
  * top level elsewhere) refuses, so git always describes the files the
@@ -98,7 +101,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const say = (kind, detail) => { process.stdout.write(kind + "\n" + String(detail).replace(/\s+/g, " ").slice(0, 300) + "\n"); process.exit(1); };
-const [pin, target, index] = process.argv.slice(1);
+const [pin, target, index, manifest] = process.argv.slice(1);
 if (!pin || !target || !index) say("verify", "no commit, checkout or index");
 // Every git call names this checkout's own git dir and work tree (no GIT_* variable or core.worktree moves it) and reads the fresh index built from the pin, never the checkout's own.
 const pinned = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
@@ -139,6 +142,8 @@ try {
     const body = mode === "120000" ? fs.readlinkSync(file, { encoding: "buffer" }) : fs.readFileSync(file);
     const hash = crypto.createHash(algorithm).update("blob " + body.length + "\0").update(body).digest("hex");
     if (hash !== sha) say(changed, file);
+    // The manifest the required checks come from: these bytes, just hashed against the pin's tree.
+    if (file === "package.json" && manifest && mode !== "120000") fs.writeFileSync(manifest, body, { flag: "wx", mode: 0o600 });
   }
   const hidden = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").toString("utf8").split("\0").find((file) => /(^|\/)\.gitignore$/.test(file));
   if (hidden !== undefined) say("ignorefile", hidden);
@@ -148,9 +153,11 @@ try {
 `;
 
 /**
- * The script: per repo, HEAD and the checkout exactly at the pin; the
- * required checks from the pinned manifest; each one after the same checks;
- * then those checks again.
+ * The script: per repo, HEAD and the checkout exactly at the pin; then the
+ * required checks from the pinned manifest's bytes that check just hashed
+ * (written to the run's own folder, hashed again with git hash-object
+ * against the pin's tree entry); each one after the same checks; then those
+ * checks again.
  */
 export function checksScript(targets: readonly CheckTarget[]): string {
   // Reads a manifest on stdin; prints the names among argv it defines as a non-empty script string.
@@ -172,6 +179,7 @@ trap 'exit 3' HUP INT TERM
 TMP=$(mktemp -d) || fail - tmp
 LOG="$TMP/log"
 IDX="$TMP/index"
+MANIFEST="$TMP/manifest"
 ${targets
   .map(
     (target, index) => `T=${shellQuote(target.path)}
@@ -187,7 +195,7 @@ pinned() {
   # A fresh index from the pin: no flag, intent-to-add entry or extension in the checkout's own index counts.
   rm -f "$IDX" "$IDX.lock"
   OUT=$(G read-tree "$PIN" 2>&1) || fail ${index} index "$OUT"
-  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" "$IDX" 2>&1); then
+  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" "$IDX" "$@" 2>&1); then
     KIND=$(printf '%s\n' "$VERDICT" | head -n 1 | tr -cd 'a-z')
     fail ${index} "\${KIND:-verify}" "$(printf '%s\n' "$VERDICT" | sed -n 2p)"
   fi
@@ -195,11 +203,16 @@ pinned() {
   rm -f "$IDX"
   [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 }
-[ "$(G rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(G rev-parse HEAD 2>&1)"
+# The required checks, once the checkout is the pin: from the package.json bytes VERIFY just hashed against the
+# pin's tree, hashed again here against the tree's entry; never a blob from git's object store.
+rm -f "$MANIFEST"
+pinned "$MANIFEST"
 G rev-parse --verify --quiet "$PIN:package.json" >/dev/null || fail ${index} nopackage
-REQUIRED=$(G cat-file blob "$PIN:package.json" | ${required} ${AUTO_CHECKS.join(" ")}) || fail ${index} badpackage
+[ -f "$MANIFEST" ] || fail ${index} badpackage
+[ "$(G hash-object --no-filters -- "$MANIFEST" 2>/dev/null)" = "$(G rev-parse --verify --quiet "$PIN:package.json" 2>/dev/null)" ] || fail ${index} unverified
+REQUIRED=$(${required} ${AUTO_CHECKS.join(" ")} <"$MANIFEST") || fail ${index} badpackage
+rm -f "$MANIFEST"
 echo "BOAT_CHECK_REQUIRED ${index} $REQUIRED"
-pinned
 for NAME in ${AUTO_CHECKS.join(" ")}; do
   case " $REQUIRED " in
     *" $NAME "*)
@@ -226,6 +239,7 @@ const ERRORS: Record<string, string> = {
   head: "HEAD isn't the approved commit",
   dirty: "the checkout has uncommitted changes",
   manifest: "its package.json isn't the approved commit's (something changed it)",
+  unverified: "the plugin couldn't verify the approved commit's package.json against the commit, so it can't tell which checks are required",
   changed: "a tracked file isn't the approved commit's (an edit git's index flags or settings would hide still counts)",
   excluded: "its .git/info/exclude has rules that hide files from git status, so the plugin can't tell what's in the checkout",
   ignorefile: "an untracked .gitignore hides files from git status, so the plugin can't tell what's in the checkout",

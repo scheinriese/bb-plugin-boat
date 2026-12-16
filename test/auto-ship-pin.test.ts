@@ -5,10 +5,11 @@
 // the checks it says it ran, for information only.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { deflateSync } from "node:zlib";
 import { checksScript, checkStates, parseChecks as parseCheckRun } from "../src/auto-checks.ts";
 import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
@@ -438,6 +439,65 @@ test("re-review: a replaced manifest (git replace) doesn't change which checks t
   assert.doesNotMatch(git(pinned.worker, "show", "HEAD:package.json"), /typecheck/, "git show reads the replacement");
   const run = checksAt(pinned.worker, pinned.head);
   assert.match(reasonOf(run), /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
+});
+
+/** Overwrites the checkout's loose object <oid> with a <type> of other content: git reads it under that ID without checking it. */
+function forge(worker: string, oid: string, type: "blob" | "tree", content: string | Buffer) {
+  const file = join(worker, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+  assert.ok(existsSync(file), `${oid} is a loose object`);
+  const body = Buffer.from(content);
+  rmSync(file, { force: true });
+  writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body])));
+}
+const PASS = "node -e \"process.exit(0)\"";
+
+test("final review repro: a forged loose package.json blob doesn't change which checks the approved commit requires", () => {
+  const MANIFEST = JSON.stringify({ scripts: { test: PASS, ...FAILING } });
+  // The repro: the blob the pin's tree records for package.json, overwritten with a manifest without typecheck and build.
+  const forged = pinnedProject({ "package.json": MANIFEST });
+  forge(forged.worker, git(forged.worker, "rev-parse", "HEAD:package.json"), "blob", JSON.stringify({ scripts: { test: PASS } }));
+  assert.doesNotMatch(git(forged.worker, "cat-file", "blob", "HEAD:package.json"), /typecheck/, "git cat-file reads the forged blob");
+  assert.equal(git(forged.worker, "status", "--porcelain", "--untracked-files=all"), "");
+  const run = checksAt(forged.worker, forged.head);
+  assert.match(reasonOf(run), /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
+  assert.deepEqual(checkStates(run.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "fail (exit 2)" }, { name: "build", state: "fail (exit 4)" }]);
+  // A manifest that can't be verified refuses: never "none" for a check it might require. Here git hash-object of the copy disagrees with the tree.
+  const lying = mkdtempSync(join(tmpdir(), "boat-git-"));
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(lying, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = hash-object ] && { echo ${"0".repeat(40)}; exit 0; }; done\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+  const unverified = pinnedProject({ "package.json": MANIFEST });
+  const targets = [{ path: unverified.worker, head: unverified.head }];
+  const lied = spawnSync("bash", ["-c", checksScript(targets)], { env: { ...ENV, PATH: `${lying}:${process.env.PATH}` }, encoding: "utf8" });
+  const liedRun = parseCheckRun(lied.stdout, targets, lied.status);
+  assert.match(reasonOf(liedRun), /couldn't verify the approved commit's package\.json against the commit, so it can't tell which checks are required/);
+  assert.equal(liedRun.runs.length, 0, "nothing ran");
+  // A package.json that isn't a regular file (a symlink to one) can't be read as the manifest.
+  const linked = pinnedProject({ "real.json": MANIFEST });
+  symlinkSync("real.json", join(linked.worker, "package.json"));
+  git(linked.worker, "add", ".");
+  git(linked.worker, "commit", "--quiet", "-m", "Linked manifest");
+  assert.match(reasonOf(checksAt(linked.worker, git(linked.worker, "rev-parse", "HEAD"))), /the approved commit's package\.json can't be read/);
+  // The honest failing pin still fails the same way.
+  const honest = pinnedProject({ "package.json": MANIFEST });
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
+  // And an honest passing pin still passes: folders, an executable and a symlink, in a sha1 and a sha256 repo.
+  const green = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "./bin/run.sh", typecheck: PASS, build: "node lib/deep/build.js" } }), "bin/run.sh": "#!/bin/sh\nexit 0\n", "lib/deep/build.js": "require('../link.js');\n", "lib/value.js": "module.exports = 1;\n" });
+  execFileSync("chmod", ["+x", join(green.worker, "bin/run.sh")]);
+  symlinkSync("value.js", join(green.worker, "lib/link.js"));
+  git(green.worker, "add", ".");
+  git(green.worker, "commit", "--quiet", "-m", "Executable and link");
+  const greenRun = checksAt(green.worker, git(green.worker, "rev-parse", "HEAD"));
+  assert.equal(greenRun.ok, true, reasonOf(greenRun));
+  assert.deepEqual(checkStates(greenRun.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "pass (exit 0)" }]);
+  const wide = join(mkdtempSync(join(tmpdir(), "boat-sha256-")), "w");
+  git(tmpdir(), "init", "--quiet", "--object-format=sha256", wide);
+  mkdirSync(join(wide, "lib"));
+  writeFileSync(join(wide, "lib/value.js"), "module.exports = true;\n");
+  writeFileSync(join(wide, "package.json"), JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') ? 0 : 1)\"" } }));
+  git(wide, "add", ".");
+  git(wide, "commit", "--quiet", "-m", "Pinned");
+  const wideRun = checksAt(wide, git(wide, "rev-parse", "HEAD"));
+  assert.equal(wideRun.ok, true, reasonOf(wideRun));
 });
 
 test("strict heads: the same commits on the same branch and the same base", () => {
