@@ -523,8 +523,8 @@ storage, and the next check starts the sandbox again.
 
 ## How work lands: pull requests, or ship after approval
 
-Each project picks one (Projects → "How work lands", or
-`bb boat project set <id> --delivery pr|push`):
+Each project picks one (Settings → Plugins → Harbormaster → Projects →
+<project> → Delivery, or `bb boat project set <id> --delivery pr|push`):
 
 - **Draft pull requests** (default): the agent pushes its own branch and
   opens a draft pull request against the base branch. You merge it on
@@ -564,6 +564,30 @@ Each project picks one (Projects → "How work lands", or
     such a task asks you to discard the work, and `bb boat sandbox delete`
     refuses. A task with nothing to ship closes like any other. boat deletes stopped sandboxes after 14 days, so after 10 days
     you get a Needs-you question.
+- **Ships automatically after independent review:** approve once per
+  project instead of per item. Turn it on with **Turn on auto-ship** in
+  Delivery, or tell the project's orchestrator in its chat (it calls
+  `boat_delivery_policy` with your words; a relayed or quoted message
+  never counts). It starts after 30 seconds, with Cancel, and your devices
+  get "Auto-ship turned on for <project>". The project keeps landing as
+  before (commits, or pull requests), and then:
+  - `boat_ship` ships the commits, or merges the pull request, without
+    asking you, only when a separate review task approved the exact head,
+    the base hasn't moved, and the checks passed on that head (GitHub's
+    checks for pull requests; the review's typecheck, test and build run
+    otherwise). After a rebase or new commits, a new approving review is
+    enough. Each ship waits 30 seconds first.
+  - It never goes past branch protection or required reviews, never
+    force-pushes or deletes a branch, and only touches the project's base
+    branch and repos. Discards, paid starts, Frontier at max effort and
+    XLarge sandboxes still ask you.
+  - **Pause**, **Turn off** and **Pause all auto-ships** in Delivery stop
+    it at once, even a ship in its 30 seconds; say "stop auto-ship" in the
+    chat to turn it off. Today's Your move shows each automatic ship as
+    "Shipped automatically: <title>" with **Undo** (a revert commit, or a
+    revert pull request; never forced) and **Auto-ship settings**, and
+    each failure as "Auto-ship failed: <title>". It asks you nothing
+    else about shipping in that project.
 
 ## Reviews
 

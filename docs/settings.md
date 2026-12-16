@@ -63,6 +63,17 @@ The Projects page contains repos, environment, snapshot, size, reviewer and
 delivery settings, with secrets shown by name only. An unset project reviewer
 inherits the global setting; an explicit native task drawer choice wins.
 
+**Delivery** (Settings → Plugins → Harbormaster → Projects → <project> →
+Delivery) is Pull request, Ship to main after your OK, or **Ships
+automatically after independent review**. Choosing that one asks first:
+**Turn on auto-ship** starts a 30-second hold with Cancel. Once on, it shows
+the state, a ship waiting out its hold, recent activity, **Pause**, **Turn
+off** and **Pause all auto-ships** (every project; Resume all is yours
+again). Resuming is a tap of yours, like turning it on. Saving the project
+with another delivery turns auto-ship off. Exports save an auto project as
+its underlying delivery, without the policy. See
+[How work lands](features.md#how-work-lands-pull-requests-or-ship-after-approval).
+
 | Section | Setting | Key | Default |
 | --- | --- | --- | --- |
 | Advanced | Screenshots and recordings | `evidenceUploader` | empty (off) |

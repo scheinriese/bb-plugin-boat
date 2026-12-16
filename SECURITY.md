@@ -88,6 +88,43 @@ needs one bb feature: a caller label in a plugin's RPC context that tells
 bb's own app from a CLI client. When bb has it, `registerOwnerRpc`
 (src/owner-consent.ts) is the one place that would require it.
 
+### Ships automatically after independent review
+
+A project set to **Ships automatically after independent review**
+(Settings → Plugins → Harbormaster → Projects → <project> → Delivery)
+ships, or merges its pull requests, with no OK per item. What you trust
+then is the independent review's verdict, plus what the plugin checks
+itself right before every push or merge: the approving review is by a
+separate review task, the head it recorded is the current head (and the
+base hasn't moved), and the checks passed on that head. For pull requests
+the plugin reads GitHub's checks itself. For projects that ship without
+pull requests, the checks are what the review agent reports running (its
+CHECKS line): the plugin doesn't run them, so a review that's wrong or
+misled can ship broken or unwanted work. Keep CI and branch rules on the
+base branch.
+
+Only you turn it on: the switch in Delivery (a UI handler, like your Ship
+click), or your own message in that project's orchestrator chat, which the
+plugin checks itself (a turn you started, no relay or other chat, your
+exact words, the project's own orchestrator). No agent tool can turn it on
+or widen it. It waits 30 seconds with Cancel, and your devices get the
+notice "Auto-ship turned on for <project>", always. The same caveat as
+above applies: an agent with `bb` CLI access can reach the Delivery switch
+as the app does, and an agent able to run `bb boat orchestrator on` can make
+its chat a project's orchestrator, though it still needs a turn you
+started with your words in it.
+
+What it never does: push or merge outside the project's base branch and
+repos, force-push, delete branches, change hosting settings, or get past
+branch protection and required reviews. Discards, paid starts, Frontier at
+max effort and XLarge sandboxes stay yours.
+
+To stop it: **Pause**, **Turn off** or **Pause all auto-ships** in Delivery
+(also reachable from Your move). They act at once, including on a ship
+waiting out its 30-second hold. Every automatic ship is logged (task, head,
+base, review, checks, time) and shows in Your move with **Undo**, which
+reverts with a new commit or a revert pull request, never by force.
+
 ## What the plugin can reach
 
 bb plugins are full-trust code: this one runs inside bb's server with the

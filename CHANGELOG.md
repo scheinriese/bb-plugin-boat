@@ -186,6 +186,29 @@
   refuses a `threadId` that isn't the asker's home or a chat it owns work in
   (for the chief asking for a lead, that lead's), so an agent can't put an
   ask in another project's chat.
+- **Ships automatically after independent review.** A project's Delivery
+  (Settings → Plugins → Harbormaster → Projects → <project> → Delivery) has
+  a third choice: approve once and its work ships, or its pull requests
+  merge, without an OK per item. Only you turn it on: **Turn on auto-ship**
+  there, or your own message in the project's orchestrator chat, which the
+  orchestrator passes to the new `boat_delivery_policy` with your exact
+  words (a relayed or quoted message, another chat, an agent's turn or a
+  tool result never counts). It starts after 30 seconds with Cancel and a
+  push notice. Then `boat_ship` ships only when a separate review task
+  approved the exact head, the base hasn't moved, and the checks passed on
+  that head (GitHub's checks for pull requests; the review's new CHECKS
+  line for typecheck, tests and build otherwise), after a 30-second hold;
+  after a rebase, a new approving review is enough. It never goes past
+  branch rules or required reviews, never forces or deletes, and stays on
+  the project's base branch and repos; discards, paid starts, Frontier at
+  max and XLarge sandboxes still ask you. **Pause**, **Turn off** and
+  **Pause all auto-ships** stop it at once, even mid-hold. Every automatic
+  ship is logged and shows in Your move as "Shipped automatically" with
+  **Undo** (a revert commit or revert pull request) and a link to the
+  settings; failures show as "Auto-ship failed" and reach your devices. In
+  those projects Your move asks nothing else about shipping, and
+  `boat_protocol` tells the orchestrator to ship after an approving review.
+  The project editor's "How work lands" is now "Delivery".
 
 ## 0.3.0 (release candidate, not tagged)
 

@@ -704,12 +704,14 @@ function ProjectForm({
         </span>
       </label>
       <Field
-        label="How work lands"
+        label="Delivery"
         htmlFor="ca-project-delivery"
         hint={
-          delivery === "push"
-            ? "Tasks only commit; you look at their preview and ship it with one click (or tell the orchestrator). Nothing reaches the base branch without you."
-            : "Each task pushes its own branch and opens a draft pull request."
+          delivery === "auto"
+            ? "Work ships after an independent review approves it and its checks pass. Pause or turn it off in the project's Delivery; saving another choice here turns it off."
+            : delivery === "push"
+              ? "Tasks only commit; you look at their preview and ship it with one click (or tell the orchestrator). Nothing reaches the base branch without you."
+              : "Each task pushes its own branch and opens a draft pull request."
         }
       >
         <Select

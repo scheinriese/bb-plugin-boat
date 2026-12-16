@@ -185,7 +185,8 @@ may block `bb`. `bb boat …` is only for what no tool does.
 | `boat_ready` | Mark work ready for you to review (after the review approved) |
 | `boat_preview` | List previews; wake, extend or stop one |
 | `boat_wake` | Bring a chat or task stuck on a paused or resuming machine back (`bb boat sandbox wake`) |
-| `boat_ship` | Projects that ship after approval: push the work to the base branch, only on your OK in the orchestrator's chat (or, with Team on, your tap on its Approve ask) |
+| `boat_ship` | Projects that ship after approval: push the work to the base branch, only on your OK in the orchestrator's chat (or, with Team on, your tap on its Approve ask); in projects that ship automatically, after an approving independent review with no OK per item |
+| `boat_delivery_policy` | Turns the project's auto-ship on when you ask in its orchestrator chat (your exact words, never a relay), or off |
 
 `boat_ship` only works from the task's own orchestrator chat, after the
 task's latest turn was reported there and you wrote in that chat since.
