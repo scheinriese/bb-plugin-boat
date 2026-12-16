@@ -69,9 +69,22 @@ export function approvedWork(engine: TeamEngine, approval: OwnerApproval): Appro
  */
 function chiefApproved(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): ShipConsent | null {
   const engine = runtime.team?.engine;
-  if (!engine?.enabled() || !runtime.autoShip || !threadId || threadId !== task.orchestratorThreadId) return null;
+  if (!engine?.enabled() || !runtime.autoShip || !threadId || threadId !== task.orchestratorThreadId || !activeLead(engine, threadId)) return null;
   const approval = engine.liveApproval("ship", task.id);
   return approval ? runtime.autoShip.approvedShip(task, approvedWork(engine, approval), signal) : null;
+}
+
+/**
+ * The member whose home is this chat (the task's lead), only while it and
+ * the chief are active: a lead the owner paused (Pause and revoke included)
+ * uses no approval, as its grants go unused (findGuardGrant), and pausing the
+ * chief stops every approval said in its chat until it's resumed.
+ */
+export function activeLead(engine: TeamEngine, threadId: string): Member | null {
+  const chief = engine.chief();
+  if (!chief || chief.status !== "active" || chief.pauseRequested) return null;
+  const member = engine.store.list("member").find((m) => m.homeThreadId === threadId && m.status !== "archived");
+  return member && member.status === "active" && !member.pauseRequested ? member : null;
 }
 
 /** A refusal's reason, with why the owner's approval in the chief's chat didn't cover it (when there was one). */
@@ -86,7 +99,7 @@ const withChief = (reason: string, chief: ShipConsent | null) => (chief && !chie
 export async function mergeTask(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<{ text: string; outcome: "merged" | "queued" }> {
   const auto = runtime.autoShip!;
   const engine = runtime.team?.engine;
-  if (auto.target(task, threadId).kind !== "auto" && engine?.enabled() && threadId && threadId === task.orchestratorThreadId) {
+  if (auto.target(task, threadId).kind !== "auto" && engine?.enabled() && threadId && threadId === task.orchestratorThreadId && activeLead(engine, threadId)) {
     const approval = engine.liveApproval("merge", task.id);
     if (approval) return auto.approvedMerge(task, approvedWork(engine, approval), signal);
   }

@@ -83,6 +83,16 @@ function capMessage(held: Assignment[]) {
     "Each frees its slot when its assignee reports it with team_report or it reaches its deadline. Notifications don't count."
   );
 }
+/**
+ * What a chief-chat consent approves, as its message's consumption key: an
+ * ask (any revision or option), or one task's ship, merge or discard.
+ */
+export const approvalItem = (subject: OwnerConsent["subject"]): string | null =>
+  subject.kind === "ask"
+    ? `ask:${subject.askId}`
+    : subject.kind === "ship" || subject.kind === "merge" || subject.kind === "discard"
+      ? `${subject.kind}:${subject.taskId}`
+      : null;
 /** A guarded ship's or merge's hold: 30 s, as a held send's. */
 let effectHoldMs = 30_000;
 /** Tests only: the plugin runs in their process; nothing else can call this. */
@@ -1091,6 +1101,9 @@ export class TeamEngine {
         throw new Error("A ship ask approved in the chief's chat ships through the owner's approvals, each bound to its reviewed head");
       if (a.state === "confirming" && a.answer?.option !== option.id)
         throw new Error("This ask is waiting for the owner's confirm of another option in bb");
+      // The message answers this ask once, in this transaction: after a Cancel in
+      // the tray (which reopens it), only new words of the owner's answer it again.
+      this.recordApproval(consent, false, 0, "used");
       if (option.action === "defer")
         return {
           ask: this.putAsk(a, { state: "open", answer: null, deferredUntil: new Date(this.now().getTime() + 86400000).toISOString() }),
@@ -1132,22 +1145,17 @@ export class TeamEngine {
    * only). `consent` must be the record just minted from their message; an
    * older live approval for the same task and action gives way to it.
    */
-  recordApproval(consent: OwnerConsent, batch: boolean, ttlMs: number): OwnerApproval {
+  recordApproval(consent: OwnerConsent, batch: boolean, ttlMs: number, status: "active" | "used" = "active"): OwnerApproval {
     this.requireEnabled();
     assertOwnerConsent(consent, consent.subject);
     if (!fromChiefChat(consent)) throw new Error(NOT_OWNER);
     return this.store.transaction(() => {
       const at = this.at();
       const subject = consent.subject;
-      // Each message of the owner's approves each task's action once.
-      const same = (old: OwnerApproval) =>
-        old.consent.words?.threadId === consent.words!.threadId &&
-        old.consent.words?.messageId === consent.words!.messageId &&
-        old.consent.subject.kind === subject.kind &&
-        "taskId" in old.consent.subject &&
-        "taskId" in subject &&
-        old.consent.subject.taskId === subject.taskId;
-      if (this.store.list("approval").some((old) => old.status === "used" && same(old)))
+      // Each message of the owner's approves each item once, whatever became of
+      // it since: used, replaced, refused, or cancelled in the tray. Only new
+      // words approve it again.
+      if (this.messageUsed(consent.words!, approvalItem(subject)))
         throw new Error("That message of the owner's already approved this once; only a new message of theirs approves it again");
       if ("taskId" in subject)
         for (const old of this.store.list("approval"))
@@ -1157,9 +1165,9 @@ export class TeamEngine {
         id: consent.id,
         consent,
         batch,
-        status: "active",
+        status,
         expiresAt: new Date(this.now().getTime() + ttlMs).toISOString(),
-        usedAt: null,
+        usedAt: status === "used" ? at : null,
         outcome: null,
         revision: 0,
         createdAt: at,
@@ -1169,6 +1177,16 @@ export class TeamEngine {
       this.changed();
       return approval;
     });
+  }
+  /**
+   * Has this message of the owner's (its chat and bb's id for it) already
+   * approved this item (approvalItem), in any approval kept since?
+   */
+  messageUsed(words: { threadId: string; messageId: string }, item: string | null): boolean {
+    if (item === null) return false;
+    return this.store
+      .list("approval")
+      .some((old) => old.consent.words?.threadId === words.threadId && old.consent.words?.messageId === words.messageId && approvalItem(old.consent.subject) === item);
   }
   /** The live approval said in the chief's chat for this task and action, if any (newest first). */
   liveApproval(kind: "ship" | "merge" | "discard", taskId: string): OwnerApproval | null {
@@ -1203,12 +1221,17 @@ export class TeamEngine {
       return this.store.put("approval", { ...p, status: "used", usedAt: at, revision: p.revision + 1, updatedAt: at }, p.revision);
     });
   }
-  /** Note what became of an approval (shipped, refused, failed). */
-  settleApproval(id: string, outcome: string) {
+  /** Note what became of an approval (shipped, refused, failed); `void` retires an unused one that can't be used any more. */
+  settleApproval(id: string, outcome: string, status?: "void") {
     if (!this.enabled()) return;
     this.store.transaction(() => {
       const p = this.store.list("approval").find((x) => x.id === id);
-      if (p) this.store.put("approval", { ...p, outcome: outcome.slice(0, 600), revision: p.revision + 1, updatedAt: this.at() }, p.revision);
+      if (p)
+        this.store.put(
+          "approval",
+          { ...p, outcome: outcome.slice(0, 600), status: status && p.status === "active" ? status : p.status, revision: p.revision + 1, updatedAt: this.at() },
+          p.revision,
+        );
     });
     this.changed();
   }

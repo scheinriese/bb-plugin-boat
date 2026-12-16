@@ -26,9 +26,13 @@
 // Only then does it mint a consent record (channel chief-chat, with the
 // message's id and text: src/owner-consent.ts) and act: ship or merge
 // (AutoShip.approvedShip / approvedMerge: the review at that head, the checks,
-// a pinned push, an audit entry with Undo), answer the named ask, discard, or
-// turn auto-ship on (AutoShip.chiefWords). A lead's boat_ship accepts a
-// stored approval that's still unused, at the same head (src/team/consent.ts).
+// a pinned push, an audit entry with Undo), answer the named ask, discard
+// (bound to the exact work the task's latest turn left, read again right
+// before the close), or turn auto-ship on (AutoShip.chiefWords). Each message
+// approves each item once, whatever became of it, a Cancel in the tray
+// included (engine.messageUsed). A lead's boat_ship accepts a stored approval
+// that's still unused, at the same head, while it and the chief are active
+// (src/team/consent.ts).
 // Never covered: anything the command doesn't name, work that changed after
 // it, and money, messages to people, personal uploads, deletions and full
 // access on the Mac unless the command names them explicitly.
@@ -39,11 +43,11 @@ import { describeClose } from "../close-outcome.ts";
 import { chiefAffirmative, normalizeIntent, type NamedProject, type ShipItem } from "../owner-intent.ts";
 import { chiefConsent, heardFromOwner, type OwnerMessage } from "../owner-consent.ts";
 import type { Runtime } from "../runtime.ts";
-import { sameHeads } from "../review-heads.ts";
+import { sameHeads, sameWork, type WorkSnapshot } from "../review-heads.ts";
 import { TaskError } from "../service.ts";
 import { OPEN_STATUSES, type Task } from "../store.ts";
 import { notOwnersTurn } from "../turn-origins.ts";
-import { approvedWork, reportedAt, shippedBefore, shippedEvidence, SHIP_ACTION } from "./consent.ts";
+import { activeLead, approvedWork, reportedAt, shippedBefore, shippedEvidence, SHIP_ACTION } from "./consent.ts";
 import type { TeamEngine } from "./engine.ts";
 
 export const OWNER_APPROVE_TOOL = "team_owner_approve";
@@ -205,6 +209,31 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
   const now = await runtime.service.readHeads(task, signal);
   if (now && !sameHeads(reviewed.review.heads, now)) return { ok: false, reason: `its commits changed since review ${reviewed.review.reviewId} approved them` };
   return { ok: true, subject: { kind: "ship", taskId: task.id, reviewId: reviewed.review.reviewId, heads: reviewed.review.heads } };
+}
+
+/**
+ * The exact work a discard covers: the work the task's latest turn left, as
+ * Harbormaster read it when that turn ended (what the owner was shown), and
+ * still exactly that in the sandbox now. Content, never turn counts or times:
+ * a commit or a file added since, in a turn or not, isn't covered.
+ */
+async function discardWork(runtime: Runtime, task: Task, signal?: AbortSignal): Promise<{ ok: true; work: WorkSnapshot[] } | { ok: false; reason: string }> {
+  if (task.delivery !== "push") return { ok: false, reason: `${task.id}'s work is in its pull request, so there's nothing to throw away; the chief can close it instead` };
+  if (task.sandboxId === null) return { ok: false, reason: `${task.id} has no sandbox, so there's nothing to throw away; the chief can close it instead` };
+  const recorded = runtime.service.store.latestEvent(task.id, "turn-work");
+  let left: { turns?: unknown; work?: unknown } = {};
+  try {
+    left = recorded ? (JSON.parse(recorded.text) as typeof left) : {};
+  } catch {
+    left = {};
+  }
+  if (left.turns !== task.turns || !Array.isArray(left.work))
+    return { ok: false, reason: `Harbormaster has no exact record of ${task.id}'s work as its latest turn left it, so it can't tell the owner's words cover all of it; nothing was discarded` };
+  const now = await runtime.service.readWork(task, signal);
+  if (now === null) return { ok: false, reason: `Harbormaster couldn't read ${task.id}'s work in its sandbox (it may be stopped), so nothing was discarded; wake it and ask again` };
+  if (!sameWork(left.work as WorkSnapshot[], now))
+    return { ok: false, reason: `${task.id}'s work changed after its latest turn was reported (a commit or files the owner wasn't shown), so their words don't cover it; nothing was discarded` };
+  return { ok: true, work: now };
 }
 
 /** Tell the task's own chats what happened (the lead reads it; it's never consent). */
@@ -381,9 +410,19 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
       if (ask.state === "confirming" && ask.answer?.option !== option.id) throw new Error(`${ask.id} is waiting for the owner's confirm of another option in bb`);
       const task = runtime.service.store.get(ask.scope.targets[0]!);
       if (!task) throw new Error(`Harbormaster has no task ${ask.scope.targets[0]}`);
+      if (engine.messageUsed(said, `ask:${ask.id}`))
+        throw new TaskError(`Not approved: that message of the owner's already answered ${ask.id} once.`, "approval_stale", "Only a new message of theirs answers it again.");
       const shipped = await shipOne(runtime, engine, said, task, false, input.keep_open === true, signal);
       const approval = shipped.consent ? engine.store.get("approval", shipped.consent) : null;
-      if (approval) engine.answerFromApprovals(ask.id, [approval], option.id);
+      if (approval) {
+        // The message has answered this ask: like the task's ship, never again.
+        try {
+          engine.recordApproval(chiefConsent(said, { kind: "ask", askId: ask.id, revision: ask.revision, option: option.id }), false, 0, "used");
+        } catch (error) {
+          runtime.bb.log.warn(`ask ${ask.id}: ${message(error)}`);
+        }
+        engine.answerFromApprovals(ask.id, [approval], option.id);
+      }
       await notifyShipped(runtime, chief.name, said, [shipped]);
       runtime.changed();
       return done([{ id: ask.id, title: ask.title, outcome: approval ? "answered" : "not done", detail: approval ? `${option.label}, for ${task.id} below` : "Its task can't be approved as it is now" }, shipped]);
@@ -411,17 +450,38 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
         items.push({ id: task.id, title: task.title, outcome: "not covered", detail: changed });
         continue;
       }
+      if (engine.messageUsed(said, `discard:${task.id}`)) {
+        items.push({ id: task.id, title: task.title, outcome: "not done", detail: "That message of the owner's already approved this once; only a new message of theirs approves it again" });
+        continue;
+      }
+      const bound = await discardWork(runtime, task, signal);
+      if (!bound.ok) {
+        items.push({ id: task.id, title: task.title, outcome: "not covered", detail: bound.reason });
+        continue;
+      }
       let approval: OwnerApproval;
       try {
-        approval = engine.recordApproval(chiefConsent(said, { kind: "discard", taskId: task.id, turns: task.turns }), false, APPROVAL_TTL_MS);
+        approval = engine.recordApproval(chiefConsent(said, { kind: "discard", taskId: task.id, turns: task.turns, work: bound.work }), false, APPROVAL_TTL_MS);
       } catch (error) {
         items.push({ id: task.id, title: task.title, outcome: "not done", detail: message(error) });
         continue;
       }
       try {
-        // Right before the close: still idle, at the turn the approval names.
+        // Right before the close: the same task, still idle at that turn, with
+        // exactly the work the approval is bound to. Anything else, or work that
+        // can't be read, is refused and nothing is thrown away.
+        const work = await runtime.service.readWork(runtime.service.store.get(task.id) ?? task, signal);
         const now = runtime.service.store.get(task.id);
-        const moved = !now ? `${task.id} is gone` : (changedSince(now, said.at) ?? (now.turns !== task.turns ? `${task.id} had a newer turn` : null));
+        const moved = !now
+          ? `${task.id} is gone`
+          : (changedSince(now, said.at) ??
+            (now.turns !== task.turns
+              ? `${task.id} had a newer turn`
+              : work === null
+                ? `Harbormaster couldn't read ${task.id}'s work right before the close, so nothing was discarded`
+                : !sameWork(bound.work, work)
+                  ? `${task.id}'s work changed after the owner's OK (a commit or files since), so nothing was discarded; ask them again`
+                  : null));
         if (moved) throw new Error(moved);
         engine.spendApproval(approval.id);
         const result = await runtime.service.closeTask(task.id, { status: "cancelled", discard: true, signal });
@@ -430,7 +490,7 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
         await tellLead(runtime, task, `[boat] Discarded task ${task.id} "${task.title}" with the owner's OK in the chief's chat (${approval.id}): ${closed}`);
         items.push({ id: task.id, title: task.title, outcome: "discarded", detail: closed, consent: approval.id });
       } catch (error) {
-        engine.settleApproval(approval.id, message(error));
+        engine.settleApproval(approval.id, message(error), "void");
         items.push({ id: task.id, title: task.title, outcome: "not done", detail: message(error), consent: approval.id });
       }
     }
@@ -507,7 +567,8 @@ export async function approvalsCovering(runtime: Runtime, engine: TeamEngine, ta
   const found: OwnerApproval[] = [];
   for (const target of targets) {
     const task = runtime.service.store.get(target);
-    if (!task || !runtime.autoShip) return null;
+    // As boat_ship reads them: only for the task's own active lead, while the chief is active.
+    if (!task || !runtime.autoShip || !task.orchestratorThreadId || !activeLead(engine, task.orchestratorThreadId)) return null;
     const approval = engine.liveApproval(task.delivery === "pr" ? "merge" : "ship", task.id);
     const subject = approval?.consent.subject;
     if (!approval || !subject) return null;
