@@ -46,11 +46,13 @@ export function useAutoShipUndo() {
 /** What an audit line says, in the panel. */
 export function entryText(entry: AutoShipEntry): string {
   const title = entry.title ?? "a task";
+  // The owner's words in the chief's chat, rather than the orchestrator chat or a policy (docs/team/SPEC.md §5.13).
+  const chief = entry.by === "chief";
   switch (entry.kind) {
     case "on":
-      return `Turned on from the orchestrator chat ${entry.detail ?? ""}`.trim();
+      return `Turned on from ${chief ? "the chief's chat" : "the orchestrator chat"} ${entry.detail ?? ""}`.trim();
     case "resumed":
-      return `Resumed from the orchestrator chat ${entry.detail ?? ""}`.trim();
+      return `Resumed from ${chief ? "the chief's chat" : "the orchestrator chat"} ${entry.detail ?? ""}`.trim();
     case "off":
       return entry.by === "plugin" ? (entry.detail ?? "Turned off") : entry.by === "agent" ? "Turned off by an agent" : "Turned off";
     case "paused":
@@ -58,13 +60,13 @@ export function entryText(entry: AutoShipEntry): string {
     case "paused-all":
       return "Paused all auto-ships";
     case "shipped":
-      return `Shipped automatically: ${title}`;
+      return `${chief ? "Shipped with your OK" : "Shipped automatically"}: ${title}`;
     case "merged":
-      return `Merged automatically: ${title}`;
+      return `${chief ? "Merged with your OK" : "Merged automatically"}: ${title}`;
     case "stopped":
       return `Stopped on its way: ${title}`;
     case "failed":
-      return `Auto-ship failed: ${title}`;
+      return `${chief ? "Ship failed" : "Auto-ship failed"}: ${title}`;
     case "undone":
       return `Undone: ${title}`;
     case "undo-failed":

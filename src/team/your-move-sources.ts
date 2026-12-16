@@ -37,6 +37,7 @@ export function readAutoShips(runtime: Pick<Runtime, "service" | "autoShip">, no
     .map((entry) => ({
       id: entry.id,
       kind: entry.kind as YourMoveAutoShip["kind"],
+      by: entry.by,
       projectId: entry.projectId,
       taskId: entry.taskId,
       title: entry.title,

@@ -43,10 +43,14 @@ export interface YourMoveTask {
   /** Its project ships automatically now (auto delivery): no Ship or Merge row, the plugin does it. */
   autoShips?: boolean;
 }
-/** A recent automatic ship or merge, or one that failed (src/auto-ship.ts's audit). */
+/**
+ * A recent automatic ship or merge, or one that failed (src/auto-ship.ts's
+ * audit); by "chief": one the owner approved in the chief's chat (§5.13).
+ */
 export interface YourMoveAutoShip {
   id: string;
   kind: "shipped" | "merged" | "failed";
+  by?: string;
   projectId: string;
   taskId: string | null;
   title: string | null;
@@ -389,19 +393,22 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       projectId: entry.projectId,
     };
     const title = entry.title ?? "a task";
+    // Approved by the owner in the chief's chat, rather than by a policy.
+    const chief = entry.by === "chief";
     if (entry.kind === "failed") {
-      items.push({ ...row, key: `blocker:auto:${entry.id}`, kind: "blocker", title: `Auto-ship failed: ${title}`, detail: entry.detail, open: entry.orchestratorThreadId ? "thread" : "task" });
+      items.push({ ...row, key: `blocker:auto:${entry.id}`, kind: "blocker", title: `${chief ? "Ship failed" : "Auto-ship failed"}: ${title}`, detail: entry.detail, open: entry.orchestratorThreadId ? "thread" : "task" });
       continue;
     }
     const pr = entry.prUrl?.match(/\/pull\/(\d+)/)?.[1];
+    const said = chief ? "; you OK'd it in the chief's chat" : "";
     items.push({
       ...row,
       key: `shipped:${entry.id}`,
       kind: "shipped",
-      title: `Shipped automatically: ${title}`,
+      title: `${chief ? "Shipped with your OK" : "Shipped automatically"}: ${title}`,
       detail: entry.kind === "merged"
-        ? `Merged ${pr ? `PR #${pr}` : "its pull request"} into ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim()
-        : `Pushed ${entry.head?.slice(0, 7) ?? "its commits"} to ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim(),
+        ? `Merged ${pr ? `PR #${pr}` : "its pull request"} into ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim() + said
+        : `Pushed ${entry.head?.slice(0, 7) ?? "its commits"} to ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim() + said,
     });
   }
 
