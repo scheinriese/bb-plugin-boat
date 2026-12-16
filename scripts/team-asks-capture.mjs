@@ -133,7 +133,11 @@ try {
         assert.equal(facts.row.padding, "12px 14px");
         assert.equal(facts.row.title, "13px/18px 500");
         assert.equal(facts.row.face, 20);
-        if (width > 800) assert.match(facts.row.button, /^12px\/16px 5px 12px r6px h(26|28)$/, `${name}: 26 px primary, 28 px secondary`);
+        if (width > 800) {
+          // 26 px primary, 28 px secondary; a long label wraps, 16 px a line, never cut.
+          const [, height] = /^12px\/16px 5px 12px r6px h(\d+)$/.exec(facts.row.button) ?? [];
+          assert.ok(height && [26, 28].some((one) => (Number(height) - one) % 16 === 0 && Number(height) >= one), `${name}: 26 px primary, 28 px secondary, +16 px a wrapped line (${facts.row.button})`);
+        }
         else assert.match(facts.row.button, /^13px\/16px 8px 14px r6px h(3[6-9]|[4-9]\d)$/, `${name}: phone targets at least 36 px`);
       }
       if (theme === "dark") {
