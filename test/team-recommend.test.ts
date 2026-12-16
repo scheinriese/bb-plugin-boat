@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { makeService } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
-import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
+import { answerHeads, HEAD_A, HEAD_B, headsOutput, insertShipTask } from "./ship-heads.ts";
 import { tapAnswer } from "./owner-tap.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { SHIP_ACTION, shipReadError } from "../src/team/consent.ts";
@@ -221,4 +221,53 @@ test("a ship confirm wakes a stopped sandbox and reads its commits; only if that
   assert.equal(e.env.boat.calls.filter((c) => c.startsWith("resume")).length, before + 1, "one try, not a loop");
   assert.doesNotMatch(shipReadError("Sticky header", { stopped: true, woke: false }), /Resume it/);
   assert.equal(e.engine.store.get("ask", second.id).state, "confirming", "still the confirm the owner tapped into");
+});
+
+test("two tasks on one sandbox: one wake, and each confirm shows its own task's commits", async (t) => {
+  const e = await setup(t);
+  // A shared sandbox (a Mac, say) with a checkout per task, stopped.
+  const first = await insertShipTask(e.env, "t_header", "home-web", "Sticky header");
+  e.env.store.update(first.id, { sandboxId: "bx_shared", repoPath: "/home/user/work/web-header" });
+  const second = await insertShipTask(e.env, "t_footer", "home-web", "Footer links");
+  e.env.store.update(second.id, { sandboxId: "bx_shared", repoPath: "/home/user/work/web-footer" });
+  const sandbox = e.env.boat.addSandbox("bx_shared", "default", "stopped");
+  // Room to resume it beside the two sandboxes the launches made.
+  e.env.boat.limitsValue = { ...e.env.boat.limitsValue, maxActiveSandboxes: 5 };
+  // Each checkout has its own head; nothing answers while the sandbox is stopped.
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_HEAD")) return previous(script);
+    if (sandbox.state === "stopped") return { exitCode: 1, stdout: "", stderr: "stopped" };
+    return { exitCode: 0, stdout: headsOutput(script.includes("/web-header") ? HEAD_A : HEAD_B), stderr: "" };
+  };
+  const raise = async (taskId: string, title: string) =>
+    (JSON.parse(
+      await e.tool("team_create_ask", {
+        memberId: e.lead.id, verb: "Approve", title, unblocks: "Shipping it", secondary: "Deny",
+        options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }],
+        recommendedBecause: "its review approved it",
+        scope: { actionClass: SHIP_ACTION, targets: [taskId], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+      }),
+    ) as { ask: Ask }).ask;
+  const header = await raise("t_header", "Ship the sticky header");
+  const footer = await raise("t_footer", "Ship the footer links");
+  const tap = async (ask: Ask) =>
+    (await e.rpc<{ ask: Ask }>("answerAsk", { askId: ask.id, revision: ask.revision, option: "approve", surface: "tray" })).ask;
+  const [headerTapped, footerTapped] = [await tap(header), await tap(footer)];
+  // Both confirms open at once while the sandbox is still coming back.
+  let release!: () => void;
+  e.env.boat.resumeGate = new Promise<void>((resolve) => (release = resolve));
+  const opening = Promise.all([
+    e.rpc<{ ask: Ask }>("openAskConfirm", { askId: header.id, revision: headerTapped.revision }),
+    e.rpc<{ ask: Ask }>("openAskConfirm", { askId: footer.id, revision: footerTapped.revision }),
+  ]);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  release();
+  const [headerOpened, footerOpened] = await opening;
+  assert.equal(e.env.boat.calls.filter((c) => c.startsWith("resume bx_shared")).length, 1, "one wake for the shared sandbox");
+  assert.equal(headerOpened.ask.work?.[0]?.taskId, "t_header");
+  assert.equal(headerOpened.ask.work?.[0]?.repos[0]?.head, HEAD_A, "the header's own commits");
+  assert.equal(footerOpened.ask.work?.[0]?.taskId, "t_footer");
+  assert.equal(footerOpened.ask.work?.[0]?.repos[0]?.head, HEAD_B, "the footer's own commits, never the header's");
+  assert.equal(footerOpened.ask.work?.[0]?.repos[0]?.path, "/home/user/work/web-footer");
 });

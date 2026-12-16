@@ -5390,33 +5390,65 @@ export class BoatService {
     }
   }
 
-  /** One wake-and-read per sandbox at a time (two surfaces can open the same confirm). */
-  private readonly headWakes = new Map<string, Promise<HeadsRead>>();
+  /**
+   * One wake per sandbox at a time: tasks can share a sandbox (a Mac with a
+   * checkout per task), and two confirms can open at once. Only the wake is
+   * shared; every read of heads is the task's own.
+   */
+  private readonly sandboxWakes = new Map<string, Promise<boolean>>();
+  /** How many wakes went through per sandbox, so a read can tell another caller woke it meanwhile. */
+  private readonly sandboxWakeCounts = new Map<string, number>();
+  /** One read per task and checkout at a time (two surfaces can open the same confirm). */
+  private readonly awakeReads = new Map<string, Promise<HeadsRead>>();
   /**
    * readHeads for the owner's confirm (Team's ship confirm): when the read
    * fails because the sandbox is stopped, resume it, as a ship would, and read
-   * once more. Never more than one resume per call. `stopped`: it was stopped;
-   * `woke`: the resume went through.
+   * once more. Never more than one resume per call, and one at a time per
+   * sandbox. The heads are always this task's own: keyed by the task and its
+   * checkouts, never shared with another task on the same sandbox.
+   * `stopped`: it was stopped; `woke`: a resume went through.
    */
   readHeadsAwake(task: Task, signal?: AbortSignal): Promise<HeadsRead> {
-    const key = task.sandboxId ?? task.id;
-    const running = this.headWakes.get(key);
+    const key = JSON.stringify([task.id, task.sandboxId, this.shipTargets(task).map((target) => target.path)]);
+    const running = this.awakeReads.get(key);
     if (running) return running;
     const read = (async (): Promise<HeadsRead> => {
+      const sandboxId = task.sandboxId;
+      const wakesBefore = sandboxId === null ? 0 : (this.sandboxWakeCounts.get(sandboxId) ?? 0);
       const first = await this.readHeads(task, signal);
-      if (first !== null || task.sandboxId === null) return { heads: first, stopped: false, woke: false };
-      const sandbox = await this.sandboxProvider(task).findInfo(task.sandboxId, signal).catch(() => null);
-      if (sandbox === null || ACTIVE_STATES.has(sandbox.state)) return { heads: null, stopped: false, woke: false };
-      try {
-        await this.resumeSandbox(task.sandboxId, signal);
-      } catch (error) {
-        this.hooks.log.warn(`wake ${task.id} to read its heads: ${errorText(error)}`);
-        return { heads: null, stopped: true, woke: false };
+      if (first !== null || sandboxId === null) return { heads: first, stopped: false, woke: false };
+      // Another confirm is waking this sandbox, or woke it while this read ran: read after it.
+      const joined = this.sandboxWakes.get(sandboxId);
+      if (joined || (this.sandboxWakeCounts.get(sandboxId) ?? 0) !== wakesBefore) {
+        if (joined && !(await joined)) return { heads: null, stopped: true, woke: false };
+        return { heads: await this.readHeads(task, signal), stopped: true, woke: true };
       }
+      const sandbox = await this.sandboxProvider(task).findInfo(sandboxId, signal).catch(() => null);
+      if (sandbox === null || ACTIVE_STATES.has(sandbox.state)) return { heads: null, stopped: false, woke: false };
+      if (!(await this.wakeToRead(sandboxId, task.id, signal))) return { heads: null, stopped: true, woke: false };
       return { heads: await this.readHeads(task, signal), stopped: true, woke: true };
-    })().finally(() => this.headWakes.delete(key));
-    this.headWakes.set(key, read);
+    })().finally(() => this.awakeReads.delete(key));
+    this.awakeReads.set(key, read);
     return read;
+  }
+  /** Resume a stopped sandbox for a read, once at a time per sandbox: true when it came back. */
+  private wakeToRead(sandboxId: string, taskId: string, signal?: AbortSignal): Promise<boolean> {
+    const running = this.sandboxWakes.get(sandboxId);
+    if (running) return running;
+    const wake = this.resumeSandbox(sandboxId, signal)
+      .then(
+        () => {
+          this.sandboxWakeCounts.set(sandboxId, (this.sandboxWakeCounts.get(sandboxId) ?? 0) + 1);
+          return true;
+        },
+        (error: unknown) => {
+          this.hooks.log.warn(`wake ${taskId} to read its heads: ${errorText(error)}`);
+          return false;
+        },
+      )
+      .finally(() => this.sandboxWakes.delete(sandboxId));
+    this.sandboxWakes.set(sandboxId, wake);
+    return wake;
   }
 
   /**
