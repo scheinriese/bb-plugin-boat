@@ -7,17 +7,23 @@
   reach the Boat API … peer closed connection without sending TLS
   close_notify)": each sandbox command was one silent request to boat.dev
   (`boat exec --timeout <=600`), and some paths, such as a VPN on the bb
-  machine, drop those at exactly 60 s. Every sandbox command now streams
-  (`boat exec --timeout 0`). If the stream drops anyway, the plugin
+  machine, drop those at exactly 60 s. Every sandbox command now streams:
+  boat's own `--timeout` is above 600 (the caller's time limit plus a
+  minute, at least 601 s), the mode where boat streams the output. If the
+  stream drops anyway, the plugin
   reattaches (`boat exec --attach <pid>`) instead of failing, and boat's
   offsets make sure each byte of output counts once. Only the command's exit
-  code decides: a dropped connection never reads as a failed check. Output
+  code decides, read from boat's exit event (in this mode the CLI itself
+  exits 0): a dropped connection never reads as a failed check. Output
   that can't be accounted for is an error, never a result. The plugin
   enforces each command's time limit itself and stops the command
-  (`boat exec --kill <pid>`) when the limit passes or the caller gives up.
+  (`boat exec --kill <pid>`) when the limit passes or the caller gives up;
+  boat's own limit, a minute later, stops it if bb isn't there to.
   The checks for an automatic ship get their whole 65 minutes (boat stopped
   them at 10 before). stdout and stderr keep their first 8 MiB each. The
-  check run's script is unchanged.
+  check run's script is unchanged. The manual disk trim that Needs you
+  shows for a sandbox too large for its size now uses
+  `boat exec <id> --timeout 900`, so it streams too.
 - **Team: Your move is one place for everything waiting on you.** Today's Your
   move now lists, besides every open Team ask, Harbormaster's open decisions
   no ask adopted (with an adopted decision's concise title), work ready to

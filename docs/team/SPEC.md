@@ -1513,12 +1513,14 @@ orchestrator chat:
   another HEAD, a dirty tree, a changed or hidden file, a fresh
   index that can't be built, an exec error, no end marker) refuses with an "Auto-ship failed" row and notice. The
   review's own CHECKS line is kept for information and never counts.
-  The run streams (`boat exec --timeout 0`, src/providers/boat/api.ts):
-  a held exec is one silent request that a VPN can drop at 60 s. A
-  dropped stream is reattached (`--attach <pid>`), with boat's offsets
-  counting each byte once, until the run's limit (`CHECKS_TIMEOUT_MS`,
-  65 minutes), when the plugin stops it (`--kill <pid>`). A drop is never
-  a check result: only the run's exit code and lines are.
+  The run streams (`boat exec --timeout 3960`, above 600: the run's limit
+  plus a minute; src/providers/boat/api.ts): a held exec is one silent
+  request that a VPN can drop at 60 s. A dropped stream is reattached
+  (`--attach <pid>`), with boat's offsets counting each byte once, until
+  the run's limit (`CHECKS_TIMEOUT_MS`, 65 minutes), when the plugin stops
+  it (`--kill <pid>`); boat's own limit stops it if bb can't. A drop is
+  never a check result: only the run's lines and the exit event's code
+  are (the CLI itself exits 0).
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.
 - **The push is pinned** (`ShipTarget.expect`): the sandbox fetches, and
