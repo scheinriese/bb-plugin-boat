@@ -39,6 +39,46 @@ export const waitingAsks = (asks: Ask[], now = new Date().toISOString()) =>
     );
 const safe = (text: string) =>
   JSON.stringify(text).replace(/\[/g, "\\u005b").replace(/\]/g, "\\u005d");
+/** Open work one requester may have out at once (notifications don't count). */
+export const OPEN_ASSIGNMENT_CAP = 16;
+/**
+ * Whether an open assignment takes one of `requester`'s slots: only real Team
+ * work it asked for. A Harbormaster task's mirror (a_native…) is a projection
+ * of a cloud task nobody assigned through Team, and a notification carries no
+ * work.
+ */
+const holdsSlot = (a: Assignment, requester: string) =>
+  a.requester === requester &&
+  a.status !== "closed" &&
+  a.mode !== "notify" &&
+  !a.id.startsWith("a_native");
+const CAP_STATUSES: Assignment["status"][] = [
+  "queued",
+  "delivered",
+  "running",
+  "waiting",
+  "needs-user",
+  "paused",
+];
+/** The cap's refusal names what holds it: counts by status and the oldest work. */
+function capMessage(held: Assignment[]) {
+  const counts = CAP_STATUSES.flatMap((status) => {
+    const n = held.filter((a) => a.status === status).length;
+    return n ? [`${n} ${status}`] : [];
+  });
+  const oldest = [...held]
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .slice(0, 3)
+    .map(
+      (a) =>
+        `${a.id} ${safe(a.title.slice(0, 60))} (${a.status}, assigned ${a.createdAt.slice(0, 10)})`,
+    );
+  return (
+    `policy: too many open assignments: ${held.length} open, the limit is ${OPEN_ASSIGNMENT_CAP} (${counts.join(", ")}). ` +
+    `Oldest: ${oldest.join("; ")}. ` +
+    "Each frees its slot when its assignee reports it with team_report or it reaches its deadline. Notifications don't count."
+  );
+}
 /** A guarded ship's or merge's hold: 30 s, as a held send's. */
 let effectHoldMs = 30_000;
 /** Tests only: the plugin runs in their process; nothing else can call this. */
@@ -468,8 +508,12 @@ export class TeamEngine {
           );
         return duplicate;
       }
-      if (open.filter((a) => a.requester === requester).length >= 16)
-        throw new Error("policy: too many open assignments");
+      // A notification carries no work: it never takes a slot and is never refused.
+      if (input.mode !== "notify") {
+        const held = open.filter((a) => holdsSlot(a, requester));
+        if (held.length >= OPEN_ASSIGNMENT_CAP)
+          throw new Error(capMessage(held));
+      }
       const at = this.at(),
         assignmentId = id("a_");
       const a = this.store.put("assignment", {
