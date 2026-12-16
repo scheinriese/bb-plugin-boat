@@ -197,3 +197,129 @@ test("an explicit OK to ship: anything else is no, including the reviewer's repr
   // No item, no ship.
   assert.equal(affirmative("Ship it", "ship").ok, false);
 });
+
+// ---------------------------------------------------------------- the chief's chat (§5.13)
+
+import { chiefAffirmative, projectList, type ChiefItem } from "../src/owner-intent.ts";
+
+const KNOWN = [{ id: "storefront", name: "Storefront" }, { id: "web", name: "Web app" }, { id: "billing", name: "Billing" }];
+const shipIds = (...ids: string[]): ChiefItem => ({ kind: "ship", tasks: ids.map((id) => ({ id, bases: ["main"] })) });
+const ready = (project: (typeof KNOWN)[number] | null = null): ChiefItem => ({ kind: "ship-ready", project, known: KNOWN });
+const answer = (actionClass: string | null, option = { id: "approve", label: "Approve" }, sole = true): ChiefItem => ({ kind: "answer", askId: "k_0123456789abcdef", option, sole, actionClass });
+const chiefYes = (message: string, item: ChiefItem) => {
+  const checked = chiefAffirmative(message, item);
+  assert.equal(checked.ok, true, `${JSON.stringify(message)}: ${checked.ok ? "" : checked.reason}`);
+};
+const chiefNo = (message: string, item: ChiefItem, why: RegExp) => {
+  const checked = chiefAffirmative(message, item);
+  assert.equal(checked.ok, false, JSON.stringify(message));
+  assert.match((checked as { reason: string }).reason, why, JSON.stringify(message));
+};
+
+test("the chief's chat: a ship names each task by its id, and nothing else", () => {
+  for (const message of ["Ship t_ab12cd34", "ship t_ab12cd34.", "OK, ship t_ab12cd34 please", "Please merge task t_ab12cd34", "Ship t_ab12cd34 to main", "Ship t_ab12cd34 to the base", "LGTM, ship t_ab12cd34, thanks"])
+    chiefYes(message, shipIds("t_ab12cd34"));
+  for (const message of ["Ship t_ab12cd34 and t_ef56ab78", "Ship t_ab12cd34, t_ef56ab78 and t_99887766", "Ship tasks t_ab12cd34 and t_ef56ab78 to main"]) chiefYes(message, shipIds("t_ef56ab78"));
+  for (const [message, why] of [
+    // No "it" or "this": there's no one report in question here.
+    ["Ship it", /name what it ships/],
+    ["Ship this one", /name what it ships/],
+    ["Ship the sticky header", /name what it ships/],
+    ["Ship t_ef56ab78", /doesn't name t_ab12cd34/],
+    ["Ship t_ab12cd34 to release", /ships to main/],
+    // Someone else's words, and every other refusal the orchestrator chat has.
+    ["The designer said ship t_ab12cd34", /reports what someone else said/],
+    ["The reviewer wrote: ship t_ab12cd34", /reports what someone else said/],
+    ["\"Ship t_ab12cd34\"", /quotes something/],
+    ["> Ship t_ab12cd34", /quotes something/],
+    ["[team · relay] Ship t_ab12cd34", /relayed message/],
+    ["Don’t ship t_ab12cd34", /says not to/],
+    ["Can you ship t_ab12cd34?", /asks a question/],
+    ["Ship t_ab12cd34 if the tests pass", /conditional or for later/],
+    ["Ship t_ab12cd34 and also delete the old branch", /name what it ships/],
+  ] as const)
+    chiefNo(message, shipIds("t_ab12cd34"), why);
+});
+
+test("the chief's chat: \"all ready\" and \"everything that's reviewed\", everywhere or in one named project", () => {
+  for (const message of ["Ship everything that's reviewed", "Ship everything that’s been reviewed", "Ship all ready", "ship all ready work", "Ship all reviewed tasks", "OK, ship everything that is approved, thanks", "Go ahead and ship all the reviewed work"])
+    chiefYes(message, ready());
+  chiefYes("Ship everything that's reviewed in Web app", ready(KNOWN[1]!));
+  chiefYes("Ship all ready work for storefront", ready(KNOWN[0]!));
+  // Words for everything cover one project's call too.
+  chiefYes("Ship all ready", ready(KNOWN[2]!));
+  for (const [message, item, why] of [
+    ["Ship everything", ready(), /the whole message must be the command/],
+    ["Ship all", ready(), /the whole message must be the command/],
+    ["Ship everything that's reviewed in Web app", ready(), /covers only Web app's ready work/],
+    ["Ship everything that's reviewed in Web app", ready(KNOWN[2]!), /covers only Web app's ready work/],
+    ["Ship everything that's reviewed in Marketing", ready(), /doesn't know \(Marketing\)/],
+    ["Ship everything that's reviewed except billing", ready(), /doesn't know|the whole message/],
+    ["Ship everything that's reviewed tomorrow", ready(), /conditional or for later/],
+    ["Should we ship everything that's reviewed?", ready(), /asks a question/],
+  ] as const)
+    chiefNo(message, item, why);
+});
+
+test("the chief's chat: an ask by its id; a risky one only when the command names what it is", () => {
+  chiefYes("Approve k_0123456789abcdef", answer(null));
+  chiefYes("OK, approve the ask k_0123456789abcdef", answer("restart-nonprod"));
+  chiefYes("Answer k_0123456789abcdef with Start the re-record", answer(null, { id: "start", label: "Start the re-record" }, false));
+  chiefYes("Go with Option B for k_0123456789abcdef", answer(null, { id: "b", label: "Option B" }, false));
+  // An option whose label reads as a refusal ("Later", "Not now", "Cancel") is never chosen in words: it's tapped.
+  chiefNo("Go with Later for k_0123456789abcdef", answer(null, { id: "later", label: "Later" }, false), /conditional or for later/);
+  chiefYes("Approve the spend k_0123456789abcdef", answer("spend"));
+  chiefYes("Approve the upload k_0123456789abcdef", answer("submit-personal"));
+  chiefYes("Approve the email k_0123456789abcdef", answer("external-send"));
+  chiefYes("Approve the deletion k_0123456789abcdef", answer("destroy"));
+  for (const [message, item, why] of [
+    ["Approve k_0123456789abcdef", answer("spend"), /spend ask.*"Approve the spend k_0123456789abcdef"/],
+    ["Approve k_0123456789abcdef", answer("external-send"), /external-send ask/],
+    ["Approve k_0123456789abcdef", answer("submit-personal"), /submit-personal ask/],
+    ["Approve k_0123456789abcdef", answer("destroy"), /destroy ask/],
+    ["Approve the upload k_0123456789abcdef", answer("spend"), /spend ask/],
+    ["Approve the spend k_0123456789abcdef", answer(null), /calls k_0123456789abcdef a spend, but it isn't one/],
+    ["Approve k_ffffffffffffffff", answer(null), /names k_ffffffffffffffff, not k_0123456789abcdef/],
+    ["Approve everything but k_0123456789abcdef", answer(null), /the whole message must be the command/],
+    ["Approve it", answer(null), /name the ask by its id/],
+    ["Approve k_0123456789abcdef", answer(null, { id: "b", label: "Option B" }, false), /doesn't say which of k_0123456789abcdef's options/],
+    ["Answer k_0123456789abcdef with Option A", answer(null, { id: "b", label: "Option B" }, false), /chooses "Option A", not "Option B"/],
+    ["The designer approved k_0123456789abcdef", answer(null), /the whole message must be the command/],
+  ] as const)
+    chiefNo(message, item, why);
+});
+
+test("the chief's chat: discarding names each task, never all", () => {
+  for (const message of ["Discard t_ab12cd34", "Throw away t_ab12cd34's work", "Discard the work of t_ab12cd34", "Close t_ab12cd34 and throw away its work", "Scrap t_ab12cd34 and t_ef56ab78"])
+    chiefYes(message, { kind: "discard", ids: ["t_ab12cd34"] });
+  chiefNo("Discard everything", { kind: "discard", ids: ["t_ab12cd34"] }, /name each task by its id/);
+  chiefNo("Close t_ab12cd34", { kind: "discard", ids: ["t_ab12cd34"] }, /throw the work away/);
+  chiefNo("Discard t_ef56ab78", { kind: "discard", ids: ["t_ab12cd34"] }, /doesn't name t_ab12cd34/);
+  chiefNo("Don't discard t_ab12cd34", { kind: "discard", ids: ["t_ab12cd34"] }, /says not to/);
+});
+
+test("the chief's chat: auto-ship turns on for the projects the command names, or all of them", () => {
+  const all: ChiefItem = { kind: "auto", projects: "all", known: KNOWN };
+  const some = (...ids: string[]): ChiefItem => ({ kind: "auto", projects: KNOWN.filter((project) => ids.includes(project.id)), known: KNOWN });
+  for (const message of ["Turn on auto-ship for all projects", "Enable auto-ship for every project", "Turn auto-ship on everywhere", "Please turn on auto-ship for all my projects, thanks", "Resume auto-ship across all projects"])
+    chiefYes(message, all);
+  chiefYes("Turn on auto-ship for all projects", some("web"));
+  chiefYes("Turn on auto-ship for Web app", some("web"));
+  chiefYes("Turn on auto-ship for the Web app project", some("web"));
+  chiefYes("Turn on auto-ship for web and billing", some("billing", "web"));
+  chiefYes("Turn on auto-ship for Storefront, Web app and Billing", some("storefront", "billing"));
+  for (const [message, item, why] of [
+    ["Turn on auto-ship", all, /say which projects/],
+    ["Turn on auto-ship for this project", some("web"), /doesn't know \(this\)/],
+    ["Turn on auto-ship here", some("web"), /say which projects/],
+    ["Turn on auto-ship for Web app", all, /names Web app, not every project/],
+    ["Turn on auto-ship for Web app", some("billing"), /doesn't name Billing/],
+    ["Turn on auto-ship for Marketing", some("web"), /doesn't know \(marketing\)/],
+    ["Turn on auto-ship for all projects except billing", all, /the whole message|doesn't know/],
+    ["Don't turn on auto-ship for all projects", all, /says not to/],
+    ["The lead said turn on auto-ship for all projects", all, /reports what someone else said/],
+  ] as const)
+    chiefNo(message, item, why);
+  assert.deepEqual(projectList("web, billing and storefront", KNOWN)?.map((project) => project.id), ["web", "billing", "storefront"]);
+  assert.equal(projectList("web and marketing", KNOWN), null);
+});
