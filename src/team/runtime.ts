@@ -24,6 +24,7 @@ import { parseOrchestratorProject } from "../projects.ts";
 import { registerOwnerRpc } from "../owner-consent.ts";
 import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
 import { retireStaleAsks } from "./stale-asks.ts";
+import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { sameHeads } from "../review-heads.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
@@ -224,7 +225,15 @@ export function createTeamRuntime(runtime: Runtime) {
       // older repo-wide ship ask, an expired scope, a scope whose members are
       // all paused or gone) closes with its reason instead of waiting on you.
       try {
-        retireStaleAsks(runtime, engine);
+        const waiting = engine.store.waitingScopedAsks();
+        const retired = new Set(retireStaleAsks(runtime, engine, waiting).map((ask) => ask.id));
+        // Open ship asks raised before the plugin wrote their labels ("Ship",
+        // confirmed with "Apply this action") say the outcome instead, once.
+        for (const ask of waiting)
+          if (!retired.has(ask.id) && ask.state === "open") {
+            const labels = shipLabels(ask, shipTargets(ask.scope?.targets ?? []));
+            if (labels) engine.putAsk(ask, labels);
+          }
       } catch (error) {
         mirror.problem("ask", "retire", error);
       }
@@ -562,6 +571,25 @@ export function createTeamRuntime(runtime: Runtime) {
     if (!shipConfirm(ask) || ask.work !== null) return ask;
     return engine.recordWork(ask.id, ask.revision, await readShipWork(runtime, ask));
   }
+  /**
+   * Where each task of a ship scope lands, as the owner names it: its
+   * project's name (else its repository) and its base branch. Empty unless
+   * Harbormaster has every one of them.
+   */
+  const shipTargets = (taskIds: readonly string[]): ShipTarget[] => {
+    let orchestrators: ReturnType<typeof service.store.orchestrators> | null = null;
+    const projectName = (id: string) =>
+      runtime.projects?.get(id)?.name ??
+      (orchestrators ??= service.store.orchestrators()).find((o) => o.projectId === id)?.projectName ??
+      null;
+    const targets = taskIds.flatMap((id) => {
+      const task = service.store.get(id);
+      if (!task) return [];
+      const project = (task.boatProject && projectName(task.boatProject)) || task.repo;
+      return [{ project, baseBranch: task.baseBranch }];
+    });
+    return targets.length === taskIds.length ? targets : [];
+  };
   /** Where a member's ask may show: Team's work chats plus its live task chats. */
   const askThreads = (memberId: string) => {
     const threads = engine.workThreads(memberId);
@@ -669,7 +697,7 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every option's label says its outcome in a few words (\"Restart the staging API\", not \"Approve\" or \"Apply\"); the owner's button shows it in full. Recommend exactly one option (recommended: true) and say why in recommendedBecause: the card shows \"Recommended: <option> because <why>\" and makes that option the primary button. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
+    "Ask the user a scoped question. Every option's label says its outcome in a few words (\"Restart the staging API\", not \"Approve\" or \"Apply\"); the owner's button shows it in full. Recommend exactly one option (recommended: true) and say why in recommendedBecause: the card shows \"Recommended: <option> because <why>\" and makes that option the primary button. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap, and the plugin labels its approve button with where the work lands (\"Ship to <project> <base>\"). The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
     askToolInputSchema,
     (v, t) => {
       const m = actor(t);
@@ -692,7 +720,7 @@ export function createTeamRuntime(runtime: Runtime) {
         }
       if (v.threadId !== null && !askThreads(asker.id).has(v.threadId))
         throw new Error(`An ask shows in ${asker === m ? "your" : "that lead's"} home chat or a chat ${asker === m ? "you own" : "it owns"} work in, and ${v.threadId} is neither. Leave threadId out to use the home chat.`);
-      const result = engine.createAsk(v);
+      const result = engine.createAsk({ ...v, ...shipLabels(v, shipTargets(v.scope?.actionClass === SHIP_ACTION ? v.scope.targets : [])) });
       if (asker !== m) engine.store.event(result.id, "asked-for", m.id, engine.at(), { memberId: asker.id });
       return { ask: result, link: `ask/${result.id}` };
     },
