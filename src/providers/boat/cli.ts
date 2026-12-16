@@ -48,8 +48,15 @@ export interface BoatRunOptions {
   keepTail?: boolean;
 }
 
+export interface BoatStreamResult {
+  /** The CLI's own exit code (for `boat exec --timeout 0`, the command's). */
+  exitCode: number;
+  stderr: string;
+}
+
 const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
+/** The most output kept from one boat call (and, for exec, from each of a command's stdout and stderr). */
+export const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 
 /** Find the boat binary: explicit setting, the installer's default, then PATH. */
 export function resolveBoatBinary(configured: string): string | null {
@@ -97,7 +104,7 @@ export function parseJsonLines(text: string): JsonRecord[] {
   return records;
 }
 
-function errorFromRecords(
+export function errorFromRecords(
   records: JsonRecord[],
   stderr: string,
   exitCode: number,
@@ -288,6 +295,81 @@ export class BoatCli {
       child.on("close", (code) => {
         if (buffer.trim() !== "") consume(buffer);
         finish(() => reject(errorFromRecords(seen, stderr, code ?? 1)));
+      });
+    });
+  }
+
+  /**
+   * Run a streaming boat command (`boat exec --timeout 0`, `boat exec
+   * --attach`) and hand `onRecord` each JSON record as it's printed, so
+   * nothing piles up however long the command runs or however much it
+   * prints. Resolves when the CLI exits, whatever its exit code (the records
+   * say what happened); rejects on the local time limit (boat_timeout), an
+   * abort, or a CLI that can't start.
+   */
+  async stream(
+    args: string[],
+    onRecord: (record: JsonRecord) => void,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<BoatStreamResult> {
+    if (options.signal?.aborted) throw new BoatError("boat call aborted", { code: "aborted" });
+    const binary = await this.binary();
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    return new Promise<BoatStreamResult>((resolve, reject) => {
+      const child = spawn(binary, withJsonFlag(args), {
+        env: { ...process.env, BOAT_NO_UPDATE: "1", NO_COLOR: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let buffer = "";
+      let stderr = "";
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+        fn();
+      };
+      const timer = setTimeout(() => {
+        finish(() =>
+          reject(new BoatError(`boat ${args[0] ?? ""} timed out after ${Math.round(timeoutMs / 1000)}s`, { code: "boat_timeout" })),
+        );
+      }, timeoutMs);
+      const onAbort = () => finish(() => reject(new BoatError("boat call aborted", { code: "aborted" })));
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      const consume = (line: string) => {
+        const [record] = parseJsonLines(line);
+        if (record === undefined || settled) return;
+        try {
+          onRecord(record);
+        } catch (error) {
+          finish(() => reject(error));
+        }
+      };
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        buffer += chunk;
+        let newline = buffer.indexOf("\n");
+        while (newline !== -1) {
+          consume(buffer.slice(0, newline));
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf("\n");
+        }
+      });
+      child.stderr.on("data", (chunk: string) => {
+        if (stderr.length < 64 * 1024) stderr += chunk;
+      });
+      child.on("error", (error) =>
+        finish(() =>
+          reject(new BoatError(`could not run boat: ${error.message}`, { code: "boat_spawn_failed" })),
+        ),
+      );
+      child.on("close", (code) => {
+        if (buffer.trim() !== "") consume(buffer);
+        buffer = "";
+        finish(() => resolve({ exitCode: code ?? 1, stderr }));
       });
     });
   }

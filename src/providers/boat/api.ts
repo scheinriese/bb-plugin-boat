@@ -2,7 +2,8 @@ import { parseSandboxUsage, parseUsagePlan } from "./usage.ts";
 // Typed boat operations built on the CLI wrapper. All JSON shapes were
 // observed from boat CLI 1.0.89; every accessor tolerates missing fields.
 import { randomUUID } from "node:crypto";
-import { BoatCli, BoatError, bool, num, rec, str, type JsonRecord } from "./cli.ts";
+import { BoatCli, BoatError, bool, errorFromRecords, num, rec, str, type BoatStreamResult, type JsonRecord } from "./cli.ts";
+import { ExecOutput } from "./exec-stream.ts";
 import { shellQuote } from "../shell.ts";
 import {
   ACTIVE_STATES,
@@ -359,11 +360,52 @@ export function lastCompletedSnapshot(records: JsonRecord[]): string | null {
   return newest?.text ?? null;
 }
 
+/** Time for exec's deadline and its waits between reattaches (tests pass a virtual one). */
+export interface ExecClock {
+  now(): number;
+  /** Rejects with an aborted BoatError when the signal fires. */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+}
+
+export const SYSTEM_CLOCK: ExecClock = {
+  now: () => Date.now(),
+  sleep: (ms, signal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(new BoatError("boat call aborted", { code: "aborted" }));
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new BoatError("boat call aborted", { code: "aborted" }));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, Math.max(0, ms));
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }),
+};
+
+/** The longest wait between two reattaches to a command whose stream keeps dropping. */
+const REATTACH_MAX_WAIT_MS = 10_000;
+/** A stream that lasted this long before it dropped is reattached at once. */
+const REATTACH_AT_ONCE_AFTER_MS = 10_000;
+/** No record from the sandbox for this long, over every reattach: give up (the command is stopped, if boat can). */
+const REATTACH_GIVE_UP_MS = 5 * 60_000;
+/** `boat exec --kill`'s own time limit. */
+const KILL_TIMEOUT_MS = 15_000;
+
+/** boat errors that reattaching won't fix: signed out, no access, the sandbox or process gone, no CLI. */
+function finalExecError(error: BoatError): boolean {
+  return ["unauthorized", "forbidden", "not_found", "boat_not_found", "boat_spawn_failed", "aborted"].includes(error.code)
+    || error.status === 401 || error.status === 403 || error.status === 404;
+}
+
 export class BoatApi {
   readonly cli: BoatCli;
+  private readonly clock: ExecClock;
 
-  constructor(cli: BoatCli) {
+  constructor(cli: BoatCli, clock: ExecClock = SYSTEM_CLOCK) {
     this.cli = cli;
+    this.clock = clock;
   }
 
   async limits(signal?: AbortSignal): Promise<Limits> {
@@ -621,35 +663,83 @@ export class BoatApi {
     return this.cli.json(["extend", id, ...args], { signal });
   }
 
+  /**
+   * Run a command in the sandbox and wait for its exit code. It streams
+   * (`boat exec --timeout 0`): a held exec (`--timeout` 1–600) is one silent
+   * request, which boat.dev's path (a VPN, say) drops at 60 s. When the
+   * stream drops before the command's exit, it reattaches (`--attach <pid>`)
+   * until the caller's deadline: a dropped connection is never the
+   * command's result, only its exit code is. At the deadline, or on an
+   * abort, it stops the command (`--kill <pid>`) and throws boat_timeout (or
+   * aborted). stdout and stderr keep their first 8 MiB each.
+   */
   async exec(
     id: string,
     command: string,
     /** login false: a plain `bash -c` that never reads ~/.profile (it may not be restored yet). */
     options: { timeoutMs?: number; signal?: AbortSignal; login?: boolean } = {},
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    const remoteSeconds = Math.max(5, Math.min(600, Math.round((options.timeoutMs ?? 120_000) / 1000)));
-    const result = await this.cli.run(
-      ["exec", id, "--timeout", String(remoteSeconds), "--", "bash", options.login === false ? "-c" : "-lc", command],
-      { timeoutMs: remoteSeconds * 1000 + 30_000, signal: options.signal, allowFailure: true },
-    );
-    const record = result.records.at(-1);
-    if (record?.event === "error") {
-      throw new BoatError(str(record.error) ?? "boat exec failed", {
-        code: str(record.code) ?? "boat_failed",
-        status: num(record.status),
-      });
-    }
-    if (record === undefined || num(record.exitCode) === null) {
-      throw new BoatError(result.stderr.trim() || "boat exec printed no result", {
-        code: "boat_bad_output",
-        exitCode: result.exitCode,
-      });
-    }
-    return {
-      exitCode: num(record.exitCode) ?? result.exitCode,
-      stdout: str(record.stdout) ?? "",
-      stderr: str(record.stderr) ?? "",
+    const limitMs = Math.max(5_000, options.timeoutMs ?? 120_000);
+    const clock = this.clock;
+    const deadline = clock.now() + limitMs;
+    const output = new ExecOutput();
+    const timedOut = async (): Promise<never> => {
+      await this.killExec(id, output.processId);
+      throw new BoatError(`boat exec timed out after ${Math.round(limitMs / 1000)}s`, { code: "boat_timeout" });
     };
+    let args = ["exec", id, "--timeout", "0", "--", "bash", options.login === false ? "-c" : "-lc", command];
+    let wait = 0;
+    let contact = clock.now();
+    for (;;) {
+      const remaining = deadline - clock.now();
+      if (remaining <= 0) return timedOut();
+      const seen = output.seen;
+      const began = clock.now();
+      output.error = null;
+      let ran: BoatStreamResult;
+      try {
+        ran = await this.cli.stream(args, (record) => output.take(record), { timeoutMs: remaining, signal: options.signal });
+      } catch (error) {
+        if (error instanceof BoatError && error.code === "boat_timeout") return timedOut();
+        if (error instanceof BoatError && error.code === "aborted") await this.killExec(id, output.processId);
+        throw error;
+      }
+      const result = output.result();
+      if (result !== null) {
+        if (output.lost) throw new BoatError("boat exec lost part of the command's output while reattaching", { code: "boat_output_lost" });
+        return result;
+      }
+      // boat didn't start it, as far as it said: its error, as before. Never
+      // run again, since a command (a push) may not be safe to repeat.
+      if (output.processId === null) {
+        throw output.error !== null
+          ? errorFromRecords([output.error], ran.stderr, ran.exitCode)
+          : new BoatError(ran.stderr.trim() || "boat exec printed no result", { code: "boat_bad_output", exitCode: ran.exitCode });
+      }
+      // The stream dropped before the command's exit (boat's error, or none): reattach, unless that can't help.
+      const failure = output.error !== null ? errorFromRecords([output.error], ran.stderr, ran.exitCode) : null;
+      if (failure !== null && finalExecError(failure)) throw failure;
+      if (output.seen > seen) contact = clock.now();
+      else if (clock.now() - contact >= REATTACH_GIVE_UP_MS) {
+        await this.killExec(id, output.processId);
+        throw failure ?? new BoatError("boat exec lost the command's output stream and couldn't reattach", { code: "boat_unreachable" });
+      }
+      wait = clock.now() - began >= REATTACH_AT_ONCE_AFTER_MS ? 0 : Math.min(Math.max(1_000, wait * 2), REATTACH_MAX_WAIT_MS);
+      try {
+        await clock.sleep(Math.min(wait, Math.max(0, deadline - clock.now())), options.signal);
+      } catch (error) {
+        await this.killExec(id, output.processId);
+        throw error;
+      }
+      // It prints the output again from the start; only what's new counts (src/providers/boat/exec-stream.ts).
+      args = ["exec", id, "--attach", String(output.processId)];
+    }
+  }
+
+  /** Stop a command exec started, and every process it started (best effort: the caller is already failing). */
+  private async killExec(id: string, processId: number | null): Promise<void> {
+    if (processId === null) return;
+    await this.cli.run(["exec", id, "--kill", String(processId)], { timeoutMs: KILL_TIMEOUT_MS, allowFailure: true }).catch(() => undefined);
   }
 
   /**

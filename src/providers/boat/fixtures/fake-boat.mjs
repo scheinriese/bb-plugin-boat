@@ -11,6 +11,17 @@ const save = () => {
   renameSync(`${statePath}.${process.pid}`, statePath);
 };
 const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+// boat exec --timeout 0 streams JSON lines (boat CLI 1.0.155): attached, the
+// output, the exit. The CLI's own exit code is the command's.
+const answer = ({ exitCode, stdout = "", stderr = "" }) => {
+  const out = Buffer.byteLength(stdout);
+  const err = Buffer.byteLength(stderr);
+  print({ processId: 315436, stderrOffset: 0, stdoutOffset: 0, type: "attached" });
+  if (stdout !== "") print({ data: stdout, nextOffset: out, type: "stdout" });
+  if (stderr !== "") print({ data: stderr, nextOffset: err, type: "stderr" });
+  print({ exitCode, signal: null, status: "exited", stderrOffset: err, stdoutOffset: out, type: "exit" });
+  process.exitCode = exitCode;
+};
 const fail = (code, error, status) => {
   print({ event: "error", code, error, status });
   save();
@@ -99,6 +110,12 @@ switch (command) {
   }
   case "exec": {
     const script = rest[rest.length - 1];
+    if (rest.includes("--kill")) {
+      (state.killed ??= []).push({ id: rest[0], processId: Number(flag("--kill")) });
+      print({ success: true });
+      break;
+    }
+    if (rest.includes("--attach")) fail("not_found", "no such process", 404);
     if (rest.includes("--detach")) {
       (state.detached ??= []).push({ id: rest[0], command: script });
       print({ success: true, pid: 4242, processId: 4242, command: script });
@@ -116,51 +133,51 @@ switch (command) {
         for (const line of probe.kernel) lines.push(`K ${line}`);
       }
       lines.push("END");
-      print({ exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" });
+      answer({ exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" });
       break;
     }
     // The plugin's head read (src/review-heads.ts): headOutput, else one repo at "1…1".
     if (script.includes("BOAT_HEAD")) {
       const count = [...script.matchAll(/printf 'BOAT_HEAD /g)].length;
-      print({ exitCode: state.headExitCode ?? 0, stdout: state.headOutput ?? Array.from({ length: count }, (_, index) => `BOAT_HEAD ${index} ${state.head ?? "1".repeat(40)} ${"2".repeat(40)} boat/demo 2\n`).join(""), stderr: "" });
+      answer({ exitCode: state.headExitCode ?? 0, stdout: state.headOutput ?? Array.from({ length: count }, (_, index) => `BOAT_HEAD ${index} ${state.head ?? "1".repeat(40)} ${"2".repeat(40)} boat/demo 2\n`).join(""), stderr: "" });
       break;
     }
     if (script.includes("BOAT_SHIP_SNAPSHOT")) {
       const count = [...script.matchAll(/printf 'BOAT_SHIP_SNAPSHOT /g)].length;
-      print({ exitCode: state.shipSnapshotExitCode ?? 0, stdout: state.shipSnapshotOutput ?? Array.from({ length: count }, (_, index) => `BOAT_SHIP_SNAPSHOT ${index} ${"1".repeat(40)} ${"2".repeat(40)} boat/demo 2\n`).join(""), stderr: "" });
+      answer({ exitCode: state.shipSnapshotExitCode ?? 0, stdout: state.shipSnapshotOutput ?? Array.from({ length: count }, (_, index) => `BOAT_SHIP_SNAPSHOT ${index} ${"1".repeat(40)} ${"2".repeat(40)} boat/demo 2\n`).join(""), stderr: "" });
       break;
     }
     if (script.includes("BOAT_SHIP_DONE")) {
       (state.ships ??= []).push({ id: rest[0], script });
       // shipOutput: what the ship script printed (a conflict's detail, say).
-      print({ exitCode: 0, stdout: state.shipOutput ?? (state.shipFail ? `BOAT_SHIP_ERROR 0 ${state.shipFail}\n` : "BOAT_SHIPPED 0 abcdef1234567890 2\nBOAT_SHIP_DONE\n"), stderr: "" });
+      answer({ exitCode: 0, stdout: state.shipOutput ?? (state.shipFail ? `BOAT_SHIP_ERROR 0 ${state.shipFail}\n` : "BOAT_SHIPPED 0 abcdef1234567890 2\nBOAT_SHIP_DONE\n"), stderr: "" });
       break;
     }
     if (script.includes("BOAT_SINCE")) {
       // "What changed since you approved" (src/ship-approval.ts).
       (state.compared ??= []).push({ id: rest[0], script });
-      print({ exitCode: 0, stdout: state.since ?? "BOAT_SINCE none 0\n", stderr: "" });
+      answer({ exitCode: 0, stdout: state.since ?? "BOAT_SINCE none 0\n", stderr: "" });
       break;
     }
     if (script.includes("BOAT_LOGIN")) {
-      print({ exitCode: 0, stdout: state.loginExpired ? "BOAT_LOGIN expired\n" : "BOAT_LOGIN ok\nBOAT_GH_EXPIRES 2099-01-01 00:00:00 UTC\n", stderr: "" });
+      answer({ exitCode: 0, stdout: state.loginExpired ? "BOAT_LOGIN expired\n" : "BOAT_LOGIN ok\nBOAT_GH_EXPIRES 2099-01-01 00:00:00 UTC\n", stderr: "" });
       break;
     }
     // bb boat sandbox wake (src/sandbox-wake.ts): exec answering, the disk check, the checkouts, bb's install.
     if (script === "echo BOAT_EXEC_OK") {
-      print({ exitCode: 0, stdout: "BOAT_EXEC_OK\n", stderr: "" });
+      answer({ exitCode: 0, stdout: "BOAT_EXEC_OK\n", stderr: "" });
       break;
     }
     if (script.includes("BOAT_DISK_END")) {
-      print({ exitCode: 0, stdout: state.diskCheck ?? "BOAT_DISK ok .profile\nBOAT_DISK_END\n", stderr: "" });
+      answer({ exitCode: 0, stdout: state.diskCheck ?? "BOAT_DISK ok .profile\nBOAT_DISK_END\n", stderr: "" });
       break;
     }
     if (script.includes("BOAT_GIT_SCAN_END")) {
-      print({ exitCode: 0, stdout: state.checkouts ?? "BOAT_GIT_SCAN_END\n", stderr: "" });
+      answer({ exitCode: 0, stdout: state.checkouts ?? "BOAT_GIT_SCAN_END\n", stderr: "" });
       break;
     }
     if (script.includes("host-package-download/bb-app.tgz") && script.includes("say end")) {
-      print({ exitCode: 0, stdout: state.bbInspect ?? "BOAT_BB none\nBOAT_BB end\n", stderr: "" });
+      answer({ exitCode: 0, stdout: state.bbInspect ?? "BOAT_BB none\nBOAT_BB end\n", stderr: "" });
       break;
     }
     const repo = /REPO='([^']+)'/.exec(script)?.[1] ?? "x/y";
@@ -169,10 +186,10 @@ switch (command) {
     const access = (state.access ?? {})[repo] ?? "ok true";
     const expires = state.ghExpires ?? "2099-01-01 00:00:00 UTC";
     if (access === "none" || access === "expired") {
-      print({ exitCode: 4, stdout: `BOAT_ACCESS ${access}\nBOAT_GH_EXPIRES ${expires}\n`, stderr: "" });
+      answer({ exitCode: 4, stdout: `BOAT_ACCESS ${access}\nBOAT_GH_EXPIRES ${expires}\n`, stderr: "" });
       break;
     }
-    print({ exitCode: 0, stdout: `BOAT_ACCESS ok push=${access.split(" ")[1]}\nBOAT_GH_EXPIRES ${expires}\nBOAT_SETUP path=/home/user/work/${repo.split("/")[1]} branch=${branch} base=main\n`, stderr: "" });
+    answer({ exitCode: 0, stdout: `BOAT_ACCESS ok push=${access.split(" ")[1]}\nBOAT_GH_EXPIRES ${expires}\nBOAT_SETUP path=/home/user/work/${repo.split("/")[1]} branch=${branch} base=main\n`, stderr: "" });
     break;
   }
   case "prompt": {
