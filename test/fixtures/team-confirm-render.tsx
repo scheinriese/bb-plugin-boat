@@ -5,9 +5,9 @@ import { act } from "react";
 import { AskView } from "../../web/team";
 import { setTeamClock } from "../../web/team-asks-logic";
 import type { TeamState } from "../../contract-team";
-import { mutations, setTeamAsksFixture, setTeamMutations } from "./team-asks-sdk";
+import { mutations, navigations, setTeamAsksFixture, setTeamMutations } from "./team-asks-sdk";
 
-export { act, mutations };
+export { act, mutations, navigations };
 type Surface = "today" | "tray" | "strip" | "board" | "confirm-view";
 export function mountAsk(
   state: TeamState,

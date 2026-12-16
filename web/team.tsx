@@ -18,6 +18,7 @@ import {
   type ExperimentalBadge,
 } from "@get-bb/plugin-sdk/app";
 import {
+  isMergeAsk,
   optionLabel,
   teamRpcContract,
   type Ask,
@@ -195,7 +196,9 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     setToken(null);
     setOpenError("");
     let current = true;
-    if (ask.state === "confirming" && !ask.taskId)
+    // A Review ask confirms in the Merge form; every other confirm, a ship
+    // ask's included (it may name its task too), opens its own here.
+    if (ask.state === "confirming" && !isMergeAsk(ask))
       void open
         .mutate({ askId: ask.id, revision: ask.revision })
         .then((result) => {
@@ -223,7 +226,7 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     }
   };
   const openMerge = (selected: Ask = ask) => run(async () => {
-    if (!selected.taskId) return;
+    if (!isMergeAsk(selected)) return;
     const result = await merge.mutate({ id: selected.taskId, from: surface === "strip" ? "chat" : "page",
       teamAsk: { id: selected.id, revision: selected.revision } });
     navigate.toThread(result.threadId);
@@ -241,14 +244,16 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
       // shows the outcome itself: no second copy of a failed read below it.
       setNotice(
         result.ask.state === "confirming" &&
-          (result.ask.taskId || (isShipAsk(result.ask) && !result.ask.work))
+          (isMergeAsk(result.ask) || (isShipAsk(result.ask) && !result.ask.work))
           ? ""
           : result.message,
       );
       const picked = ask.options.find((o) => o.id === option);
+      // Route by the ask's kind: only a pull request's Review ask opens the
+      // Merge form. A ship ask that names its task ships through its confirm.
       if (
         result.ask.state === "confirming" &&
-        result.ask.taskId
+        isMergeAsk(result.ask)
       ) {
         await openMerge(result.ask);
         return;
@@ -383,7 +388,7 @@ function AskConfirm({ ask, member, actions }: { ask: Ask; member?: Member; actio
   useEffect(() => {
     buttons.current?.scrollIntoView?.({ block: "nearest" });
   }, [actions.openError, ready]);
-  if (ask.taskId) return (
+  if (isMergeAsk(ask)) return (
     <div className="team-confirm">
       <p>Review the merge in the task chat.</p>
       <div className="team-actions">
@@ -588,7 +593,7 @@ function AskReceipt({
           <p>
             {verb} {ask.answer ? time(ask.answer.at) : ""} ·{" "}
             {ask.after.ranAt ? (
-              ask.taskId
+              isMergeAsk(ask)
                 ? `merged ${time(ask.after.ranAt)} · can't be undone`
                 : isSendAsk(ask)
                 ? `sent ${time(ask.after.ranAt)} · can't be unsent`

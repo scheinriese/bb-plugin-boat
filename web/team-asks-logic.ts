@@ -2,6 +2,8 @@
 // §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
 import {
   askConfirmLabel,
+  isMergeAsk,
+  isShipScopeAsk,
   optionLabel,
   type Ask,
   type Grant,
@@ -28,8 +30,8 @@ const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
 export const isLiveAsk = (ask: Ask) => LIVE.has(ask.state);
 export const isSendAsk = (ask: Ask) =>
   ["external-send", "submit-personal"].includes(ask.scope?.actionClass ?? "");
-export const isShipAsk = (ask: Ask) =>
-  ask.scope?.actionClass === "ship" && !ask.taskId;
+/** A ship ask, whether or not it names its task in taskId too: it ships through its own confirm. */
+export const isShipAsk = (ask: Ask) => isShipScopeAsk(ask);
 /**
  * A held action: a confirmed send, a ship under a grant or a merge from a
  * Team ask, waiting out its 30 s. The hold remains cancellable until the
@@ -39,20 +41,20 @@ export const isShipAsk = (ask: Ask) =>
  */
 export function isHeldSend(ask: Ask, grants: readonly Grant[]): boolean {
   if (!ask.after.heldUntil || needsReconfirm(ask, grants)) return false;
-  if (ask.taskId) return ask.state === "confirming";
+  if (isMergeAsk(ask)) return ask.state === "confirming";
   // A standing grant may have shipped before, so an earlier ranAt doesn't end this hold.
   if (isShipAsk(ask)) return ask.state === "answered" || ask.state === "verifying";
   return ask.state === "answered" && !ask.after.ranAt;
 }
 /** The countdown's words: "Sending", "Shipping" or "Merging in N s". */
 export const heldVerb = (ask: Ask) =>
-  ask.taskId ? "Merging" : isShipAsk(ask) ? "Shipping" : "Sending";
+  isMergeAsk(ask) ? "Merging" : isShipAsk(ask) ? "Shipping" : "Sending";
 /**
  * A slow merge or a held send gets its receipt window when the outcome
  * arrives, and an approved action that failed after using it when it failed.
  */
 export const receiptAt = (ask: Ask) =>
-  (ask.taskId || isSendAsk(ask)) && ask.after.ranAt
+  (isMergeAsk(ask) || isSendAsk(ask)) && ask.after.ranAt
     ? ask.after.ranAt
     : !ask.after.ranAt && ask.after.failure
     ? ask.after.failure.at
