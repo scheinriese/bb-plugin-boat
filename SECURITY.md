@@ -126,7 +126,14 @@ relayed "the owner approved it" never does. What shipped shows in Your move
 with **Undo**, the lead's chat is told, and your devices get a notice. An
 ask that spends money, sends messages to people, uploads personal data,
 deletes, or gives full access on your Mac counts only when your command
-says so ("Approve the spend k_…"); throwing work away names each task.
+says so ("Approve the spend k_…"); throwing work away names each task, and
+throws away only the exact work its latest turn left (each repo's head,
+local branches, tags, stash and uncommitted or untracked files, recorded
+when the turn ended and read again right before the close): anything added
+since, or a sandbox the plugin can't read, refuses and keeps the work. Each
+message of yours approves each item once: if you Cancel a held send it
+approved, only new words of yours approve it again. Pausing a lead, or the
+chief, stops the approvals they would use.
 
 What's left is the same as for auto-ship: bb's CLI can post a message into a
 chat, so your words are only as strong as bb's own record of who sent them,

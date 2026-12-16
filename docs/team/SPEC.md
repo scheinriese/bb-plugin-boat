@@ -191,8 +191,9 @@ cardId, evidence, status: active | used | expired | revoked, uses[]}`.
 owner's message: chat, bb's message id, their words, when written), batch,
 status: active | used | void, expiresAt, usedAt, outcome}`. What the owner
 approved by saying so in the chief's chat; its consent's subject binds it
-(a ship to the head its approving review recorded, a discard to the task's
-turn). Spent once, right before the action.
+(a ship to the head its approving review recorded, a discard to the exact
+work its turn left, an ask to its id). Spent once, right before the action;
+one message approves each item once.
 
 **Card**: a card is how an **ask** `k_…` (§5.9, the full field list) is
 drawn. The ask reuses Harbormaster's `Decision` record (question,
@@ -1797,9 +1798,16 @@ Only then does it mint a consent record (`OwnerConsent`, channel
 `chief-chat`, `via: team_owner_approve`, `words: {provenance: "owner words
 in chief chat", threadId, messageId, quote, writtenAt}`). `chiefConsent` in
 `src/owner-consent.ts` mints one only for a message `heardFromOwner`
-registered (§5.11). An approval for work is kept as an **owner approval**
-record (§3.2): its subject binds it, it lasts 24 hours, it's spent once,
-and one message approves each task's action once.
+registered (§5.11). Every consent from the owner's words is kept as an
+**owner approval** record (§3.2): its subject binds it, it lasts 24 hours,
+and it's spent once. **One message approves each item once**, whatever
+became of it since: used, replaced, refused, failed, or cancelled in the
+tray. The records are the ledger (`engine.messageUsed`): an ask by its id,
+any revision or option, and a task's ship, merge or discard. An answer
+records it in its own transaction. So when the owner cancels a held send
+answered from their words, the ask reopens and only new words of theirs
+answer it again; auto-ship keeps its own ledger per message and project,
+and a Cancel in its hold is a stop the message predates.
 
 **What it covers.**
 
@@ -1808,7 +1816,7 @@ and one message approves each task's action once.
 | "Ship t_ab12cd34" (several ids too) | `action: ship, targets` | Each task ships (or its pull request merges), bound to the head its latest approving independent review recorded |
 | "Ship everything that's reviewed", "Ship all ready" (optionally "in <project>") | `action: ship, all` (`project`) | Every open task that, at that moment, is ready with an approving review at its current head, in every project or the one named, and only in its own project's repos and base branches, as they were when the owner wrote (a project changed since isn't covered; naming a task covers it anyway); never one in a project that ships automatically now (the plugin does those) |
 | "Approve k_…", "Answer k_… with <option>" | `action: answer, ask_id` (`option`) | The ask is answered with the owner's words as both tap and confirm (`owner words`), and its assignment carries on; a scoped one gets a grant carrying the record. A ship ask for one task ships it as above and gets no grant; one for several tasks is approved by naming them, which also answers it |
-| "Discard t_…" | `action: discard, targets` | The task closes and its unshipped work is thrown away; never for "all" |
+| "Discard t_…" | `action: discard, targets` | The task closes and its unshipped work is thrown away, only if that work is exactly what its latest turn left: Harbormaster records each repo's head and a digest of its local branches, tags, stash and uncommitted or untracked files when a turn ends (`turn-work`, in the same one read as the unshipped count; `workScript` in `src/review-heads.ts`), and the sandbox must still hold exactly that, read when the approval is made and again right before the close. A commit or file added since, in a turn or not, a sandbox it can't read, or a turn with no record refuses, and nothing is thrown away. Never for "all"; a pull request task has nothing to throw away, so the chief closes it instead |
 | "Turn on auto-ship for all projects" (or a named project) | `action: auto-ship-on` | As in the orchestrator chat (§5.12): the 30-second hold, the notice, Cancel, Undo, a new message after the last Pause; each message counts once per project. The words cover the projects as they were when written: not one added or changed (its repos re-pointed, say) since |
 | (anything) | `action: auto-ship-off` | Off needs no words: it's stricter |
 
@@ -1831,7 +1839,10 @@ chief to tell the owner.
 **Leads accept it.** The record is the consent; a relayed "the owner
 approved it in the chief's chat" is data. A lead's `boat_ship` (and
 `bb boat task ship`) accepts a live approval for its task, from the task's
-orchestrator chat, through the same guard (§5.10, path 3). When a lead
+orchestrator chat, through the same guard (§5.10, path 3), while that lead
+and the chief are active: a lead the owner paused (Pause and revoke
+included) uses none, and pausing the chief stops every approval said in
+its chat until it's resumed. When a lead
 raises a ship ask for work the owner already approved there (the same
 tasks, the approval still at their current head and review), the ask comes
 back answered, with no tap and no grant; a ship ask already waiting for
@@ -1857,7 +1868,9 @@ the owner's words are as strong as bb's own record of who sent them; a turn
 with no origin on record is accepted on its initiator and sending chat
 alone. The chief's turn is the agent's, so it decides when to call the
 tool, but it can't widen what the words name. A batch ships one task after
-another within the chief's turn, with the checks for each.
+another within the chief's turn, with the checks for each. A discard's last
+read comes right before the close, and the close deletes the sandbox a few
+steps later: a commit landing in between isn't seen.
 
 ## 6. Memory
 

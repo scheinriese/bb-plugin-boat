@@ -119,7 +119,11 @@
   answered with no tap; a relayed "the owner approved" stays data. An ask
   that spends money, messages people, uploads personal data, deletes or
   gives full access on your Mac counts only when you say so ("Approve the
-  spend k_…"), and discarding names each task. Auto-ship turned on from the
+  spend k_…"), and discarding names each task and throws away only the
+  exact work its latest turn left (recorded when the turn ends, read again
+  right before the close; anything added since keeps it). Each message of
+  yours approves each item once, so a held send you Cancel needs new words,
+  and pausing a lead or the chief stops their approvals. Auto-ship turned on from the
   chief's chat keeps its 30-second hold, notice, Cancel and Undo, covers the
   projects as they were when you wrote, and each message counts once per
   project (docs/team/SPEC.md §5.13, SECURITY.md).
