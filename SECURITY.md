@@ -132,15 +132,22 @@ or with Close on the overview. Each message of yours approves each item
 once: if you Cancel a held send it approved, only new words of yours
 approve it again. An approval that hasn't been used yet (say, a ship whose
 checks failed, which its lead may retry) lasts only until your next message
-in the chief's chat, whatever it says, and 2 hours at most: fresh words
-decide. Pausing a lead, or the chief, stops the approvals they would use,
-even for a ship whose checks are already running. Right before
-each approval is recorded, and again right before each push or merge, the
-plugin checks in one step, with nothing in between: your message is
-unchanged (the same turn and text, nothing added to it), it's still in the
-chief's current home chat, Team is on, and neither the chief nor the lead
-acting on it is paused. An edit to your message or a move of the chief's
-home while it works voids the approval.
+in the chief's chat, whatever it says and whether or not Team is on, and 2
+hours at most: fresh words decide. Anything that stops Team's flow ends
+every unused approval for good, even for a ship whose checks are already
+running: turning Team off (by any path), pausing a lead or the chief (Pause
+and revoke included), archiving a member or losing its chat, a lead's chat
+no longer leading its project, moving the chief's home, or the plugin
+restarting (it can't see messages you send while it's down). Turning Team
+on again or resuming revives none, and words you wrote before the stop
+don't approve anything after it either; only new words of yours do. Right
+before each approval is recorded, and again right before each push or
+merge, the plugin checks in one step, with nothing in between: your message
+is unchanged (the same turn and text, nothing added to it), it's still in
+the chief's current home chat, Team is on and nothing stopped it since you
+wrote, and neither the chief nor the lead acting on it is paused. An edit
+to your message or a move of the chief's home while it works voids the
+approval.
 
 What's left is the same as for auto-ship: bb's CLI can post a message into a
 chat, so your words are only as strong as bb's own record of who sent them,

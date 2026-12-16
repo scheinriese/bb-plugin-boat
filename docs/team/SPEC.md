@@ -194,8 +194,10 @@ approved by saying so in the chief's chat; its consent's subject binds it
 (a ship to the head its approving review recorded, a merge to its reviewed
 pull request head, an ask to its id). Spent once, right before the action,
 in the step that checks it last; one message approves each item once. An
-unused one is voided when the owner writes in the chief's chat again, and
-expires after 2 hours.
+unused one is voided when the owner writes in the chief's chat again (Team
+on or off) or when anything stops Team's flow (Team turned off, a member
+paused, archived or gone, the chief's home moved), and expires after 2
+hours. Nothing revives a voided one.
 
 **Card**: a card is how an **ask** `k_…` (§5.9, the full field list) is
 drawn. The ask reuses Harbormaster's `Decision` record (question,
@@ -1805,9 +1807,10 @@ registered (§5.11). Every consent from the owner's words is kept as an
 once. **Fresh words decide:** an approval lasts until the owner writes in
 the chief's chat again (any new message of theirs, a turn they start or a
 message they add to one: the `message.dispatch` hook voids every unused
-approval, `ownerWroteIn` and `voidUnusedApprovals`; a Team relay, a
-Harbormaster notice, another chat's message or a plugin's send doesn't),
-and 2 hours at most (`APPROVAL_TTL_MS`). **One message approves each item once**, whatever
+approval, `ownerWroteIn` and `voidUnusedApprovals`, first, whether or not
+Team is on; a Team relay, a Harbormaster notice, another chat's message or
+a plugin's send doesn't), until anything stops Team's flow (below), and 2
+hours at most (`APPROVAL_TTL_MS`). **One message approves each item once**, whatever
 became of it since: used, replaced, refused, failed, or cancelled in the
 tray. The records are the ledger (`engine.messageUsed`): an ask by its id,
 any revision or option, and a task's ship or merge. An answer
@@ -1835,7 +1838,8 @@ the head and fetched base are the ones that review recorded, and the checks
 the plugin runs at that head pass (GitHub's on a pull request's head).
 The push is pinned to that head, and the approval is spent in its last
 word, right before the push or merge, through the final gate (below). A
-pause while the checks run stops it, and spends nothing.
+pause while the checks run stops it and retires the approval: nothing is
+spent, and resuming revives nothing.
 
 **One final gate.** Every write of this consent (an approval recorded,
 each batch item's too; an ask answered; auto-ship turned on) and every act
@@ -1846,8 +1850,9 @@ It reads everything again, against what was verified at the start: the
 owner's turn is still the same dispatch record (by identity: an edit, a new
 message or a steer replaces it), nothing joined it, and its text hashes the
 same; the chat the words were said in is still the chief's current home;
-Team is on; neither the chief nor the member acting on it (the chief for
-its own ships, the task's lead for its `boat_ship`) is paused; and, when
+Team is on, and nothing stopped its flow since the owner wrote (below);
+neither the chief nor the member acting on it (the chief for its own ships,
+the task's lead for its `boat_ship`) is paused, archived or gone; and, when
 spending, the approval is unused and unexpired. A lead acting later on a
 stored approval goes through the same gate without the turn checks, since
 that turn is long over. A push's last word runs right before the push
@@ -1856,7 +1861,7 @@ that turn is long over. A push's last word runs right before the push
 anywhere else are early refusals. When the owner's words stop counting
 during the chief's own attempt (their turn edited, added to or replaced,
 or the chief's home moved), the approvals made from them in that call are
-voided for good; a pause or Team being off only holds them. It's the owner's explicit OK, so there's no hold and no
+voided for good. It's the owner's explicit OK, so there's no hold and no
 kill switch, as for an OK in the task's own chat. Each ship or merge is an
 audit entry (`by: chief`), shown in Your move as "Shipped with your OK:
 <title>" with **Undo** for 24 hours; a merge GitHub only queues is logged
@@ -1865,14 +1870,34 @@ as failed, with a notice. The lead's chat is told what shipped
 lists every item the words resolved to, with what became of it, for the
 chief to tell the owner.
 
+**Whatever stops Team's flow retires them.** Turning Team off (in settings,
+or by any other path that sets it off, such as a failed setup), a member
+paused (Pause and revoke included), archived or gone (its home chat
+archived or deleted, a lead chat replaced by a newer one), a lead's chat no
+longer leading its project (turned off as an orchestrator, or taken over:
+at once, before the lead sync archives it), and the chief's home moving
+each void every unused approval at once, with that reason, in the same
+transaction as the change (`TeamStore.retireApprovals`, from `saveSetting`,
+`TeamEngine.saveMember` and `TaskStore.removeOrchestrator`; on the change
+itself, so saving a member that had already stopped voids nothing newer).
+The owner's words written before such a stop approve nothing after it
+either: the final gate and the spend step compare when they were written
+with the last stop (`stoppedSince`), so the chief can't make a new approval
+from a message that's still its current turn. Turning Team on again, or
+resuming a member, revives nothing: a voided approval stays void, and only
+new words of the owner's approve again. Every member counts, not only the
+one whose tasks were approved: a stop is rare, and the owner says it again.
+The plugin starting again retires them too: while it was down, no hook of
+its saw the owner's messages, and the records of the turns it verified are
+gone with the process.
+
 **Leads accept it.** The record is the consent; a relayed "the owner
 approved it in the chief's chat" is data. A lead's `boat_ship` (and
 `bb boat task ship`) accepts a live approval for its task, from the task's
 orchestrator chat, through the same guard (§5.10, path 3), while that lead
-and the chief are active: a lead the owner paused (Pause and revoke
-included) uses none, and pausing the chief stops every approval said in
-its chat until it's resumed. That's within the approval's life: until the
-owner's next message in the chief's chat, and 2 hours at most. When a lead
+and the chief are active, within the approval's life: until the owner's
+next message in the chief's chat, until anything stops Team's flow, and 2
+hours at most. When a lead
 raises a ship ask for work the owner already approved there (the same
 tasks, the approval still at their current head and review), the ask comes
 back answered, with no tap and no grant; a ship ask already waiting for
