@@ -23,7 +23,7 @@ import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
 import { shipConsent, shippedEvidence } from "../src/team/consent.ts";
-import { TurnOrigins } from "../src/turn-origins.ts";
+import { TurnOrigins, type TurnVia } from "../src/turn-origins.ts";
 import { makeService } from "./fakes.ts";
 
 setAutoHoldForTests(40);
@@ -83,7 +83,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     },
   });
   // The orchestrator chat as chatApproval reads it: has the owner written since the report, and their newest message.
-  const chat: { ok: boolean; reason: string; latest?: { id: string; preview: string } } = { ok: false, reason: "the user hasn't written here since the work was reported" };
+  const chat: { ok: boolean; reason: string; latest?: { id: string; preview: string }; sole?: boolean } = { ok: false, reason: "the user hasn't written here since the work was reported" };
   const runtime = {
     bb, service: env.service, projects, changed() {}, autoShip, turnOrigins: new TurnOrigins(),
     chatApproval: async () => ({ ...chat }),
@@ -102,7 +102,9 @@ async function setup(t: { after(fn: () => unknown): void }) {
       now.onChecks();
       const checks = now.checks;
       if ("error" in checks) return { exitCode: 3, stdout: `BOAT_CHECK_ERROR ${checks.error === "nonode" ? "-" : "0"} ${checks.error}\n`, stderr: "" };
-      return { exitCode: 0, stdout: `BOAT_CHECK 0 test ${checks.test}\nBOAT_CHECK 0 typecheck ${checks.typecheck}\nBOAT_CHECK 0 build ${checks.build}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+      // What the pinned package.json requires: the checks that ran (here, the ones not "none").
+      const required = (["test", "typecheck", "build"] as const).filter((name) => checks[name] !== "none").join(" ");
+      return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${required}\nBOAT_CHECK 0 test ${checks.test}\nBOAT_CHECK 0 typecheck ${checks.typecheck}\nBOAT_CHECK 0 build ${checks.build}\nBOAT_CHECKS_DONE\n`, stderr: "" };
     }
     return previous(script);
   };
@@ -142,18 +144,30 @@ async function setup(t: { after(fn: () => unknown): void }) {
   function turnOn(message = say("Turn on auto-ship"), quote = message.text): AutoShipProject {
     const checked = autoShip.ownerWords({
       threadId: "home-web", projectId: "web", quote,
-      origin: { initiator: "user", senderThreadId: null, input: message.text, at: message.at },
+      origin: { initiator: "user", senderThreadId: null, via: "app", input: message.text, at: message.at },
       latest: { id: message.id, preview: message.text },
     });
     if (!checked.ok) throw new Error(checked.reason);
     return autoShip.enableFromChat(checked.words);
+  }
+  /**
+   * The owner's message in the orchestrator chat, as bb dispatches it: it
+   * starts the chat's turn (TurnOrigins) and is their newest message since
+   * the report. `sole`: no other work was reported after this task's.
+   */
+  function ownerSays(text: string, over: { via?: string | null; initiator?: string; senderThreadId?: string | null; preview?: string; sole?: boolean } = {}) {
+    chat.ok = true;
+    chat.reason = "";
+    chat.latest = { id: `msg_${++messages}`, preview: over.preview ?? text };
+    chat.sole = over.sole ?? true;
+    runtime.turnOrigins!.record({ attempt: "start-turn", thread: { id: "home-web" }, initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, origin: over.via === undefined ? "app" : over.via, input: { text }, queuedMessages: [] });
   }
   const enable = async () => {
     const project = turnOn();
     await sleep(60);
     return project;
   };
-  return { env, store, projects, autoShip, runtime, notices, api, rpc, task, review, ship, say, turnOn, enable, now, pr, chat, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
+  return { env, store, projects, autoShip, runtime, notices, api, rpc, task, review, ship, say, turnOn, ownerSays, enable, now, pr, chat, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
 }
 
 /** Wait until the project's ship is in `phase`. */
@@ -226,7 +240,8 @@ test("a head that isn't the reviewed one or a base that moved refuses; only the 
     // Missing: no test script means no test run, so no automatic ship.
     [{ test: "none", typecheck: "none", build: "none" }, /has no test script, and an automatic ship needs a passing test run/],
     // Unrunnable.
-    [{ error: "nopackage" }, /couldn't run the checks in \/home\/user\/work\/web: it has no package\.json/],
+    [{ error: "nopackage" }, /couldn't run the checks in \/home\/user\/work\/web: the approved commit has no package\.json/],
+    [{ error: "manifest" }, /its package\.json isn't the approved commit's any more/],
     [{ error: "nonode" }, /couldn't run the checks: the sandbox has no node/],
     [{ error: "dirty" }, /the checkout has uncommitted changes/],
     [{ error: "head" }, /HEAD isn't the approved commit/],
@@ -332,7 +347,7 @@ test("a pause needs the owner's new words: a message used once, or one written b
   // A proof minted after the pause is spent once: it can't undo the next pause.
   await sleep(5);
   const second = e.say("Resume auto-ship");
-  const minted = e.autoShip.ownerWords({ threadId: "home-web", projectId: "web", quote: second.text, origin: { initiator: "user", senderThreadId: null, input: second.text, at: second.at }, latest: { id: second.id, preview: second.text } });
+  const minted = e.autoShip.ownerWords({ threadId: "home-web", projectId: "web", quote: second.text, origin: { initiator: "user", senderThreadId: null, via: "app", input: second.text, at: second.at }, latest: { id: second.id, preview: second.text } });
   assert.ok(minted.ok);
   assert.equal(e.autoShip.enableFromChat(minted.words).state, "starting");
   e.autoShip.pause("web", "settings");
@@ -361,11 +376,11 @@ test("a pause needs the owner's new words: a message used once, or one written b
 
 test("the owner's words must be an unambiguous command in their own turn, in this project's orchestrator chat", async (t) => {
   const e = await setup(t);
-  const words = (text: string, over: { threadId?: string; initiator?: string; senderThreadId?: string | null; preview?: string; quote?: string } = {}) => {
+  const words = (text: string, over: { threadId?: string; initiator?: string; senderThreadId?: string | null; via?: TurnVia; preview?: string; quote?: string } = {}) => {
     const message = e.say(text);
     return e.autoShip.ownerWords({
       threadId: over.threadId ?? "home-web", projectId: "web", quote: over.quote ?? text,
-      origin: { initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, input: text, at: message.at },
+      origin: { initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null, via: over.via === undefined ? "app" : over.via, input: text, at: message.at },
       latest: { id: message.id, preview: over.preview ?? text },
     });
   };
@@ -378,10 +393,21 @@ test("the owner's words must be an unambiguous command in their own turn, in thi
     ["\"Turn on auto-ship\"", /quotes something/],
     ["> Turn on auto-ship", /quotes something/],
     ["`turn on auto-ship`", /quotes something/],
-    ["Get me an automobile", /doesn't ask to turn auto-ship on/],
-    ["auto-ship sounds interesting", /mentions it without telling you to/],
+    ["Get me an automobile", /the whole message must be the command itself/],
+    ["auto-ship sounds interesting", /the whole message must be the command itself/],
     ["Turn on auto-ship. Actually, no.", /says not to/],
     ["Turn on auto-ship. Wait.", /says not to/],
+    // The reviewer's repros: a request to explain, and a curly apostrophe.
+    ["Explain how to turn on auto-ship", /asks a question or for an explanation/],
+    ["Don\u2019t turn on auto-ship", /says not to/],
+    ["Don\u02BCt turn on auto-ship", /says not to/],
+    ["Do\u200Bn't turn on auto-ship", /says not to/],
+    ["Ｄｏｎ’ｔ turn on auto-ship", /says not to/],
+    ["I want to know how to turn on auto-ship", /asks a question or for an explanation/],
+    ["Turn on auto-ship and tell me what it does", /asks a question or for an explanation/],
+    ["We could turn on auto-ship", /could or should happen/],
+    ["Let us turn on auto-ship for the billing project", /the whole message must be the command itself/],
+    ["Turn on auto-ship and push everything", /the whole message must be the command itself/],
   ] as const) {
     const checked = words(text);
     assert.equal(checked.ok, false, text);
@@ -393,6 +419,9 @@ test("the owner's words must be an unambiguous command in their own turn, in thi
   assert.match((words("Turn on auto-ship", { preview: "thanks" }) as { reason: string }).reason, /isn't it/);
   assert.match((words("Turn on auto-ship", { threadId: "home-other" }) as { reason: string }).reason, /this chat isn't it/);
   assert.match((words("Turn on auto-ship", { quote: "Turn on auto-ship for everything" }) as { reason: string }).reason, /Quote the owner's command verbatim/);
+  // A message bb says came through its CLI, the SDK, a plugin or a mixed group: never the owner's typing.
+  for (const via of ["cli", "sdk", "plugin", "mixed"] as const)
+    assert.match((words("Turn on auto-ship", { via }) as { reason: string }).reason, /not typed in bb by them/, via);
   assert.equal(e.projects.get("web")?.delivery, "push");
   assert.equal(e.autoShip.log.list().length, 0);
 });
@@ -445,48 +474,57 @@ test("the policy covers the repos and base branches it was approved for: changin
   assert.equal(e.autoShip.log.list({ kinds: ["off"] }).length, 2);
 });
 
-test("in an auto project a ship by hand needs the owner's explicit OK, pinned to the head it saw; any other message never overrides the guards", async (t) => {
+test("in an auto project a ship by hand needs the owner's own command to ship that item, in the turn it started, pinned to the head it saw; nothing else overrides the guards", async (t) => {
   const e = await setup(t);
   await e.enable();
   e.autoShip.pause("web", "settings");
-  // An unreviewed task, auto paused, and the owner asked a question after the report.
   await e.task();
-  e.chat.ok = true;
-  e.chat.reason = "";
-  e.chat.latest = { id: "msg_q", preview: "What does the new button do?" };
-  await assert.rejects(e.ship("t_ship"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship/);
-  for (const text of ["Don't ship it yet", "Should we ship this?", "ship it after lunch", "The reviewer said ship it", "> ship it", "Ship “it”", "shipping containers are neat"]) {
-    e.chat.latest = { id: "msg_x", preview: text };
-    await assert.rejects(e.ship("t_ship"), /isn't an explicit OK to ship/, text);
+  // The reviewer's repros: an unreviewed task in a paused project, and a question or a request to explain after the report.
+  for (const text of [
+    "What does the new button do?", "Explain how the ship button works.", "Explain how to ship it", "Can you ship it", "Don\u2019t ship it yet",
+    "Don't ship it yet", "Should we ship this?", "ship it after lunch", "The reviewer said ship it", "> ship it", "Ship \u201Cit\u201D",
+    "shipping containers are neat", "I think we should ship it", "Ship it and explain the change", "ship the other one", "Ship t_other",
+    "Looks good", "Approved",
+  ]) {
+    e.ownerSays(text);
+    await assert.rejects(e.ship("t_ship"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship/, text);
   }
-  // A preview cut short, with no full text from the owner's turn: not explicit.
-  e.chat.latest = { id: "msg_long", preview: "Looks fine to me, ship…" };
-  await assert.rejects(e.ship("t_ship"), /too long to read in full/);
+  // Not the owner's own turn: bb says it came through its CLI, the SDK or a plugin, a mixed group, an agent or another chat.
+  for (const over of [{ via: "cli" }, { via: "sdk" }, { via: "plugin" }, { via: "mixed" }, { initiator: "agent" }, { senderThreadId: "thr_other" }]) {
+    e.ownerSays("Ship it", over);
+    await assert.rejects(e.ship("t_ship"), /an OK by hand must be their own message that started this turn/, JSON.stringify(over));
+  }
+  // Their newest message isn't the one that started this turn (an older one, or one cut short): not explicit.
+  e.ownerSays("Ship it", { preview: "Looks fine to me, ship\u2026" });
+  await assert.rejects(e.ship("t_ship"), /it isn't the message that started this turn/);
+  // Other work was reported here since: "Ship it" doesn't say which.
+  e.ownerSays("Ship it", { sole: false });
+  await assert.rejects(e.ship("t_ship"), /other work was reported here since, so "ship it" doesn't say which; they must name it \("Ship t_ship"\)/);
   // Nothing since the report: no OK at all.
   e.chat.ok = false;
   e.chat.reason = "the user hasn't written here since the work was reported";
   delete e.chat.latest;
   await assert.rejects(e.ship("t_ship"), /auto-ship is paused for Web app, and the user hasn't written here/);
   assert.equal(e.env.boat.ships.length, 0);
-  // An explicit OK ships exactly the commits it saw, never a rebased one.
-  e.chat.ok = true;
-  e.chat.latest = { id: "msg_ok", preview: "Ship it" };
+  // An explicit command ships exactly the commits it saw, never a rebased one. A null origin (bb gives none for some of its own sends) counts.
+  e.ownerSays("Ship it!", { via: null });
   const { check } = await e.ship("t_ship");
   assert.ok(check.ok && /explicit OK, bound to aaaaaaa/.test(check.approval));
   assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: null } }]);
-  // A commit after the OK: refused, nothing pushed.
+  // Naming the task works after other reports; a commit after the OK: refused, nothing pushed.
   await e.task("t_two");
+  e.ownerSays("LGTM, ship t_two to main", { sole: false });
   const consent = await shipConsent(e.runtime, "home-web", e.store.get("t_two")!);
-  assert.ok(consent.ok);
+  assert.ok(consent.ok, consent.ok ? "" : consent.reason);
   e.now.head = HEAD_B;
   await assert.rejects(e.env.service.shipTask("t_two", { keepOpen: true, approval: consent.approval, beforeShip: consent.beforeShip }), /changed since the owner's OK \(approved aaaaaaa, now bbbbbbb\)/);
   assert.equal(e.env.boat.ships.length, 1);
-  // While auto is on, an unreviewed task likewise needs that explicit OK, not just any message.
+  // While auto is on, an unreviewed task likewise needs that command, not just any message.
   await sleep(5);
   e.turnOn(e.say("Resume auto-ship"));
   await sleep(60);
   e.now.head = HEAD_A;
-  e.chat.latest = { id: "msg_q2", preview: "What does the new button do?" };
+  e.ownerSays("Explain how the ship button works.");
   await assert.rejects(e.ship("t_two"), /hasn't approved it, and the owner's newest message here isn't an explicit OK to ship/);
   assert.equal(e.env.boat.ships.length, 1);
 });

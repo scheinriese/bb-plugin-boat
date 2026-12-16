@@ -62,6 +62,18 @@ import type { InstaboxSetupStatus } from "./providers/instabox/setup.ts";
 import type { AutoShip } from "./auto-ship.ts";
 import type { TurnOrigins } from "./turn-origins.ts";
 
+/**
+ * Was the report at `reportedAt` about this task alone, and the last work
+ * reported in the chat? Not a batch ("[boat] 3 tasks finished a turn"), and
+ * no other [boat] message after it (a watchdog notice aside). Then a bare
+ * "ship it" after it can only mean this task.
+ */
+export function soleReport(previews: readonly string[], reportedAt: number): boolean {
+  const report = previews[reportedAt];
+  if (report === undefined || /^\[boat\] \d+ tasks finished a turn/.test(report)) return false;
+  return !previews.slice(reportedAt + 1).some((preview) => preview.startsWith("[boat]") && !preview.startsWith(WATCHDOG_PREFIX));
+}
+
 /** How a caller names a project: a configured one, or a local bb project. */
 export type ProjectRef = { kind: "boat"; id: string } | { kind: "local"; bbProjectId: string };
 
@@ -140,7 +152,12 @@ export interface Runtime {
    * reported. `latest`: their newest message since then (outline id and
    * preview), for checks that need an explicit OK (src/team/consent.ts).
    */
-  chatApproval(threadId: string | null | undefined, task: Task, action?: "ship" | "discard"): Promise<{ ok: boolean; reason: string; latest?: { id: string; preview: string } }>;
+  /**
+   * Has the user written in the task's orchestrator chat since its work was
+   * reported? `latest`: their newest message since then; `sole`: no other
+   * work was reported after it (a bare "ship it" can only mean this task).
+   */
+  chatApproval(threadId: string | null | undefined, task: Task, action?: "ship" | "discard"): Promise<{ ok: boolean; reason: string; latest?: { id: string; preview: string }; sole?: boolean }>;
   /** Tell an orchestrator something (a ship from the overview, …). */
   tellOrchestrator(threadId: string, text: string): Promise<void>;
   /** A chat in a hand-over: worker notices wait for its successor. */
@@ -790,7 +807,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   }
 
   /** A chat being handed over (asked for its note, or mid-switch): notices wait for the successor. */
-  async function chatApproval(threadId: string | null | undefined, task: Task, action: "ship" | "discard" = "ship"): Promise<{ ok: boolean; reason: string; latest?: { id: string; preview: string } }> {
+  async function chatApproval(threadId: string | null | undefined, task: Task, action: "ship" | "discard" = "ship"): Promise<{ ok: boolean; reason: string; latest?: { id: string; preview: string }; sole?: boolean }> {
     const taskId = task.id;
     if (!threadId) return { ok: false, reason: "only the task's orchestrator chat can ship or discard it (or the user, with the buttons on the overview)" };
     if (threadId !== task.orchestratorThreadId) return { ok: false, reason: "this chat isn't the task's orchestrator" };
@@ -823,7 +840,8 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     const reportedAt = reports.at(-1) ?? -1;
     if (reportedAt === -1) return { ok: false, reason: "the task's work hasn't been reported in this chat" };
     const since = items.slice(reportedAt + 1).filter(fromUser);
-    if (since.length > 0) return { ok: true, reason: "", latest: since.at(-1)! };
+    const sole = soleReport(items.map((item) => item.preview), reportedAt);
+    if (since.length > 0) return { ok: true, reason: "", latest: since.at(-1)!, sole };
     // An OK to ship given before a newer turn doesn't cover it: say why it's needed again.
     if (action === "ship" && changedSinceApproval(task)) return { ok: false, reason: changedApprovalReason(task.shipApproval!) };
     const wroteBefore = reports.length > 1 && items.slice(reports[0]! + 1, reportedAt).some(fromUser);

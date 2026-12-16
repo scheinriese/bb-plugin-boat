@@ -8,7 +8,8 @@
 // tray's UI handler makes; team_grant_use reads the same record.
 import type { Ask, Grant, Member, RepoHead, ShipWork } from "../../contract-team.ts";
 import type { ShipPin } from "../providers/types.ts";
-import { affirmative } from "../owner-intent.ts";
+import { affirmative, namesItem } from "../owner-intent.ts";
+import { notOwnersTurn } from "../turn-origins.ts";
 import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
 import type { Task, TaskStore } from "../store.ts";
@@ -235,20 +236,27 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
 
 /**
  * In a project that ships automatically, a ship by hand needs more than any
- * message after the report: the owner's newest message since then must be an
- * explicit, unambiguous OK to ship (src/owner-intent.ts). Read in full from
- * this turn's input when the owner started it (an outline preview can be cut).
+ * message after the report: the owner's newest message since then must be
+ * the message that started this turn (typed by them in bb: not a relay,
+ * another chat, an agent, or a message bb says came through its CLI or SDK),
+ * and the whole of it an explicit command to ship this task
+ * (src/owner-intent.ts): "Ship it" when this task's report is the latest
+ * one here, otherwise naming it ("Ship t_ab12cd34").
  */
 async function explicitChatOk(runtime: Runtime, threadId: string | null | undefined, task: Task): Promise<{ ok: true } | { ok: false; reason: string }> {
   const chat = await runtime.chatApproval(threadId, task);
   if (!chat.ok || !chat.latest) return { ok: false, reason: chat.reason };
-  const cut = /(…|\.\.\.)$/.test(chat.latest.preview);
-  const seen = chat.latest.preview.replace(/(…|\.\.\.)$/, "").trim();
   const origin = threadId ? runtime.turnOrigins?.get(threadId) : undefined;
-  const full = origin && origin.initiator === "user" && origin.senderThreadId === null && origin.input.trim().startsWith(seen) ? origin.input : null;
-  if (full === null && cut) return { ok: false, reason: "the owner's newest message here is too long to read in full, so it can't be an explicit OK; ask them for a short one, like \"Ship it\"" };
-  const said = affirmative(full ?? chat.latest.preview, "ship");
-  if (!said.ok) return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship (${said.reason})` };
+  const notOwners = notOwnersTurn(origin);
+  if (notOwners) return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship: an OK by hand must be their own message that started this turn, and ${notOwners}` };
+  const seen = chat.latest.preview.replace(/(…|\.\.\.)$/, "").trim();
+  if (seen === "" || !origin!.input.trim().startsWith(seen))
+    return { ok: false, reason: "the owner's newest message here isn't an explicit OK to ship: it isn't the message that started this turn, so ask them to say it again (\"Ship it\")" };
+  const item = { id: task.id, title: task.title, baseBranch: task.baseBranch };
+  const said = affirmative(origin!.input, "ship", item);
+  if (!said.ok) return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id} (${said.reason})` };
+  if (chat.sole !== true && !namesItem(said.command, item))
+    return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id}: other work was reported here since, so "ship it" doesn't say which; they must name it ("Ship ${task.id}")` };
   return { ok: true };
 }
 

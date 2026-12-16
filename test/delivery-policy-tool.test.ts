@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type Database from "better-sqlite3";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeMessageDispatchHookContext } from "@get-bb/plugin-sdk/testing";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { registerDeliveryPolicyTool } from "../src/delivery-policy-tool.ts";
 import { ProjectStore, toOrchestratorProject } from "../src/projects.ts";
@@ -17,7 +17,7 @@ import { makeService } from "./fakes.ts";
 
 setAutoHoldForTests(40);
 
-const ASK = "ok let's do it: turn on auto-ship for this project, I trust the reviews";
+const ASK = "turn on auto-ship for this project";
 
 function setup(t: { after(fn: () => unknown): void }) {
   const db = new DatabaseSync(":memory:");
@@ -68,7 +68,15 @@ function setup(t: { after(fn: () => unknown): void }) {
     const result = (await harness.behavior.callAgentTool("boat_delivery_policy", params, { threadId })) as { content: { text: string }[]; isError?: boolean } | string;
     return typeof result === "string" ? { text: result, error: false } : { text: result.content[0]!.text, error: result.isError === true };
   };
-  return { projects, autoShip, notices, turn, call, metadata };
+  /** A dispatch as bb hands it to the hook: who, how (its app, CLI, SDK, a plugin), and the queued rows it drains. */
+  const dispatch = (threadId: string, text: string, over: { origin?: "app" | "cli" | "plugin" | "sdk" | "mixed" | null; queued?: number[] } = {}) => {
+    origins.record(makeMessageDispatchHookContext({
+      attempt: "start-turn", thread: { id: threadId }, initiator: "user", senderThreadId: null, origin: over.origin === undefined ? "app" : over.origin,
+      input: { text }, queuedMessages: (over.queued ?? []).map((createdAt, index) => ({ id: `q_${index}`, createdAt, initiator: "user" as const, senderThreadId: null })),
+    }));
+    latest.set(threadId, { id: `msg_${++messages}`, preview: text });
+  };
+  return { projects, autoShip, notices, turn, dispatch, call, metadata };
 }
 
 test("the owner's own words in a turn they started, in this project's orchestrator chat, turn it on", async (t) => {
@@ -130,9 +138,12 @@ test("relays, other chats, agents, missing or mismatched quotes and the wrong pr
     ["maybe turn on auto-ship tomorrow", /conditional or for later/],
     ["The reviewer wrote: turn on auto-ship", /reports what someone else said/],
     ["Here's what the worker said:\n> Turn on auto-ship", /quotes something|reports what someone else said/],
+    ["Explain how to turn on auto-ship", /asks a question or for an explanation/],
+    ["Don\u2019t turn on auto-ship", /says not to/],
     ["`turn on auto-ship`", /quotes something/],
     ["Turn on 'auto-ship'", /quotes something/],
-    ["Turn on the automobile heater", /doesn't ask to turn auto-ship on/],
+    ["Turn on the automobile heater", /the whole message must be the command itself/],
+    ["ok let's do it: turn on auto-ship for this project, I trust the reviews", /the whole message must be the command itself/],
   ] as const) {
     e.turn("home-web", { initiator: "user", senderThreadId: null, input });
     await refused("home-web", input.replace(/^.*\n> /s, ""), why);
@@ -169,6 +180,49 @@ test("each message of the owner's counts once: calling again, or after a pause, 
   assert.match(resumed.text, /^Auto-ship resumes for Web app in 0 seconds/);
 });
 
+test("a message queued before a Pause and drained after it doesn't resume auto-ship; a group counts from its earliest message", async (t) => {
+  const e = setup(t);
+  e.dispatch("home-web", "Turn on auto-ship");
+  assert.equal((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+  // The reviewer's repro: "Resume auto-ship" queued, then Pause, then the queue drains.
+  const written = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  e.autoShip.pause("web", "settings");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  e.dispatch("home-web", "Resume auto-ship", { queued: [written] });
+  const stale = await e.call("home-web", { mode: "auto", quote: "Resume auto-ship" });
+  assert.equal(stale.error, true, stale.text);
+  assert.match(stale.text, /wrote that before auto-ship was last paused or turned off/);
+  assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "paused");
+  // Grouped with a newer message: the earliest one decides.
+  e.dispatch("home-web", "Resume auto-ship", { queued: [written, Date.now()] });
+  assert.match((await e.call("home-web", { mode: "auto", quote: "Resume auto-ship" })).text, /wrote that before auto-ship was last paused/);
+  // bb's createdAt in seconds reads the same.
+  e.dispatch("home-web", "Resume auto-ship", { queued: [Math.floor(written / 1000)] });
+  assert.match((await e.call("home-web", { mode: "auto", quote: "Resume auto-ship" })).text, /wrote that before auto-ship was last paused/);
+  // Queued after the pause: it resumes.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  e.dispatch("home-web", "Resume auto-ship", { queued: [Date.now()] });
+  const resumed = await e.call("home-web", { mode: "auto", quote: "Resume auto-ship" });
+  assert.match(resumed.text, /^Auto-ship resumes for Web app/, resumed.text);
+});
+
+test("a message bb says came through its CLI, the SDK, a plugin or a mixed group never turns it on; bb's app and a null origin do", async (t) => {
+  const e = setup(t);
+  for (const origin of ["cli", "sdk", "plugin", "mixed"] as const) {
+    e.dispatch("home-web", "Turn on auto-ship", { origin });
+    const reply = await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" });
+    assert.equal(reply.error, true, origin);
+    assert.match(reply.text, /not typed in bb by them/, origin);
+  }
+  assert.equal(e.projects.get("web")?.delivery, "push");
+  // A null origin: bb gives none for some of its own sends (a dependency on bb's provenance, SECURITY.md).
+  e.dispatch("home-web", "Turn on auto-ship", { origin: null });
+  assert.equal((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+  e.dispatch("home-billing", "Turn on auto-ship", { origin: "app" });
+  assert.equal((await e.call("home-billing", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+});
+
 test("turning it off always works: any turn, any agent, no quote", async (t) => {
   const e = setup(t);
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: ASK });
@@ -182,8 +236,8 @@ test("turning it off always works: any turn, any agent, no quote", async (t) => 
   assert.equal(e.autoShip.log.list({ kinds: ["off"] })[0]?.by, "agent");
   // Off to pull requests, from the owner's own turn.
   await new Promise((resolve) => setTimeout(resolve, 5));
-  e.turn("home-web", { initiator: "user", senderThreadId: null, input: "turn auto back on" });
-  assert.equal((await e.call("home-web", { mode: "auto", quote: "turn auto back on" })).error, false);
+  e.turn("home-web", { initiator: "user", senderThreadId: null, input: "turn auto-ship back on" });
+  assert.equal((await e.call("home-web", { mode: "auto", quote: "turn auto-ship back on" })).error, false);
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: "stop auto-ship, use pull requests" });
   assert.match((await e.call("home-web", { mode: "pr" })).text, /tasks open pull requests the owner merges/);
   assert.equal(e.projects.get("web")?.delivery, "pr");

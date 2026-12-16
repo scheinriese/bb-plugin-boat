@@ -1,10 +1,13 @@
 // The checks an automatic ship needs (push projects), run by the plugin
 // itself in the task's sandbox at the pinned commit (docs/team/SPEC.md §5.12).
-// No agent's words count: the plugin confirms HEAD is the pinned commit and
-// the tree is clean, runs `npm test`, and runs `npm run typecheck` and
-// `npm run build` when package.json defines them, recording each exit code.
-// A check is "none" only when the plugin itself finds no such script; tests
-// must have one. Anything that keeps a check from running refuses the ship.
+// No agent's words count. Which checks are required comes from the pinned
+// commit's own package.json (git show <pin>:package.json), read before
+// anything runs: test always, typecheck and build when that manifest defines
+// them. Before each check the plugin confirms HEAD is the pin, the tree is
+// clean and package.json is still the pinned one, then runs it and records
+// its exit code; afterwards it checks all three again. A required check is
+// never "none": a check that didn't run, or anything that keeps one from
+// running, refuses the ship.
 import { shellQuote } from "./providers/shell.ts";
 
 export const AUTO_CHECKS = ["test", "typecheck", "build"] as const;
@@ -31,9 +34,14 @@ export interface CheckRun {
 
 export type ChecksOutcome = { ok: true; runs: CheckRun[] } | { ok: false; reason: string; runs: CheckRun[] };
 
-/** The script: per repo, HEAD and a clean tree, then each check, then HEAD again. */
+/**
+ * The script: per repo, HEAD, a clean tree and the pinned manifest; the
+ * required checks from that manifest; each one after the same three checks;
+ * then the three again.
+ */
 export function checksScript(targets: readonly CheckTarget[]): string {
-  const hasScript = `node -e 'const s=(JSON.parse(require("fs").readFileSync("package.json","utf8")).scripts||{})[process.argv[1]];process.exit(typeof s==="string"&&s.trim()?0:1)'`;
+  // Reads a manifest on stdin; prints the names among argv it defines as a non-empty script string.
+  const required = `node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const s=(JSON.parse(t).scripts)||{};process.stdout.write(process.argv.slice(1).filter((n)=>typeof s[n]==="string"&&s[n].trim()).join(" "))})'`;
   return `set -uo pipefail
 export CI=1 GIT_TERMINAL_PROMPT=0
 fail() { echo "BOAT_CHECK_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_CHECK_DETAIL /'; exit 3; }
@@ -45,22 +53,31 @@ LOG=$(mktemp)
 ${targets
   .map(
     (target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
-[ "$(git rev-parse HEAD)" = ${shellQuote(target.head)} ] || fail ${index} head "$(git rev-parse HEAD)"
-DIRTY=$(git status --porcelain)
-[ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
-[ -f package.json ] || fail ${index} nopackage
-node -e 'JSON.parse(require("fs").readFileSync("package.json","utf8"))' >/dev/null 2>&1 || fail ${index} badpackage
+PIN=${shellQuote(target.head)}
+pinned() {
+  [ "$(git rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(git rev-parse HEAD 2>&1)"
+  DIRTY=$(git status --porcelain --untracked-files=all 2>&1) || fail ${index} dirty "$DIRTY"
+  [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
+  [ "$(git hash-object package.json 2>/dev/null)" = "$MANIFEST" ] || fail ${index} manifest
+}
+[ "$(git rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(git rev-parse HEAD 2>&1)"
+MANIFEST=$(git rev-parse --verify --quiet "$PIN:package.json") || fail ${index} nopackage
+REQUIRED=$(git show "$PIN:package.json" | ${required} ${AUTO_CHECKS.join(" ")}) || fail ${index} badpackage
+echo "BOAT_CHECK_REQUIRED ${index} $REQUIRED"
+pinned
 for NAME in ${AUTO_CHECKS.join(" ")}; do
-  if ${hasScript} "$NAME" 2>/dev/null; then
-    $LIMIT npm run --silent "$NAME" >"$LOG" 2>&1
-    CODE=$?
-    echo "BOAT_CHECK ${index} $NAME $CODE"
-    [ "$CODE" = 0 ] || tail -5 "$LOG" | sed "s/^/BOAT_CHECK_OUT ${index} $NAME /"
-  else
-    echo "BOAT_CHECK ${index} $NAME none"
-  fi
+  case " $REQUIRED " in
+    *" $NAME "*)
+      pinned
+      $LIMIT npm run --silent "$NAME" >"$LOG" 2>&1
+      CODE=$?
+      echo "BOAT_CHECK ${index} $NAME $CODE"
+      [ "$CODE" = 0 ] || tail -5 "$LOG" | sed "s/^/BOAT_CHECK_OUT ${index} $NAME /"
+      ;;
+    *) echo "BOAT_CHECK ${index} $NAME none" ;;
+  esac
 done
-[ "$(git rev-parse HEAD)" = ${shellQuote(target.head)} ] || fail ${index} head "$(git rev-parse HEAD)"`,
+pinned`,
   )
   .join("\n")}
 rm -f "$LOG"
@@ -74,11 +91,16 @@ const ERRORS: Record<string, string> = {
   missing: "the checkout is gone",
   head: "HEAD isn't the approved commit",
   dirty: "the checkout has uncommitted changes",
-  nopackage: "it has no package.json, so the plugin has no test script to run",
-  badpackage: "its package.json can't be read",
+  manifest: "its package.json isn't the approved commit's any more (something changed it while the checks ran)",
+  nopackage: "the approved commit has no package.json, so the plugin has no test script to run",
+  badpackage: "the approved commit's package.json can't be read",
 };
 
-/** What the run showed, and whether the ship may go on: tests pass, typecheck and build pass or don't exist. */
+/**
+ * What the run showed, and whether the ship may go on: every check the
+ * pinned manifest requires ran and passed (tests are always required), and
+ * none of them was skipped.
+ */
 export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null): ChecksOutcome {
   const runs: CheckRun[] = [];
   for (const match of stdout.matchAll(/^BOAT_CHECK (\d+) (test|typecheck|build) (none|\d+)$/gm)) {
@@ -97,13 +119,19 @@ export function parseChecks(stdout: string, targets: readonly CheckTarget[], exi
     return { ok: false, runs, reason: `the plugin couldn't run the checks${target ? ` in ${target.path}` : ""}: ${ERRORS[error[2]!] ?? error[2]}${detail.length ? ` (${detail.at(-1)})` : ""}` };
   }
   if (!stdout.includes("BOAT_CHECKS_DONE")) return { ok: false, runs, reason: `the plugin's check run didn't finish (exit code ${exitCode ?? "unknown"})` };
-  for (const target of targets) {
+  for (const [index, target] of targets.entries()) {
+    const line = stdout.match(new RegExp(`^BOAT_CHECK_REQUIRED ${index}(?: (.*))?$`, "m"));
+    if (!line) return { ok: false, runs, reason: `the plugin's check run in ${target.path} didn't say which checks the approved commit requires` };
+    const required = (line[1] ?? "").split(" ").filter(Boolean);
+    if (!required.includes("test")) return { ok: false, runs, reason: `the approved commit in ${target.path} has no test script, and an automatic ship needs a passing test run` };
     for (const name of AUTO_CHECKS) {
-      if (!runs.some((run) => run.path === target.path && run.name === name)) return { ok: false, runs, reason: `the plugin's check run in ${target.path} has no result for ${name}` };
+      const results = runs.filter((run) => run.path === target.path && run.name === name);
+      if (results.length !== 1) return { ok: false, runs, reason: `the plugin's check run in ${target.path} has no single result for ${name}` };
+      // A required check is never "none", and one the manifest doesn't define never ran.
+      if (required.includes(name) && results[0]!.state === "none") return { ok: false, runs, reason: `${name} is required by the approved commit's package.json in ${target.path} but didn't run` };
+      if (!required.includes(name) && results[0]!.state !== "none") return { ok: false, runs, reason: `the plugin's check run in ${target.path} ran ${name}, which the approved commit doesn't define` };
     }
   }
-  const noTests = runs.find((run) => run.name === "test" && run.state === "none");
-  if (noTests) return { ok: false, runs, reason: `${noTests.path} has no test script, and an automatic ship needs a passing test run` };
   const failing = runs.filter((run) => run.state === "fail");
   if (failing.length > 0)
     return {

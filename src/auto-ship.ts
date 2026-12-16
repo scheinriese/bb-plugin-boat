@@ -34,7 +34,7 @@ import type { Task } from "./store.ts";
 export { AUTO_SHIP_MIGRATIONS } from "./store.ts";
 import { headChange, reviewedHeads, waitOut, type ShipConsent } from "./team/consent.ts";
 import { reviewState } from "./board.ts";
-import type { TurnOrigin } from "./turn-origins.ts";
+import { notOwnersTurn, type TurnOrigin } from "./turn-origins.ts";
 
 let holdMs = 30_000;
 /** The 30-second hold before an automatic ship or merge (and before a new policy ships anything), shortened for tests. */
@@ -118,6 +118,8 @@ export interface OwnerWords {
   readonly threadId: string;
   readonly messageId: string;
   readonly quote: string;
+  /** When the owner wrote it (ms): a Pause or Turn off after that, even before it's spent, voids it. */
+  readonly at: number;
 }
 const spoken = new WeakSet<object>();
 
@@ -224,6 +226,9 @@ export class AutoShip {
     if (project === null) throw new TaskError(`There is no project ${words.projectId}.`, "not_found");
     if (this.log.usedMessage(words.threadId, words.messageId))
       throw new TaskError("Auto-ship is still off: that message of the owner's was already used once. After a pause or Turn off, only a new message of theirs turns it on again.", "approval_stale");
+    const stopped = this.lastStop(words.projectId);
+    if (stopped !== null && !(words.at > stopped))
+      throw new TaskError("Auto-ship is still off: the owner wrote that before it was last paused or turned off. Only a new message of theirs, after that, turns it on again.", "approval_stale");
     // Used now even when it's already on, so it can't undo a later Pause.
     this.log.useMessage(words.threadId, words.messageId);
     const state = this.stateOf(project);
@@ -321,10 +326,12 @@ export class AutoShip {
   /**
    * The owner's words in this chat, for boat_delivery_policy: the current
    * turn was started by the owner (bb's dispatch record: initiator user, no
-   * sending thread), so never a relay, another chat's message, an agent's
-   * turn or a tool result; it's their latest message in this chat, never used
-   * before, and an unambiguous command to turn auto-ship on (no negation,
-   * question, condition, quotation or reported speech, src/owner-intent.ts);
+   * sending thread, origin bb's app or none; notOwnersTurn), so never a
+   * relay, another chat's message, an agent's turn, a tool result or a send
+   * through bb's CLI or SDK; it's their latest message in this chat, never
+   * used before, written after the last Pause or Turn off (TurnOrigin.at),
+   * and the whole message is a command to turn auto-ship on
+   * (src/owner-intent.ts);
    * `quote` is that command, verbatim; and the chat is this project's
    * orchestrator.
    */
@@ -332,9 +339,9 @@ export class AutoShip {
     const orchestrator = this.deps.service.store.orchestrators().find((entry) => entry.threadId === input.threadId);
     if (!orchestrator || orchestrator.projectId !== input.projectId)
       return { ok: false, reason: "Only this project's own orchestrator chat can turn its auto-ship on, and this chat isn't it" };
-    const origin = input.origin;
-    if (origin?.initiator !== "user" || origin.senderThreadId !== null)
-      return { ok: false, reason: "Only the owner's own message in this chat turns auto-ship on, and this turn wasn't started by them (a relayed message, another chat's message, an agent or a tool result never counts)" };
+    const notOwners = notOwnersTurn(input.origin);
+    if (notOwners) return { ok: false, reason: `Only the owner's own message in this chat turns auto-ship on, and ${notOwners}` };
+    const origin = input.origin!;
     const latest = input.latest;
     const preview = (latest?.preview ?? "").trim();
     const seen = preview.replace(/(…|\.\.\.)$/, "").trim();
@@ -349,8 +356,8 @@ export class AutoShip {
     if (!said.ok) return { ok: false, reason: `The owner's message isn't an unambiguous command to turn auto-ship on: ${said.reason}. Ask them to say it plainly, for example "${AUTO_ON_PHRASE}"` };
     const quote = input.quote.trim();
     if (quote.length < 4 || !origin.input.includes(quote) || !affirmative(quote, "auto").ok)
-      return { ok: false, reason: "Quote the owner's command verbatim from their latest message in this chat (the words that tell you to turn auto-ship on)" };
-    const words: OwnerWords = Object.freeze({ projectId: input.projectId, threadId: input.threadId, messageId: latest.id, quote });
+      return { ok: false, reason: "Quote the owner's command verbatim from their latest message in this chat (their whole command to turn auto-ship on)" };
+    const words: OwnerWords = Object.freeze({ projectId: input.projectId, threadId: input.threadId, messageId: latest.id, quote, at: origin.at });
     spoken.add(words);
     return { ok: true, words };
   }

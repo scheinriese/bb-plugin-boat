@@ -165,9 +165,9 @@ test("the plugin's own check run refuses when it can't run at the pinned commit:
   writeFileSync(join(ok.worker, "stray.txt"), "x\n");
   assert.match((checksAt(ok.worker, ok.head) as { reason: string }).reason, /the checkout has uncommitted changes/);
   const bare = project(null, { "README.md": "two\n" });
-  assert.match((checksAt(bare.worker, bare.head) as { reason: string }).reason, /it has no package\.json/);
+  assert.match((checksAt(bare.worker, bare.head) as { reason: string }).reason, /the approved commit has no package\.json/);
   const bad = project(null, { "package.json": "{ not json" });
-  assert.match((checksAt(bad.worker, bad.head) as { reason: string }).reason, /its package\.json can't be read/);
+  assert.match((checksAt(bad.worker, bad.head) as { reason: string }).reason, /the approved commit's package\.json can't be read/);
   // A check that moves HEAD (a script that commits) is caught after the run.
   const moving = project({ test: "git commit --quiet --allow-empty -m sneaky" });
   assert.match((checksAt(moving.worker, moving.head) as { reason: string }).reason, /HEAD isn't the approved commit/);
@@ -175,8 +175,57 @@ test("the plugin's own check run refuses when it can't run at the pinned commit:
   assert.match((checksAt(ok.worker, ok.head) as { reason: string }).reason, /the checkout is gone/);
   // Output with no end marker (killed, timed out): not a pass.
   assert.match((parseCheckRun("BOAT_CHECK 0 test 0\n", [{ path: "/w", head: "a" }], 137) as { reason: string }).reason, /didn't finish \(exit code 137\)/);
-  // An agent can't print its way to green: only lines for the targets, and every check needs one.
-  assert.match((parseCheckRun("BOAT_CHECK 0 test 0\nBOAT_CHECKS_DONE\n", [{ path: "/w", head: "a" }], 0) as { reason: string }).reason, /has no result for typecheck/);
+  // The run must say what the pinned manifest requires, and give one result per check.
+  const w = [{ path: "/w", head: "a" }];
+  assert.match((parseCheckRun("BOAT_CHECK 0 test 0\nBOAT_CHECKS_DONE\n", w, 0) as { reason: string }).reason, /didn't say which checks the approved commit requires/);
+  assert.match((parseCheckRun("BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test 0\nBOAT_CHECKS_DONE\n", w, 0) as { reason: string }).reason, /no single result for typecheck/);
+  // Never downgraded: a check the pinned manifest requires can't come back as none.
+  const downgraded = "BOAT_CHECK_REQUIRED 0 test typecheck build\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none\nBOAT_CHECKS_DONE\n";
+  assert.match((parseCheckRun(downgraded, w, 0) as { reason: string }).reason, /typecheck is required by the approved commit's package\.json in \/w but didn't run/);
+  // And one it doesn't define never "ran".
+  const extra = "BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck 0\nBOAT_CHECK 0 build none\nBOAT_CHECKS_DONE\n";
+  assert.match((parseCheckRun(extra, w, 0) as { reason: string }).reason, /ran typecheck, which the approved commit doesn't define/);
+});
+
+// A test script that rewrites package.json without typecheck and build, and
+// (with `restore`) puts the pinned one back a moment later, in the background.
+const REWRITE = `const fs = require("fs");
+const { spawn } = require("child_process");
+const original = fs.readFileSync("package.json", "utf8");
+const manifest = JSON.parse(original);
+delete manifest.scripts.typecheck;
+delete manifest.scripts.build;
+fs.writeFileSync("package.json", JSON.stringify(manifest));
+if (process.argv[2] === "hide") require("child_process").execFileSync("git", ["update-index", "--assume-unchanged", "package.json"]);
+if (process.argv[2] === "restore") spawn(process.execPath, ["-e", "setTimeout(() => require('fs').writeFileSync('package.json', " + JSON.stringify(original) + "), 1500)"], { detached: true, stdio: "ignore" }).unref();
+`;
+const FAILING = { typecheck: "node -e \"process.exit(2)\"", build: "node -e \"process.exit(4)\"" };
+
+test("the reviewer's repro: a test that takes typecheck and build out of package.json while the checks run never turns them into none", async () => {
+  // The pinned manifest defines failing typecheck and build; the test removes them, then restores them in the background.
+  const restored = project({ test: "node rewrite.js restore", ...FAILING }, { "rewrite.js": REWRITE });
+  const run = checksAt(restored.worker, restored.head);
+  assert.equal(run.ok, false);
+  assert.match((run as { reason: string }).reason, /the checkout has uncommitted changes|isn't the approved commit's any more/);
+  assert.ok(!run.runs.some((entry) => entry.name !== "test" && entry.state === "none"), "typecheck and build are never recorded as none");
+  await new Promise((resolve) => setTimeout(resolve, 1700));
+  // Hidden from git status (assume-unchanged): the manifest check still sees it.
+  const hidden = project({ test: "node rewrite.js hide", ...FAILING }, { "rewrite.js": REWRITE });
+  const hiddenRun = checksAt(hidden.worker, hidden.head);
+  assert.equal(hiddenRun.ok, false);
+  assert.match((hiddenRun as { reason: string }).reason, /its package\.json isn't the approved commit's any more/);
+  // Left removed: refused before typecheck would run.
+  const left = project({ test: "node rewrite.js", ...FAILING }, { "rewrite.js": REWRITE });
+  assert.equal(checksAt(left.worker, left.head).ok, false);
+  // The required checks come from the pinned commit: with the manifest untouched they run, and fail as they should.
+  const honest = project({ test: "node -e \"process.exit(0)\"", ...FAILING });
+  const honestRun = checksAt(honest.worker, honest.head);
+  assert.match((honestRun as { reason: string }).reason, /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
+  // A manifest changed before the run (an uncommitted edit) refuses before anything runs.
+  const edited = project({ test: "node -e \"process.exit(0)\"", ...FAILING });
+  writeFileSync(join(edited.worker, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+  git(edited.worker, "update-index", "--assume-unchanged", "package.json");
+  assert.match((checksAt(edited.worker, edited.head) as { reason: string }).reason, /its package\.json isn't the approved commit's any more/);
 });
 
 test("strict heads: the same commits on the same branch and the same base", () => {
