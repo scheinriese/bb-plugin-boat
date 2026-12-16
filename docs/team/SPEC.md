@@ -1807,12 +1807,18 @@ in chief chat", threadId, messageId, quote, writtenAt}`). `chiefConsent` in
 registered (§5.11). Every consent from the owner's words is kept as an
 **owner approval** record (§3.2): its subject binds it, and it's spent
 once. **Fresh words decide:** an approval lasts until the owner writes in
-the chief's chat again (any new message of theirs, a turn they start or a
-message they add to one: the `message.dispatch` hook voids every unused
-approval, `ownerWroteIn` and `voidUnusedApprovals`, first, whether or not
-Team is on; a Team relay, a Harbormaster notice, another chat's message or
-a plugin's send doesn't), until anything stops Team's flow (below), and 2
-hours at most (`APPROVAL_TTL_MS`). **One message approves each item once**, whatever
+the chief's chat again (any message bb marks as theirs, a turn they start
+or a message they add to one: the `message.dispatch` hook voids every
+unused approval, `ownerWroteIn` and `voidUnusedApprovals`, first, whether
+or not Team is on), until anything stops Team's flow (below), and 2 hours
+at most (`APPROVAL_TTL_MS`). **Provenance decides, never the text:** a
+message bb marks as the owner's (user-written, from no other chat, not a
+plugin's send) voids them whatever it says, a pasted Harbormaster notice or
+Team relay, a quote or nothing at all included, and one it doesn't (an
+agent's or system turn, another chat's message, a plugin's send, Team's
+relays and Harbormaster's notices included) never does, however much it
+reads like theirs. Text is read only for what the owner approves (the
+grammar above), never for who wrote it. **One message approves each item once**, whatever
 became of it since: used, replaced, refused, failed, or cancelled in the
 tray. The records are the ledger (`engine.messageUsed`): an ask by its id,
 any revision or option, and a task's ship or merge. An answer

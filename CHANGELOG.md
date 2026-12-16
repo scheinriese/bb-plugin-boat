@@ -123,7 +123,9 @@
   the task's lead chat or with Close on the overview. Each message of
   yours approves each item once, so a held send you Cancel needs new
   words. An approval not used yet lasts until your next message in the
-  chief's chat (even while Team is off), and 2 hours at most. Turning Team
+  chief's chat, whatever it says (a pasted notice or quote too, and even
+  while Team is off), and 2 hours at most: bb's record of who sent a
+  message decides, never its text. Turning Team
   off, pausing a lead or the chief, archiving a member (a lead's chat
   turned off as an orchestrator included), moving the chief's home or
   restarting the plugin ends every unused approval for good, even for a

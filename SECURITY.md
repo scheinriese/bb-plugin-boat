@@ -132,8 +132,10 @@ or with Close on the overview. Each message of yours approves each item
 once: if you Cancel a held send it approved, only new words of yours
 approve it again. An approval that hasn't been used yet (say, a ship whose
 checks failed, which its lead may retry) lasts only until your next message
-in the chief's chat, whatever it says and whether or not Team is on, and 2
-hours at most: fresh words decide. Anything that stops Team's flow ends
+in the chief's chat, whatever it says (even one that starts with a pasted
+notice or relay, or a quote) and whether or not Team is on, and 2 hours at
+most: fresh words decide. Whether a message is yours comes from bb's record
+of who sent it, never from its text. Anything that stops Team's flow ends
 every unused approval for good, even for a ship whose checks are already
 running: turning Team off (by any path), pausing a lead or the chief (Pause
 and revoke included), archiving a member or losing its chat, a lead's chat
