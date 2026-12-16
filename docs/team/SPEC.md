@@ -1191,7 +1191,13 @@ also names its task in `taskId` still opens this confirm, holds and ships.
 Only a pull request's Review ask opens the Merge form, and `requestMerge`
 refuses a ship ask. `team_create_ask` refuses any other ask whose `taskId`
 names a task with no pull request, so `taskId` outside a ship scope always
-means a pull request to merge.
+means a pull request to merge. The tasks a ship ask is about are always all
+its scope's targets, never just the one in `taskId`:
+- **Finished:** it counts as finished (and leaves the tray, the strip and
+  Your move) only once every target's work is done.
+- **Your move:** it stands in for every target's Ship row.
+- **Still open:** Team's sync never closes it because the task in `taskId`
+  is done or ran a new turn. Those rules are for a Review ask.
 
 **Bound to a head, per use.** Right before the push, inside the sandbox
 claim, the plugin reads the sandbox's HEAD for every repo the ship lands

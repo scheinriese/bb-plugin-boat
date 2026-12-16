@@ -411,7 +411,10 @@
   ask it is. A ship ask opens the ship confirm, with the commits
   Harbormaster read and the 30-second hold, then ships and records the
   ship. Only a pull request's Review ask opens Merge. `team_create_ask`
-  refuses any other ask that names a task with no pull request.
+  refuses any other ask that names a task with no pull request. A ship ask
+  over several tasks now always goes by all of them. It stays in the tray
+  until every one has shipped, and it stays open when the one task it names
+  is done. Your move shows it in place of each task's own Ship row.
 - **Approved ships push the approved commit.** A ship under your explicit
   OK in an auto project, or under a Team grant, pushes exactly the head it
   was approved at, without rebasing it; if the base moved past it, nothing
