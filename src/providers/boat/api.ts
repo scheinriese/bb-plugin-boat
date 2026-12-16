@@ -393,6 +393,16 @@ const REATTACH_GIVE_UP_MS = 5 * 60_000;
 /** `boat exec --kill`'s own time limit. */
 const KILL_TIMEOUT_MS = 15_000;
 
+/**
+ * boat's own time limit for a command exec runs (`--timeout`): above 600,
+ * so boat streams its output and the command survives connection cuts, and
+ * a minute past the caller's deadline, so it's stopped even when bb isn't
+ * there to stop it (exec stops it at the deadline itself).
+ */
+export function execRemoteSeconds(limitMs: number): number {
+  return Math.max(601, Math.ceil(limitMs / 1000) + 60);
+}
+
 /** boat errors that reattaching won't fix: signed out, no access, the sandbox or process gone, no CLI. */
 function finalExecError(error: BoatError): boolean {
   return ["unauthorized", "forbidden", "not_found", "boat_not_found", "boat_spawn_failed", "aborted"].includes(error.code)
@@ -665,13 +675,15 @@ export class BoatApi {
 
   /**
    * Run a command in the sandbox and wait for its exit code. It streams
-   * (`boat exec --timeout 0`): a held exec (`--timeout` 1–600) is one silent
-   * request, which boat.dev's path (a VPN, say) drops at 60 s. When the
-   * stream drops before the command's exit, it reattaches (`--attach <pid>`)
-   * until the caller's deadline: a dropped connection is never the
-   * command's result, only its exit code is. At the deadline, or on an
-   * abort, it stops the command (`--kill <pid>`) and throws boat_timeout (or
-   * aborted). stdout and stderr keep their first 8 MiB each.
+   * (`boat exec --timeout <above 600>`, execRemoteSeconds): a held exec
+   * (`--timeout` 1–600) is one silent request, which boat.dev's path (a VPN,
+   * say) drops at 60 s. When the stream drops before the command's exit, it
+   * reattaches (`--attach <pid>`) until the caller's deadline: a dropped
+   * connection is never the command's result, only the exit event's code is
+   * (the CLI's own exit status isn't). At the deadline, or on an abort, it
+   * stops the command (`--kill <pid>`) and throws boat_timeout (or aborted);
+   * boat's own limit, a minute later, stops it if bb can't. stdout and
+   * stderr keep their first 8 MiB each.
    */
   async exec(
     id: string,
@@ -687,7 +699,7 @@ export class BoatApi {
       await this.killExec(id, output.processId);
       throw new BoatError(`boat exec timed out after ${Math.round(limitMs / 1000)}s`, { code: "boat_timeout" });
     };
-    let args = ["exec", id, "--timeout", "0", "--", "bash", options.login === false ? "-c" : "-lc", command];
+    let args = ["exec", id, "--timeout", String(execRemoteSeconds(limitMs)), "--", "bash", options.login === false ? "-c" : "-lc", command];
     let wait = 0;
     let contact = clock.now();
     for (;;) {

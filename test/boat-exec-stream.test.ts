@@ -1,6 +1,6 @@
 // Sandbox commands through boat.dev's 60 s cut of held requests (a VPN on
 // the bb machine drops any silent request/response at exactly 60 s):
-// BoatApi.exec streams (`boat exec --timeout 0`), reattaches with
+// BoatApi.exec streams (`boat exec --timeout <above 600>`), reattaches with
 // `--attach <pid>` when the stream drops anyway, and only the command's exit
 // code decides. The fake transport below runs on a virtual clock and cuts
 // connections at 60 s, like the real path did.
@@ -9,7 +9,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BoatApi, type ExecClock } from "../src/providers/boat/api.ts";
+import { BoatApi, execRemoteSeconds, type ExecClock } from "../src/providers/boat/api.ts";
 import { BoatCli, BoatError, type BoatRunResult, type BoatStreamResult, type JsonRecord } from "../src/providers/boat/cli.ts";
 import { ExecOutput } from "../src/providers/boat/exec-stream.ts";
 import { createBoatProvider } from "../src/providers/boat/provider.ts";
@@ -39,7 +39,7 @@ class CuttingBoat {
   abortAt: { at: number; controller: AbortController } | null = null;
   /** --attach answers this instead of the process (boat's error record). */
   attachError: JsonRecord | null = null;
-  /** --timeout 0 answers this instead of starting anything. */
+  /** A new exec answers this instead of starting anything. */
   startError: JsonRecord | null = null;
 
   private readonly program: (script: string) => Program;
@@ -80,8 +80,10 @@ class CuttingBoat {
     this.calls.push(args);
     if (options.signal?.aborted) throw new BoatError("boat call aborted", { code: "aborted" });
     const opened = this.now;
+    // boat holds one silent request for --timeout 1–600; 0 or above 600 streams.
     const timeoutIndex = args.indexOf("--timeout");
-    const held = timeoutIndex !== -1 && args[timeoutIndex + 1] !== "0";
+    const limit = timeoutIndex === -1 ? null : Number(args[timeoutIndex + 1]);
+    const held = limit !== null && limit > 0 && limit <= 600;
     let pid: number;
     if (args.includes("--attach")) {
       pid = Number(args[args.indexOf("--attach") + 1]);
@@ -122,7 +124,8 @@ class CuttingBoat {
     if (stop === end) {
       const code = process.endedAt === null ? process.program.exitCode : null;
       onRecord({ exitCode: code, signal: code === null ? "SIGTERM" : null, status: "exited", stderrOffset: offsets.stderr, stdoutOffset: offsets.stdout, type: "exit" });
-      return { exitCode: code ?? 143, stderr: "" };
+      // With --timeout above 600 the CLI itself exits 0, whatever the command's code.
+      return { exitCode: 0, stderr: "" };
     }
     if (stop === abortAt) {
       this.abortAt!.controller.abort();
@@ -136,7 +139,7 @@ class CuttingBoat {
 
 const sleeper = (seconds: number, exitCode: number, output: Program["output"] = []): Program => ({ durationMs: seconds * 1000, exitCode, output });
 
-test("the incident: a held exec dies at 60 s; exec streams (--timeout 0) and returns the command's output and exit code", async () => {
+test("the incident: a held exec dies at 60 s; exec streams (--timeout above 600) and returns the command's output and exit code", async () => {
   const boat = new CuttingBoat((script) =>
     script.includes("sleep 130") ? sleeper(130, 0, [{ at: 130_000, type: "stdout", data: "done\n" }])
       : sleeper(75, 3, [{ at: 1_000, type: "stdout", data: "out-line\n" }, { at: 2_000, type: "stderr", data: "err-line\n" }]));
@@ -151,12 +154,26 @@ test("the incident: a held exec dies at 60 s; exec streams (--timeout 0) and ret
   boat.calls.length = 0;
   const api = boat.api();
   assert.deepEqual(await api.exec("bx_1", "sleep 130; echo done", { timeoutMs: 200_000 }), { exitCode: 0, stdout: "done\n", stderr: "" });
-  assert.deepEqual(boat.calls, [["exec", "bx_1", "--timeout", "0", "--", "bash", "-lc", "sleep 130; echo done"]]);
+  // boat's own limit: the caller's 200 s plus a minute, and above 600 so it streams.
+  assert.deepEqual(boat.calls, [["exec", "bx_1", "--timeout", "601", "--", "bash", "-lc", "sleep 130; echo done"]]);
   assert.equal(boat.now, 130_000);
   // The 75 s command that exits 3, as reproduced through the VPN; login false is a plain bash -c.
   assert.deepEqual(await api.exec("bx_1", "sleep 75; exit 3", { timeoutMs: 200_000, login: false }), { exitCode: 3, stdout: "out-line\n", stderr: "err-line\n" });
   assert.deepEqual(boat.calls.at(-1)!.slice(-3), ["bash", "-c", "sleep 75; exit 3"]);
-  assert.ok(!boat.calls.some((call) => call.includes("--timeout") && call[call.indexOf("--timeout") + 1] !== "0"), "never a held exec");
+  assert.ok(boat.calls.every((call) => !call.includes("--timeout") || Number(call[call.indexOf("--timeout") + 1]) > 600), "never a held exec");
+});
+
+test("boat's own limit: above 600 (it streams) and a minute past the caller's deadline (bb may not be there to stop it)", () => {
+  assert.equal(execRemoteSeconds(5_000), 601);
+  assert.equal(execRemoteSeconds(30_000), 601);
+  assert.equal(execRemoteSeconds(540_000), 601);
+  assert.equal(execRemoteSeconds(541_000), 601);
+  assert.equal(execRemoteSeconds(542_000), 602);
+  assert.equal(execRemoteSeconds(600_000), 660);
+  assert.equal(execRemoteSeconds(120_500), 601);
+  assert.equal(execRemoteSeconds(1_200_001), 1261);
+  // The auto-ship check run: its 65 minutes, then boat's a minute later.
+  assert.equal(execRemoteSeconds(CHECKS_TIMEOUT_MS), 3960);
 });
 
 test("every connection cut at 60 s, streams too: exec reattaches, keeps each line once, and boat's exit code decides", async () => {
@@ -170,7 +187,7 @@ test("every connection cut at 60 s, streams too: exec reattaches, keeps each lin
   const result = await boat.api().exec("bx_1", "long", { timeoutMs: 300_000 });
   assert.deepEqual(result, { exitCode: 7, stdout: "one\nthree ü\nfour\n", stderr: "warn: two\n" });
   const pid = "315436";
-  assert.deepEqual(boat.calls.map((call) => call.slice(2, 4)), [["--timeout", "0"], ["--attach", pid], ["--attach", pid], ["--attach", pid]]);
+  assert.deepEqual(boat.calls.map((call) => call.slice(2, 4)), [["--timeout", "601"], ["--attach", pid], ["--attach", pid], ["--attach", pid]]);
   // Each stream lasted 60 s, so each reattach went at once: done when the command was.
   assert.equal(boat.now, 200_000);
   assert.deepEqual(boat.killed, []);
@@ -195,6 +212,7 @@ test("the check run through cuts: the script byte-identical, its markers whole, 
   const passed = await provider.exec("bx_1", script, { timeoutMs: CHECKS_TIMEOUT_MS });
   assert.ok(green.calls.length > 1, "it was cut, and reattached");
   assert.equal(green.calls[0]!.at(-2), "-lc");
+  assert.deepEqual(green.calls[0]!.slice(2, 4), ["--timeout", "3960"]);
   const outcome = parseChecks(passed.stdout, targets, passed.exitCode);
   assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
   assert.deepEqual(checkStates(outcome.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "none" }]);
@@ -315,7 +333,8 @@ if (args.includes("--attach")) {
   // From the start again, the exit split over two writes.
   const exit = line({ exitCode: 3, signal: null, status: "exited", stderrOffset: 4, stdoutOffset: 37, type: "exit" });
   process.stdout.write(attached + first + line({ data: "BOAT_CHECKS_DONE\\n", nextOffset: 37, type: "stdout" }) + line({ data: "err\\n", nextOffset: 4, type: "stderr" }) + exit.slice(0, 20));
-  setTimeout(() => { process.stdout.write(exit.slice(20)); process.exitCode = 3; }, 50);
+  // The CLI itself exits 0 in this mode: only the exit event has the command's code.
+  setTimeout(() => { process.stdout.write(exit.slice(20)); }, 50);
 } else {
   process.stdout.write(attached + first + line({ event: "error", error: ${JSON.stringify(CUT)} }));
   process.exitCode = 1;
@@ -326,7 +345,7 @@ if (args.includes("--attach")) {
   assert.deepEqual(await api.exec("bx_1", "checks", { timeoutMs: 120_000 }), { exitCode: 3, stdout: "BOAT_CHECK 0 test 0\nBOAT_CHECKS_DONE\n", stderr: "err\n" });
   const { readFileSync } = await import("node:fs");
   assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n").map((entry) => JSON.parse(entry)), [
-    ["exec", "--json", "bx_1", "--timeout", "0", "--", "bash", "-lc", "checks"],
+    ["exec", "--json", "bx_1", "--timeout", "601", "--", "bash", "-lc", "checks"],
     ["exec", "--json", "bx_1", "--attach", "41"],
   ]);
 });

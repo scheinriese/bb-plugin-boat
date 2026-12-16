@@ -49,7 +49,7 @@ export interface BoatRunOptions {
 }
 
 export interface BoatStreamResult {
-  /** The CLI's own exit code (for `boat exec --timeout 0`, the command's). */
+  /** The CLI's own exit code (for a streaming exec, not necessarily the command's: read its exit event). */
   exitCode: number;
   stderr: string;
 }
@@ -300,7 +300,7 @@ export class BoatCli {
   }
 
   /**
-   * Run a streaming boat command (`boat exec --timeout 0`, `boat exec
+   * Run a streaming boat command (`boat exec --timeout <above 600>`, `boat exec
    * --attach`) and hand `onRecord` each JSON record as it's printed, so
    * nothing piles up however long the command runs or however much it
    * prints. Resolves when the CLI exits, whatever its exit code (the records

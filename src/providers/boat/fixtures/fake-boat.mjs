@@ -11,8 +11,9 @@ const save = () => {
   renameSync(`${statePath}.${process.pid}`, statePath);
 };
 const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
-// boat exec --timeout 0 streams JSON lines (boat CLI 1.0.155): attached, the
-// output, the exit. The CLI's own exit code is the command's.
+// boat exec --timeout <above 600> streams JSON lines (boat CLI 1.0.155):
+// attached, the output, the exit. The CLI itself exits 0; the exit event
+// has the command's code.
 const answer = ({ exitCode, stdout = "", stderr = "" }) => {
   const out = Buffer.byteLength(stdout);
   const err = Buffer.byteLength(stderr);
@@ -20,7 +21,6 @@ const answer = ({ exitCode, stdout = "", stderr = "" }) => {
   if (stdout !== "") print({ data: stdout, nextOffset: out, type: "stdout" });
   if (stderr !== "") print({ data: stderr, nextOffset: err, type: "stderr" });
   print({ exitCode, signal: null, status: "exited", stderrOffset: err, stdoutOffset: out, type: "exit" });
-  process.exitCode = exitCode;
 };
 const fail = (code, error, status) => {
   print({ event: "error", code, error, status });

@@ -1,5 +1,7 @@
-// What `boat exec --timeout 0` and `boat exec --attach <pid>` print, read
-// into one command result. Both stream JSON lines (boat CLI 1.0.155):
+// What `boat exec --timeout <above 600 or 0>` and `boat exec --attach <pid>`
+// print, read into one command result. Both stream JSON lines (boat CLI
+// 1.0.155); the exit code is the exit event's (with a timeout above 600 the
+// CLI itself exits 0):
 //
 //   {"processId":315436,"stderrOffset":0,"stdoutOffset":0,"type":"attached"}
 //   {"data":"out-line\n","nextOffset":9,"type":"stdout"}
