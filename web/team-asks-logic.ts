@@ -253,6 +253,15 @@ export function trayCountText(waiting: number): string {
   if (waiting === 0) return "Nothing else needs you";
   return `${waiting} ${waiting === 1 ? "thing" : "things"} could use you`;
 }
+/**
+ * The folded line in full, for its tooltip: on screen it shows two lines at
+ * most ("3 things could use you · Nora recommends: …").
+ */
+export function foldedSummary(waiting: number, ask: Ask, rec: AskRecommendation): string {
+  const who = rec.by?.name ?? "The team";
+  const because = rec.because ? ` because ${rec.because}` : "";
+  return `${trayCountText(waiting)} · ${who} recommends: ${optionLabel(rec.option)}${because} (${ask.title})`;
+}
 /** Where a chat's tray fold is kept; the tray starts folded until the owner opens it there. */
 export const trayFoldKey = (threadId: string) => `boat.team.trayFolded:${threadId}`;
 /** The stored fold, read as the tray shows it: folded unless the owner unfolded it in this chat. */

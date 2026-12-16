@@ -52,6 +52,7 @@ import {
   recommendationText,
   rowRecommendationText,
   trayCountText,
+  foldedSummary,
   trayFoldKey,
   trayFolded,
   yourMoveAction,
@@ -895,7 +896,8 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
           type="button"
           className="team-tray-toggle"
           aria-expanded={!folded}
-          title={rec ? `${rec.ask.title} · ${recommendationText(rec.rec)}` : undefined}
+          // The folded line shows two lines at most; the whole of it is its tooltip.
+          title={rec ? foldedSummary(model.waiting, rec.ask, rec.rec) : undefined}
           onClick={() => setFolded(!folded)}
         >
           <span
@@ -905,7 +907,7 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
           />
           <span className="team-tray-count">{trayCountText(model.waiting)}</span>
           {folded && rec ? (
-            <span className="team-tray-hint">
+            <span className="team-tray-hint" data-clamp="">
               {`· ${rec.rec.by?.name ?? "The team"} recommends: ${optionLabel(rec.rec.option)}`}
             </span>
           ) : !folded && model.waiting > 1 ? (

@@ -111,12 +111,22 @@
   font-weight: 500;
   white-space: nowrap;
 }
-/* The recommendation wraps on a narrow pane rather than being cut. */
+/* The recommendation wraps on a narrow pane. Folded, it shows two lines at
+   most and ends in an ellipsis (the whole line is the toggle's tooltip), so
+   a long label never makes the folded tray tall. It's the fold toggle, not
+   an action: the buttons themselves always show their whole label. */
 .team-tray-hint {
   flex: 1;
   min-width: 0;
   color: var(--tt-meta);
   overflow-wrap: anywhere;
+}
+.team-tray-hint[data-clamp] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 .team-tray-chevron {
   flex-shrink: 0;

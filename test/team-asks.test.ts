@@ -857,7 +857,7 @@ test("folded, the tray is one line: the count and the most urgent recommendation
   const html = render.renderTray(t.state(), at("09:00"), {});
   assert.match(
     html,
-    /<span class="team-tray-count">2 things could use you<\/span><span class="team-tray-hint">· Web app lead recommends: Ship to Web app main<\/span>/,
+    /<span class="team-tray-count">2 things could use you<\/span><span class="team-tray-hint" data-clamp="">· Web app lead recommends: Ship to Web app main<\/span>/,
   );
   assert.equal(rows(html), 0);
   // Nothing overdue: a quiet dot. Past a due time: amber.
@@ -942,7 +942,15 @@ test("a long label shows whole on the button, the recommendation, the folded lin
   assert.ok(tray.includes(`Recommended: ${outcome} because its review approved it`));
   assert.ok(!tray.includes(ask.options[0].label + "<"), "never the cut copy");
   const folded = render.renderTray(t.state(), at("09:00"), {});
-  assert.ok(folded.includes(`· Web app lead recommends: ${outcome}</span>`));
+  assert.ok(folded.includes(`<span class="team-tray-hint" data-clamp="">· Web app lead recommends: ${outcome}</span>`), "the whole label, clamped to two lines by CSS");
+  assert.ok(
+    folded.includes(`title="3 things could use you · Web app lead recommends: ${outcome} because its review approved it (Ship the checkout relaunch)"`),
+    "the whole folded line is the toggle's tooltip",
+  );
+  const css = readFileSync("web/team-asks.css", "utf8");
+  const clamp = css.slice(css.indexOf(".team-tray-hint[data-clamp] {"), css.indexOf("}", css.indexOf(".team-tray-hint[data-clamp] {")));
+  assert.match(clamp, /-webkit-line-clamp: 2;/);
+  assert.match(clamp, /overflow: hidden;/);
   const confirming = { ...t.state(), asks: t.state().asks.map((a) => (a.id === ask.id ? {
     ...a, state: "confirming" as const,
     answer: { option: "approve", text: "", at: "2026-11-26T09:00:00Z", surface: "tray", provenance: "owner tap" as const, consent: null },
