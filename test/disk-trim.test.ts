@@ -241,7 +241,7 @@ test("too large for its size: plain words, and Needs you with the exact way back
   assert.deepEqual(asked.context.split("\n"), [
     `boat.dev said: ${TOO_LARGE}`,
     "boat resume bx_acme01 --type large",
-    "boat exec bx_acme01 --timeout 300 -- sudo fstrim -av",
+    "boat exec bx_acme01 --timeout 900 -- sudo fstrim -av",
     "boat exec bx_acme01 -- sudo -n docker image prune -f",
     "boat stop bx_acme01",
     "boat resume bx_acme01 --type small",
@@ -249,7 +249,7 @@ test("too large for its size: plain words, and Needs you with the exact way back
   // boat's words with --type: the larger size from the size asked for (Default fits what Small does, so Large).
   const typed = tooLargeQuestion({ sandboxId: "bx_acme01", size: diskTooLarge(new BoatError(TOO_LARGE_TYPED, { code: "type_too_small" })), type: "large" });
   assert.equal(typed.question, "Sandbox bx_acme01 won't start: its data is 84.1 GB, too large for its size (Default fits 76.0 GB). Bring it back to Default with one start on Large?");
-  assert.deepEqual(typed.context.split("\n"), [`boat.dev said: ${TOO_LARGE_TYPED}`, "boat resume bx_acme01 --type large", "boat exec bx_acme01 --timeout 300 -- sudo fstrim -av", "boat exec bx_acme01 -- sudo -n docker image prune -f", "boat stop bx_acme01", "boat resume bx_acme01 --type default"]);
+  assert.deepEqual(typed.context.split("\n"), [`boat.dev said: ${TOO_LARGE_TYPED}`, "boat resume bx_acme01 --type large", "boat exec bx_acme01 --timeout 900 -- sudo fstrim -av", "boat exec bx_acme01 -- sudo -n docker image prune -f", "boat stop bx_acme01", "boat resume bx_acme01 --type default"]);
   // Only boat's code: the size from what Boat knows of the sandbox.
   const bare = diskTooLarge(new BoatError("Requested machine type is too small", { code: "type_too_small" }));
   assert.equal(tooLargeMessage(bare), "This sandbox won't start: its data is too large for its size. One start on Large plus a cleanup brings it back to its size; the steps are under Needs you.");
@@ -301,7 +301,7 @@ test("boat's verbatim refusals from 19 Nov: the kind, the data, the size asked f
     assert.deepEqual(asked.context.split("\n"), [
       `boat.dev said: ${text}`,
       "boat resume bx_acme01 --type large",
-      "boat exec bx_acme01 --timeout 300 -- sudo fstrim -av",
+      "boat exec bx_acme01 --timeout 900 -- sudo fstrim -av",
       "boat exec bx_acme01 -- sudo -n docker image prune -f",
       "boat stop bx_acme01",
       `boat resume bx_acme01 --type ${type}`,

@@ -223,7 +223,7 @@ export function tooLargeQuestion(input: { sandboxId: string; size: DiskTooLarge 
   }
   const steps = [
     `boat resume ${id} --type ${bigger}`,
-    `boat exec ${id} --timeout 300 -- sudo fstrim -av`,
+    `boat exec ${id} --timeout 900 -- sudo fstrim -av`,
     `boat exec ${id} -- sudo -n docker image prune -f`,
     `boat stop ${id}`,
     `boat resume ${id} --type ${type ?? "<its size>"}`,

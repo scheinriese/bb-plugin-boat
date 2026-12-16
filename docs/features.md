@@ -340,7 +340,7 @@ it) can overload that storage, so the plugin wakes sandboxes gently:
   doesn't fit its size ("does not fit any available 'small' machine").
   The machine says so in plain words, and Needs you has the way back by
   hand: one start on Large (`boat resume <id> --type large`), then
-  `boat exec <id> --timeout 300 -- sudo fstrim -av` and
+  `boat exec <id> --timeout 900 -- sudo fstrim -av` and
   `boat exec <id> -- sudo -n docker image prune -f` (dangling images only),
   `boat stop <id>`, and `boat resume <id> --type <its size>`. If that last
   resume still fails, removing every image no container uses
