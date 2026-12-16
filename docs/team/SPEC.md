@@ -777,6 +777,7 @@ same record.
 | `secondary` | The verb's secondary action (below) |
 | `scope` | Approvals only: action class, targets, members (one by default), expiry, uses |
 | `state` | `open`; `confirming` (Confirm tier: an option was chosen and the confirm step is open); `verifying` (Do asks: the user did it and Team is checking the effect); `answered`; `expired`; `withdrawn`; `superseded` |
+| `closedReason` | Why Team closed it itself, in plain words its card shows (a retired approval, §5.10); otherwise none and the card says "This ask was replaced." |
 | `answer` | Choice, optional text, time, surface, **provenance** (`owner tap` from bb's UI handler, or `typed reply`; `unverified tap` only on older answers not provably from the app), and the **consent** record that made it take effect (§5.11) |
 | `after` | What the answer can still do: `undoUntil` (only for reversible effects), `revocable` (grant uses left), `heldUntil` (a send held before it goes out), `ranAt` (when the effect happened) |
 | `revision` | Compare-and-swap counter |
@@ -1211,6 +1212,31 @@ labelled answer relay so it can retry; the relay is never the consent.
 When a project gets a new lead chat, an ask still waiting for the owner
 moves with its scope: its grant names the new lead and it shows in the new
 lead's chat.
+
+**Approvals no answer could make usable are retired.** Each time Team
+prepares (after the lead sync, so an ask that can move to a new lead moves
+first), and again before a ship confirm reads its facts, a scoped ask that
+waits on the owner (open, confirming, verifying, or answered with an older
+grant to confirm again) closes as `superseded` with a plain `closedReason`
+when:
+
+- it's a `ship` scope with a target that isn't a Harbormaster task (an
+  older repo-wide ask such as `acme/web:main`, from before ship asks named
+  tasks): "This older repo-wide permission no longer applies. Reviewed work
+  now ships per task, or automatically once you turn on auto-ship in the
+  project's orchestrator chat." A target is never mapped onto tasks;
+- its scope's expiry has passed, whatever its action class;
+- every member its scope names is inactive as the guard reads them: paused
+  (status or a pause requested), archived or gone.
+
+It leaves Your move, the tray and the strip; its confirm never opens, so
+`readShipWork` never runs for it. Retiring only narrows: a grant of the ask
+that is still active is revoked with its uses left, and the event
+`retired` keeps the reason, state, answer, scope and revoked grants. A
+ship or merge in its hold is left to finish or refuse on its own. When a
+ship confirm's facts can't be read for any other reason (a stopped
+sandbox), the ask stays `confirming`: the confirm says why in place of the
+facts, with **Try again** and **Cancel**, until the usual confirm timeout.
 
 ### 5.11 One trust model for taps and clicks
 

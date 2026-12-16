@@ -271,6 +271,22 @@
   name, and a branch you name must be the task's own, spelled exactly), and `boat_protocol`
   tells the orchestrator to ship after an approving review. The project
   editor's "How work lands" is now "Delivery".
+- **Stale approvals leave the tray.** An approval that no answer could make
+  usable no longer waits on you: an older repo-wide ship ask (a
+  `repo:branch` target from before ship asks named tasks), one whose time
+  ran out, or one whose lead was replaced or whose member is paused. Team
+  closes it with a plain reason on its card ("This older repo-wide
+  permission no longer applies. Reviewed work now ships per task, or
+  automatically once you turn on auto-ship in the project's orchestrator
+  chat."), it drops out of Your move and the tray, and its confirm never
+  opens, so tapping it no longer fails with "Harbormaster has no task …"
+  and comes back unanswered. Nothing is widened: a repo-wide target is
+  never mapped onto tasks, a grant still left on such an ask is revoked,
+  and per-task and standing ship grants work as before.
+- **A ship confirm that can't read the commits says so and stays open.**
+  When the plugin can't read the task's commits (a stopped sandbox), the
+  confirm shows why in place of "Reading the task's commits…", once, with
+  **Try again** and **Cancel**, instead of looking unanswered again.
 - **Approved ships push the approved commit.** A ship under your explicit
   OK in an auto project, or under a Team grant, pushes exactly the head it
   was approved at, without rebasing it; if the base moved past it, nothing
