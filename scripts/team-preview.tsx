@@ -15,6 +15,14 @@ import { RETIRED_REPO_WIDE } from "../src/team/stale-asks";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
 import { shipLabels } from "../src/team/ask-labels";
+import { finishedAsks, type TaskWorkFacts } from "../src/team/finished-asks";
+/**
+ * What Harbormaster's task records say for the fictional tasks the scenes
+ * name: the auto-ship check fix shipped at 15:20, after its last turn.
+ */
+const PREVIEW_TASK_FACTS: Record<string, TaskWorkFacts> = {
+  t_autoship: { status: "idle", finishedAt: "2026-11-26T15:00:00Z", shippedAt: "2026-11-26T15:20:00Z", mergedAt: null },
+};
 import { tapAnswer, tapConfirm } from "../test/owner-tap";
 const TRAY_MOMENTS: Record<string, string> = {
   "tray-0900": "09:00",
@@ -253,7 +261,9 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       legacyDecisionId: "d_preview_stale",
     });
   }
-  const state = fixture ?? engine.state(false, moves?.items);
+  const state =
+    fixture ??
+    engine.state(false, moves?.items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null));
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
@@ -380,7 +390,6 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
  */
 function calmScene(engine: TeamEngine) {
   const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
-  const at = engine.at();
   const ship = (taskId: string, title: string, due: string) =>
     engine.createAsk({
       memberId: lead.id,
@@ -401,18 +410,6 @@ function calmScene(engine: TeamEngine) {
   }
   const chief = engine.chief()!;
   engine.recommend(checkout.id, chief.id, "approve", "its review approved it and nothing changed since");
-  // The auto-ship check fix shipped at 15:20: its board entry is done.
-  engine.store.put("assignment", {
-    id: "a_nativeautoship", rootId: "a_nativeautoship", parentId: null, depth: 0,
-    origin: { kind: "user", id: "user", source: "Harbormaster task" },
-    requester: lead.id, assignee: lead.id, watchers: [], mode: "work",
-    title: "Fix the auto-ship check", brief: "Fix the auto-ship check", doneWhen: "Task result with evidence and owner review",
-    dedupeKey: null, wallHours: 72, status: "closed", outcome: "done",
-    result: { status: "done", summary: "Shipped", delivered: "Commits on main", evidence: "Shipped 4f2c9a1", files: [], openQuestions: "none" },
-    lastProgress: null, taskIds: ["t_autoship"], decisionIds: [], threadId: lead.homeThreadId,
-    continues: 0, turns: 3, maxTurns: 1000, treeTurnLimit: 1000, waitUntil: null,
-    deadline: "2026-11-29T15:20:00Z", revision: 0, createdAt: "2026-11-26T12:00:00Z", updatedAt: at,
-  });
   const question = "The build Mac is offline. Where should the Safari check for the pricing page run?";
   const options = [
     "Run it with WebKit in Iris's sandbox and attach screenshots of every breakpoint",

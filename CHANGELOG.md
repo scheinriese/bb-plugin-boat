@@ -46,9 +46,11 @@
     commits. Try again in a few minutes."), with one Try again button.
     Tasks sharing a sandbox share only its wake: each confirm reads and
     shows its own task's commits.
-  - **Finished work leaves.** An ask whose work is already done, such as a
-    ship ask for a task that has shipped or closed, no longer shows in the
-    tray or a chat's strip.
+  - **Finished work leaves.** An ask whose work is already done no longer
+    shows in the tray, a chat's strip or Your move, and the Nora tile stops
+    counting it. That's read from the task itself, also for tasks from
+    before Team was on: closed, its pull request merged, or shipped since
+    its last turn or since the ask.
   - On a phone, tray buttons are at least 36 px tall, and three open
     cards scroll inside the tray so the composer stays on screen.
 - **Ships work again on connections that drop silent requests at 60 s.**

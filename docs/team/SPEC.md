@@ -1260,9 +1260,15 @@ one button, **Try again**, and a quiet **Cancel**, until the usual confirm
 timeout. The owner is never asked to resume anything.
 
 **Work that's already done leaves the tray.** Until Team retires it, an
-ask whose work is done (a ship ask whose task shipped or closed, by its
-board entry; an ask whose assignment closed) stays out of the tray and the
-strip. A held ship, merge or send keeps its row and its Cancel.
+ask whose work is done stays out of the tray, the strip and Your move (so
+the chief's tile doesn't count it), and it isn't closed. That's decided
+from Harbormaster's own task records, never Team's board entries (a task
+from before Team was turned on has none): every task a ship or merge ask
+names was closed (done or cancelled), its pull request merged, or it
+shipped since its last turn or after the ask was raised. `teamState`
+carries the ids as `finishedAsks`. An ask whose Team assignment finished
+(done, cancelled or expired) leaves too. A held ship, merge or send keeps
+its row and its Cancel.
 
 ### 5.11 One trust model for taps and clicks
 
