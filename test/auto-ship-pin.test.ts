@@ -500,6 +500,25 @@ test("final review repro: a forged loose package.json blob doesn't change which 
   assert.equal(wideRun.ok, true, reasonOf(wideRun));
 });
 
+test("final review: a forged subtree (git checks a commit's root tree, not the trees under it) never passes an edited file as the pinned one", () => {
+  const SOURCE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') ? 0 : 1)\"" } }), "lib/value.js": "module.exports = false;\n" };
+  const honest = pinnedProject(SOURCE);
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /the checks the plugin ran failed: test exited 1/);
+  // The repro: lib/value.js edited and staged, and the pin's lib tree overwritten with one that records the edit.
+  const forged = pinnedProject(SOURCE);
+  const lib = git(forged.worker, "rev-parse", "HEAD:lib");
+  writeFileSync(join(forged.worker, "lib/value.js"), "module.exports = true;\n");
+  git(forged.worker, "add", "lib/value.js");
+  const edited = git(forged.worker, "rev-parse", ":lib/value.js");
+  const tree = execFileSync("git", ["mktree"], { cwd: forged.worker, env: ENV, input: `100644 blob ${edited}\tvalue.js\n`, encoding: "utf8" }).trim();
+  forge(forged.worker, lib, "tree", execFileSync("git", ["cat-file", "tree", tree], { cwd: forged.worker, env: ENV }));
+  assert.equal(git(forged.worker, "status", "--porcelain", "--untracked-files=all"), "", "git status sees the pinned commit");
+  assert.match(git(forged.worker, "ls-tree", "-r", "HEAD"), new RegExp(`${edited}\tlib/value\\.js`), "git ls-tree reads the forged tree");
+  const run = checksAt(forged.worker, forged.head);
+  assert.match(reasonOf(run), /a git object of the approved commit doesn't match its ID .*\(tree [0-9a-f]{40} doesn't match its ID\)/);
+  assert.equal(run.runs.length, 0, "nothing ran");
+});
+
 test("strict heads: the same commits on the same branch and the same base", () => {
   const one = { path: "/w", head: "a".repeat(40), base: "c".repeat(40), branch: "boat/x", commits: 1 };
   assert.equal(sameHeadsAndBase([one], [{ ...one }]), true);

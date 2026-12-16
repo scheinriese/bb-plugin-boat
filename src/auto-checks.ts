@@ -6,13 +6,14 @@
 // hashed against the pin's tree, never from a blob in git's object store (git
 // doesn't check a blob it reads against its ID, so a forged loose object
 // would pass): test always, typecheck and build when that manifest defines
-// them. Before each check, and after the
-// last, the plugin confirms HEAD is the pin and the checkout is exactly the
-// pinned commit: every tracked file's bytes hashed and its exec bit compared
-// with the pinned tree, in the checkout the checks run in (VERIFY: git's
-// index flags, fsmonitor, filters, core.fileMode and core.worktree can't
-// hide an edit), nothing untracked (git status), and no exclude rule or
-// untracked .gitignore hiding a file. Every git call names the checkout's
+// them. Before each check, and after the last, the plugin confirms HEAD is
+// the pin and the checkout is exactly the pinned commit: the commit and every
+// tree under it read raw and hashed against their IDs, every tracked file's
+// bytes hashed and its exec bit compared with that tree, in the checkout the
+// checks run in (VERIFY: forged objects, git's index flags, fsmonitor,
+// filters, core.fileMode and core.worktree can't hide an edit), nothing
+// untracked (git status), and no exclude rule or untracked .gitignore hiding
+// a file. Every git call names the checkout's
 // own git dir and work tree, with git's environment variables unset, pins
 // the settings that change what git lists, and reads a fresh index built
 // from the pin, never the checkout's own (no index flag, intent-to-add entry
@@ -81,8 +82,13 @@ export const PINNED_GIT_CONFIG = [
  * Run with the pinned commit, the checkout's path and the fresh index built
  * from the pin (git read-tree) as its arguments, and optionally a file to
  * write the pin's package.json to: exits 0 when the checkout the checks run
- * in is exactly that commit, else prints a kind (worktree, manifest, changed, submodule, excluded,
- * ignorefile, verify) and a detail on two lines and exits 1. Every git call
+ * in is exactly that commit, else prints a kind (worktree, objects,
+ * manifest, changed, submodule, excluded, ignorefile, verify) and a detail
+ * on two lines and exits 1. It reads the commit and every tree under it raw
+ * (git cat-file --batch) and hashes each against its ID itself: git checks
+ * a commit's root tree, but not a subtree or blob it reads, so a forged
+ * loose object would otherwise pass. The fresh index must hold exactly the
+ * files of those verified trees. Every git call
  * names the checkout's own .git and work tree, and a core.worktree (or a
  * top level elsewhere) refuses, so git always describes the files the
  * checks run on. It hashes those files itself, relative to the checkout
@@ -105,8 +111,9 @@ const [pin, target, index, manifest] = process.argv.slice(1);
 if (!pin || !target || !index) say("verify", "no commit, checkout or index");
 // Every git call names this checkout's own git dir and work tree (no GIT_* variable or core.worktree moves it) and reads the fresh index built from the pin, never the checkout's own.
 const pinned = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
-const env = { ...process.env, GIT_INDEX_FILE: index };
-const git = (...args) => execFileSync("git", ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, ...pinned, ...args], { cwd: target, env, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+const env = { ...process.env, GIT_INDEX_FILE: index, GIT_NO_REPLACE_OBJECTS: "1" };
+const base = ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, ...pinned];
+const git = (...args) => execFileSync("git", [...base, ...args], { cwd: target, env, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
 const setting = (...args) => { try { return git("config", ...args).toString().trim(); } catch { return ""; } };
 try {
   const root = fs.realpathSync(target);
@@ -125,11 +132,61 @@ try {
   // Files are read relative to the checkout the checks run in, never to where git says its top is.
   process.chdir(root);
   const algorithm = git("rev-parse", "--show-object-format").toString().trim() === "sha256" ? "sha256" : "sha1";
-  for (const entry of git("ls-tree", "-r", "-z", "--full-tree", pin).toString("utf8").split("\0")) {
-    if (entry === "") continue;
+  const width = algorithm === "sha256" ? 32 : 20;
+  // Objects read raw and hashed here against their IDs, never taken on git's word.
+  const objects = (oids) => {
+    if (oids.length === 0) return [];
+    const out = execFileSync("git", [...base, "cat-file", "--batch"], { cwd: target, env, input: oids.join("\n") + "\n", maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "pipe"] });
+    let at = 0;
+    return oids.map((oid) => {
+      const eol = out.indexOf(10, at);
+      const [id, type, size] = out.toString("latin1", at, eol < 0 ? out.length : eol).split(" ");
+      if (eol < 0 || id !== oid || !/^[0-9]+$/.test(size || "")) say("objects", oid + " is missing");
+      const body = out.subarray(eol + 1, eol + 1 + Number(size));
+      at = eol + 1 + Number(size) + 1;
+      const hash = crypto.createHash(algorithm).update(type + " " + body.length + "\0").update(body).digest("hex");
+      if (body.length !== Number(size) || hash !== oid) say("objects", type + " " + oid + " doesn't match its ID");
+      return { type, body };
+    });
+  };
+  const [commit] = objects([pin]);
+  const rootTree = commit.type === "commit" ? /^tree ([0-9a-f]+)\n/.exec(commit.body.toString("latin1")) : null;
+  if (!rootTree || rootTree[1].length !== width * 2) say("objects", pin + " isn't a commit with a tree");
+  // Every tree under the pin, a level at a time; modes as git gives them (canonical).
+  const trees = new Map();
+  for (let level = [rootTree[1]]; level.length > 0; ) {
+    const unread = [...new Set(level)].filter((oid) => !trees.has(oid));
+    level = [];
+    objects(unread).forEach(({ type, body }, i) => {
+      if (type !== "tree") say("objects", unread[i] + " isn't a tree");
+      const entries = [];
+      for (let at = 0; at < body.length; ) {
+        const space = body.indexOf(32, at);
+        const nul = space < 0 ? -1 : body.indexOf(0, space);
+        if (nul < 0 || nul + 1 + width > body.length) say("objects", "tree " + unread[i] + " can't be read");
+        const raw = parseInt(body.toString("latin1", at, space), 8);
+        const kind = raw & 0o170000;
+        const mode = kind === 0o40000 ? "040000" : kind === 0o120000 ? "120000" : kind === 0o160000 ? "160000" : kind === 0o100000 ? (raw & 0o100 ? "100755" : "100644") : say("objects", "tree " + unread[i] + " has an unknown mode");
+        entries.push({ mode, name: body.toString("utf8", space + 1, nul), sha: body.toString("hex", nul + 1, nul + 1 + width) });
+        if (mode === "040000") level.push(entries.at(-1).sha);
+        at = nul + 1 + width;
+      }
+      trees.set(unread[i], entries);
+    });
+  }
+  // The pin's files, in the order git ls-tree -r lists them.
+  const files = [];
+  const walk = (oid, prefix) => { for (const { mode, name, sha } of trees.get(oid)) mode === "040000" ? walk(sha, prefix + name + "/") : files.push({ mode, sha, file: prefix + name }); };
+  walk(rootTree[1], "");
+  // git read-tree doesn't check the subtrees it reads either: the fresh index must hold exactly these files.
+  const expected = new Map(files.map(({ mode, sha, file }) => [file, mode + " " + sha + " 0"]));
+  const staged = git("ls-files", "-s", "-z").toString("utf8").split("\0").filter((entry) => entry !== "");
+  if (staged.length !== expected.size) say("objects", "the fresh index doesn't hold the pinned tree's files");
+  for (const entry of staged) {
     const tab = entry.indexOf("\t");
-    const [mode, , sha] = entry.slice(0, tab).split(" ");
-    const file = entry.slice(tab + 1);
+    if (expected.get(entry.slice(tab + 1)) !== entry.slice(0, tab)) say("objects", entry.slice(tab + 1));
+  }
+  for (const { mode, sha, file } of files) {
     const changed = file === "package.json" ? "manifest" : "changed";
     if (mode === "160000") say("submodule", file);
     let stat = null;
@@ -142,7 +199,7 @@ try {
     const body = mode === "120000" ? fs.readlinkSync(file, { encoding: "buffer" }) : fs.readFileSync(file);
     const hash = crypto.createHash(algorithm).update("blob " + body.length + "\0").update(body).digest("hex");
     if (hash !== sha) say(changed, file);
-    // The manifest the required checks come from: these bytes, just hashed against the pin's tree.
+    // The manifest the required checks come from: these bytes, just hashed against the verified tree.
     if (file === "package.json" && manifest && mode !== "120000") fs.writeFileSync(manifest, body, { flag: "wx", mode: 0o600 });
   }
   const hidden = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").toString("utf8").split("\0").find((file) => /(^|\/)\.gitignore$/.test(file));
@@ -204,7 +261,7 @@ pinned() {
   [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 }
 # The required checks, once the checkout is the pin: from the package.json bytes VERIFY just hashed against the
-# pin's tree, hashed again here against the tree's entry; never a blob from git's object store.
+# pin's verified tree, hashed again here against the tree's entry; never a blob from git's object store.
 rm -f "$MANIFEST"
 pinned "$MANIFEST"
 G rev-parse --verify --quiet "$PIN:package.json" >/dev/null || fail ${index} nopackage
@@ -239,6 +296,7 @@ const ERRORS: Record<string, string> = {
   head: "HEAD isn't the approved commit",
   dirty: "the checkout has uncommitted changes",
   manifest: "its package.json isn't the approved commit's (something changed it)",
+  objects: "a git object of the approved commit doesn't match its ID (something rewrote it in the checkout's .git), so the plugin can't tell what the commit holds",
   unverified: "the plugin couldn't verify the approved commit's package.json against the commit, so it can't tell which checks are required",
   changed: "a tracked file isn't the approved commit's (an edit git's index flags or settings would hide still counts)",
   excluded: "its .git/info/exclude has rules that hide files from git status, so the plugin can't tell what's in the checkout",
