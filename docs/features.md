@@ -580,8 +580,9 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     the base hasn't moved, and the checks passed on that head: GitHub's
     checks for pull requests; otherwise Harbormaster runs `npm test` (and
     `typecheck` and `build` when the approved commit's package.json has
-    them) itself in the sandbox at that commit, and stops if the commit,
-    the tree or package.json changes while they run. After a rebase or new commits, a new approving
+    them) itself in the sandbox at that commit, and stops if the checkout
+    isn't exactly that commit before any of them (every tracked file is
+    compared byte for byte, so an edit hidden from git status counts). After a rebase or new commits, a new approving
     review is enough. Each ship waits 30 seconds first, then pushes
     exactly the reviewed commit.
   - It never goes past branch protection or required reviews, never

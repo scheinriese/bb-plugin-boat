@@ -1366,7 +1366,10 @@ the plugin reads itself and never from the tool's input:
   outline, with its message id);
 - the message hasn't been used before (`auto_ship_state`
   `used-message:<thread>:<message>`), and it was written after the project
-  was last paused or turned off (by anyone, Pause all included). When it
+  was last paused or turned off (by anyone, Pause all included), or a stop
+  of it was last requested: every Pause, Turn off, Pause all and "stop
+  auto-ship" is recorded (`stop-requested:<project>`, `*` for Pause all),
+  even one that changed nothing because it was already paused or off. When it
   was written is the turn's `at`: for a turn started from bb's queue, the
   queued message's own `createdAt` (for several sent as one, the earliest),
   never the dispatch time, so a "Resume auto-ship" queued before a Pause
@@ -1441,20 +1444,30 @@ orchestrator chat:
   task's sandbox at the reviewed head (`src/auto-checks.ts`, through its
   own sandbox exec). Before running anything it confirms `git rev-parse
   HEAD` is that commit and works out the required checks from that
-  commit's own package.json (`git show <sha>:package.json`, never the file
-  on disk): `test` always, `typecheck` and `build` when that manifest
-  defines them; it prints them (`BOAT_CHECK_REQUIRED`). Before each
-  required check, and after the last, it confirms HEAD is still the
-  commit, the tree is clean (untracked files included), and package.json's
-  blob is the commit's (`git hash-object`). It runs each with `npm run`
+  commit's own package.json (`git cat-file blob <sha>:package.json`, never
+  the file on disk), with `GIT_NO_REPLACE_OBJECTS=1` so a `git replace` in
+  the sandbox can't swap it: `test` always, `typecheck` and `build` when
+  that manifest defines them; it prints them (`BOAT_CHECK_REQUIRED`).
+  Before each required check, and after the last, it confirms HEAD is
+  still the commit and the checkout is exactly that commit, independently
+  of git's index and the checkout's own git settings (`VERIFY`): it hashes
+  every tracked file of the pinned tree itself (git's blob format; symlinks
+  by their target) and compares it with `git ls-tree -r <sha>`, so an edit
+  hidden with `assume-unchanged` or `skip-worktree`, or by an fsmonitor or
+  filter, still counts; `git status --untracked-files=all` must be empty
+  with `core.excludesFile`, `core.fsmonitor` and the untracked cache off;
+  `.git/info/exclude` must have no rules; and no untracked `.gitignore` may
+  hide files. Files the commit's own `.gitignore` ignores (build output,
+  `node_modules`) stay allowed. A file git would convert on checkout
+  (`eol=crlf`, LFS) and a submodule refuse. It runs each with `npm run`
   and records the exit code (20 minutes each). `parseChecks` accepts only
   one result per check, none for a check the manifest doesn't define, and
   never "none" for a required one: a test that removes `typecheck` and
   `build` from package.json while it runs, even if it restores them
   later, refuses the ship. A failure, a missing test script, or a run that
   can't happen (no node, no package.json in the commit, one that can't be
-  read, another HEAD, a dirty tree, a changed package.json, an exec error,
-  no end marker) refuses with an "Auto-ship failed" row and notice. The
+  read, another HEAD, a dirty tree, a changed or hidden file, an exec
+  error, no end marker) refuses with an "Auto-ship failed" row and notice. The
   review's own CHECKS line is kept for information and never counts.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.
@@ -1511,12 +1524,18 @@ input must be the command to ship this item (`affirmative(…, "ship",
 item)`), with the same normalization and refusals: an optional opener and
 "please" or "go ahead and", then ship, push, merge or land, an optional
 object (it, this, that one, the task, the task's id or title), an optional
-target (to main, to the task's base branch), "now", "please", "thanks".
-"Explain how the ship button works", "What does the new button do?" and
-"Don't ship it" refuse. "Ship it" covers the task only when its report is
-the sole one in question (`soleReport` in `src/runtime.ts`: not a batch
-report, and no other `[boat]` message after it except watchdog notices);
-otherwise the command must name the task ("Ship t_abc123"). That OK is
+target, "now", "please", "thanks". A target must be where the task ships:
+its own base branch when all its repos share one ("Ship it to release"
+for a task on release; "to main" refuses it), or "the base". "Explain how
+the ship button works", "What does the new button do?" and "Don't ship
+it" refuse. "Ship it" covers the task only when its report is the sole
+one in question (`soleReport` in `src/runtime.ts`: not a batch report,
+and no other `[boat]` message after it except watchdog notices);
+otherwise the command must name the task's id ("Ship t_abc123"): "it",
+"this" or a title doesn't say which (`namesId`), so an older task titled
+"Ship" isn't named by "Ship it". The same holds for a task of an auto
+project that its policy doesn't cover (another base branch or repo): it
+needs that explicit OK too, never just any message. That OK is
 bound to the heads the plugin read when it checked, and the push is pinned
 to them (base not pinned: the ancestry check still applies). A confirmed Team grant
 also counts; its use is spent on the approved head, and the push is pinned
@@ -1536,7 +1555,10 @@ or the overview's Ship still ships.
 
 **Audit and Undo.** Every automatic ship or merge, failure, stop, switch and
 undo is an `auto_ship_log` entry: task, head, base, review task, checks
-(name and exit code), policy and time. Your move shows each ship or merge
+(name and exit code), policy and time. A ship across repos that lands in
+some and fails in the next logs each landed repo as shipped (with Undo),
+then the failure: `shipTask` keeps what landed on its error and the ship
+guard's `failed` gets it (`shippedBefore`). Your move shows each ship or merge
 for 24 hours as "Shipped automatically: <title>" with **Undo** and
 **Auto-ship settings**, and each failure as "Auto-ship failed: <title>"
 (also a push notice). Undo is a UI handler (subject `{kind: "undo",

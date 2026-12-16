@@ -101,13 +101,19 @@ the plugin reads GitHub's checks on the head. For projects that ship
 without pull requests, the plugin runs the checks itself in the task's
 sandbox at that exact commit and records each exit code; a review's own
 report of its checks never counts. Which checks are required comes from
-the approved commit's own package.json (`git show <commit>:package.json`),
-read before anything runs: `test` always (a commit without one doesn't
-ship), `typecheck` and `build` when it defines them. Before each check, and
-after the last, the sandbox must still be at that commit with a clean tree
-and that package.json; a required check never counts as "none", so a test
-that edits package.json while it runs fails the ship instead of skipping
-the rest. Those checks are only as good as the project's scripts, which
+the approved commit's own package.json (`git cat-file blob
+<commit>:package.json`, with git's replace objects off), read before
+anything runs: `test` always (a commit without one doesn't ship),
+`typecheck` and `build` when it defines them. Before each check, and after
+the last, the sandbox must still be exactly at that commit: the plugin
+hashes every tracked file itself and compares it with the commit, so an
+edit hidden from `git status` (assume-unchanged, skip-worktree, a lying
+fsmonitor) still fails the ship, and nothing untracked may be there, with
+the checkout's own exclude rules and untracked `.gitignore` files refused.
+A required check never counts as "none", so a test that edits package.json
+while it runs fails the ship instead of skipping the rest. Repos with
+submodules, or files git converts on checkout (`eol=crlf`, LFS), can't be
+verified this way and don't ship automatically. Those checks are only as good as the project's scripts, which
 live in the branch the task's agent wrote. Keep CI and branch rules on the
 base branch.
 
@@ -128,7 +134,8 @@ src/turn-origins.ts):
   not one bb says came through its CLI, its SDK, a plugin or a mix of
   sources.
 - It's your latest message, not used before, and written after the last
-  Pause or Turn off. A message queued before a Pause and sent after it
+  Pause or Turn off, including one that changed nothing (pressing Pause on
+  a paused project still counts). A message queued before a Pause and sent after it
   counts as written when you wrote it, not when it was sent; for several
   queued messages sent as one, the earliest.
 - The whole message is the command, from a short fixed grammar ("Turn on
@@ -149,7 +156,10 @@ The same rules hold for an explicit OK to ship one item in the chat of a
 project that ships automatically: your message that started the turn must
 be the command to ship it ("Ship it", "Ship t_abc123 to main"). "Ship it"
 covers only the task whose report is the last one in the chat; after other
-work was reported, you name the task.
+work was reported, you name the task by its id (a title isn't enough). A
+branch you name must be the one the task ships to. A task of that project
+that auto-ship doesn't cover (another base branch or repo) needs the same
+command.
 
 What's left: bb's CLI can post a message into a chat, so your words are
 only as strong as bb's own record of who sent them (initiator, sending
@@ -163,9 +173,13 @@ it.
 Not covered yet, and planned separately: running the checks in a separate
 sandbox with trusted tooling, and stronger proof that they ran as
 reported. Today they run in the task's own sandbox, where its agent could
-have left a background process that changes the checkout between two of
-the plugin's checks, or scripts that pass no matter what. CI and branch
-rules on the base branch are the guard against that.
+have left a background process (even a detached one) that changes the
+checkout during a check and puts it back before the plugin's next
+comparison, files the commit's own `.gitignore` ignores (`node_modules`,
+build output), a replaced `git` or `node`, or scripts that pass no matter
+what. Running the checks in a fresh temporary worktree would dodge a
+process aimed at the old checkout, but not one running as the same user.
+CI and branch rules on the base branch are the guard against all of that.
 
 What it never does: push or merge outside the project's base branch and
 repos, force-push, delete branches, change hosting settings, or get past

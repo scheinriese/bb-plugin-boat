@@ -197,7 +197,8 @@
   plugin reads the message itself: a turn you started in bb's app (one bb
   says came through its CLI, its SDK or a plugin never counts), your latest
   message, used once and written after the last Pause (a message queued
-  before a Pause counts from when you wrote it, not when it was sent), and
+  before a Pause counts from when you wrote it, not when it was sent, and
+  a Pause on a paused project still counts), and
   the whole message is the command, like "Turn on auto-ship" or "Resume
   auto-ship for this project". A command inside a longer message never
   counts: "Explain how to turn on auto-ship", "Don't turn on auto-ship"
@@ -209,10 +210,11 @@
   hasn't moved, and the checks passed on that head: GitHub's for pull
   requests; otherwise the plugin runs `npm test` (and `typecheck` and
   `build` when the approved commit's package.json has them) itself in the
-  sandbox at that commit, checking before each one that the commit, a
-  clean tree and that package.json are still in place; a test that edits
-  package.json to skip the others fails the ship, and a review's own
-  report of its checks never counts. After a 30-second
+  sandbox at that commit, checking before each one that the checkout is
+  still exactly that commit (every tracked file compared byte for byte, so
+  an edit hidden from git status counts, and nothing untracked); a test
+  that edits package.json to skip the others fails the ship, and a
+  review's own report of its checks never counts. After a 30-second
   hold it pushes exactly that commit, never a rebased one; after a rebase,
   a new approving review is enough. It never goes past branch rules or
   required reviews, never forces or deletes, and stays on the project's
@@ -222,11 +224,14 @@
   the push; resuming takes your new words in the chat. Every automatic
   ship is logged and shows in Your move as "Shipped automatically" with
   **Undo** (a revert commit or revert pull request) and a link to the
-  settings; failures show as "Auto-ship failed" and reach your devices. In
+  settings (a ship that lands in one repo and fails in the next shows the
+  landed one too); failures show as "Auto-ship failed" and reach your
+  devices. In
   those projects Your move asks nothing else about shipping, a ship by hand
   needs your own message to be the command to ship it ("Ship it", or
   "Ship <task id>" once other work was reported since; "Explain how the
-  ship button works" doesn't count), and `boat_protocol`
+  ship button works" doesn't count, and a branch you name must be the
+  task's own), and `boat_protocol`
   tells the orchestrator to ship after an approving review. The project
   editor's "How work lands" is now "Delivery".
 - **Approved ships push the approved commit.** A ship under your explicit
