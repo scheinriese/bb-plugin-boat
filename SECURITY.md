@@ -99,10 +99,14 @@ The chief passes your words to `team_owner_approve`, and the plugin checks
 them itself (src/team/chief-consent.ts, src/owner-intent.ts):
 
 - It's a turn you started in the chief's current home chat, typed in bb's
-  app: never a relay, another chat's message, another member, an agent's
-  turn, a tool result, or a send bb says came through its CLI, its SDK or a
-  plugin. An earlier home chat, a lead's chat or a task chat doesn't count
-  here.
+  app, its web app or on your phone: never a relay, another chat's message,
+  another member, an agent's turn, a tool result, a message a plugin sent
+  (bb names the plugin on each one, so Harbormaster's own notices and Team's
+  relays never count, whatever they say), or a send bb says came through
+  its CLI or its SDK. A notice that reaches the chat while the chief works
+  on your words waits until its turn ends and doesn't change whose turn it
+  is; a message of yours that waits there ends it (fresh words decide). An
+  earlier home chat, a lead's chat or a task chat doesn't count here.
 - It's your latest message there, the whole of the one that started the
   turn, with nothing added to the turn since, and you wrote it after the
   work last changed: after its latest turn was reported and its approving
@@ -153,10 +157,10 @@ approval.
 
 What's left is the same as for auto-ship: bb's CLI can post a message into a
 chat, so your words are only as strong as bb's own record of who sent them,
-and a turn with no origin on record is accepted on its initiator and
-sending chat alone. There's no hold on these ships: like your OK in the
-task's own chat, they're your explicit words; Undo reverts with a new
-commit or a revert pull request.
+and a turn that names no plugin and no CLI or SDK origin is accepted on its
+initiator and sending chat alone. There's no hold on these ships: like your
+OK in the task's own chat, they're your explicit words; Undo reverts with a
+new commit or a revert pull request.
 
 ### Ships automatically after independent review
 
@@ -245,9 +249,11 @@ using the CLI. Delivery shows how to turn it on and can only make delivery
 stricter. The plugin checks your message itself (src/owner-intent.ts,
 src/turn-origins.ts):
 
-- It's a turn you started: no relay, other chat, agent or tool result, and
-  not one bb says came through its CLI, its SDK, a plugin or a mix of
-  sources.
+- It's a turn you started: no relay, other chat, agent or tool result, no
+  message a plugin sent (bb names the plugin on each one, Harbormaster's
+  own notices included), and not one bb says came through its CLI, its SDK
+  or a mix of sources. Your own message counts from bb's app, its web app
+  or your phone alike.
 - It's your latest message, not used before, and written after the last
   Pause or Turn off, including one that changed nothing (pressing Pause on
   a paused project still counts). A message queued before a Pause and sent after it
@@ -280,12 +286,21 @@ command.
 
 What's left: bb's CLI can post a message into a chat, so your words are
 only as strong as bb's own record of who sent them (initiator, sending
-chat and origin). A turn with no origin on record (bb gives none for some
-of its own sends) is accepted on the initiator and sending chat alone, so
-this depends on bb recording an origin for every CLI and SDK send. And an
-agent able to run `bb boat orchestrator on` can make its chat a project's
-orchestrator, though it still needs a turn you started with your words in
-it.
+chat, origin, and the plugin that sent it). A turn that names no plugin
+and no CLI or SDK origin is accepted on the initiator and sending chat
+alone: that's how bb records your messages from its app, its web app and
+your phone (as `app`, with no origin, or as "plugin" with no plugin named),
+and also some of its own sends, so this depends on bb recording an origin
+for every CLI and SDK send. bb names the plugin on every message a plugin sends
+through bb's SDK, whatever the plugin claims, so no plugin's notice passes
+for yours; but plugins are full-trust code (below), and one that added a
+message to a chat's queue directly, where bb records no plugin, would
+look like you. bb's dispatch hook doesn't say which user sent a message;
+in a bb with one owner every message sent with your sign-in records you,
+a plugin's notice included, so that couldn't tell them apart anyway. And
+an agent able to run `bb boat orchestrator on` can make its chat a
+project's orchestrator, though it still needs a turn you started with your
+words in it.
 
 Not covered yet, and planned separately: running the checks in a separate
 sandbox with trusted tooling, and stronger proof that they ran as

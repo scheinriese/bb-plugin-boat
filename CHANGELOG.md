@@ -99,8 +99,10 @@
   "Ship everything that's reviewed" (or "… in <project>"), "Approve k_…",
   "Turn on auto-ship for all projects". The chief passes them
   to the new `team_owner_approve`, and the plugin checks them itself: a turn
-  you started in bb's app (never a relay, another chat, an agent, a tool
-  result or a send through bb's CLI or SDK), in the chief's current home
+  you started, typed in bb's app, its web app or on your phone (never a
+  relay, another chat, an agent, a tool result, a message any plugin sent,
+  Harbormaster's own notices included, or a send through bb's CLI or SDK:
+  bb's record of which plugin sent a message decides), in the chief's current home
   chat, your latest message there, written after the work last changed, and
   the whole message one command naming what it approves (a task or ask by
   its id, a project, or "all ready"; "Ship it" names nothing there, and a
@@ -111,7 +113,9 @@
   request merges at its reviewed head once GitHub's checks pass), and
   "everything that's reviewed" covers only work that was ready with an
   approving review at its current head when you wrote, in its project's own
-  repos. A message added to the chief's turn since (a steer) voids it. The chief tells you what shipped and what
+  repos. A message added to the chief's turn since (a steer) voids it. A
+  notice that reaches the chief's chat while it works on your words waits
+  for its turn to end and changes nothing; a message of yours does. The chief tells you what shipped and what
   didn't, item by item; Your move shows each ship as "Shipped with your OK"
   with **Undo**, the lead's chat is told, and your devices get a notice. A
   lead's `boat_ship` accepts the same record while it still matches the
@@ -330,8 +334,9 @@
   orchestrator passes it to the new `boat_delivery_policy`. There's no
   settings switch for it, because bb can't tell a tap in its app from an
   agent using its CLI; Delivery explains how and links to the chat. The
-  plugin reads the message itself: a turn you started in bb's app (one bb
-  says came through its CLI, its SDK or a plugin never counts), your latest
+  plugin reads the message itself: a turn you started, in bb's app, its web
+  app or on your phone (a message any plugin sent, or one bb says came
+  through its CLI or its SDK, never counts), your latest
   message, used once and written after the last Pause (a message queued
   before a Pause counts from when you wrote it, not when it was sent, and
   a Pause on a paused project still counts), and

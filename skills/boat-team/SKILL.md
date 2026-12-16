@@ -89,9 +89,11 @@ pull request opens Harbormaster's Merge confirmation when the owner taps
 The owner can approve work by telling the chief so in its home chat. Only
 their own typed message there counts, and only through
 `team_owner_approve`, which reads the message from bb itself: a turn they
-started (never a relay, another chat, an agent, a tool result, or a send
-through bb's CLI or SDK), their latest message in the chief's current home
-chat, and the whole message one command naming what it approves.
+started, in bb's app, its web app or on their phone (never a relay, another
+chat, an agent, a tool result, a message any plugin sent, Harbormaster's
+notices included, or a send through bb's CLI or SDK), their latest message
+in the chief's current home chat, and the whole message one command naming
+what it approves.
 
 - **The chief** calls `team_owner_approve` with the owner's command verbatim
   as `quote`:

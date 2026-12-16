@@ -1486,12 +1486,21 @@ the plugin reads itself and never from the tool's input:
 
 - bb's dispatch record for the current turn (`TurnOrigins`, recorded in the
   `message.dispatch` hook; `notOwnersTurn` in `src/turn-origins.ts`):
-  initiator `user`, no sending thread, and an origin of `app` or none. A
-  `[bb message from thread:…]`, a `[team …]` relay, another chat's message,
-  an agent's turn, a tool result, and a turn bb says came through its CLI
-  (`cli`), the SDK (`sdk`), a plugin (`plugin`) or a mix (`mixed`) never
-  qualify. No origin at all is accepted (bb gives none for some core-driven
-  sends): that relies on bb's provenance, as SECURITY.md says;
+  initiator `user`, no sending thread, no plugin's id (`originPluginId`),
+  and no `cli`, `sdk` or `mixed` origin. bb names the plugin on every
+  message a plugin sends through its SDK (over whatever the plugin claims),
+  so a `[boat]` notice, a `[team …]` relay or any other plugin's message
+  never qualifies, whatever its origin; neither does a `[bb message from
+  thread:…]`, another chat's message, an agent's turn, a tool result, or a
+  turn bb says came through its CLI (`cli`), the SDK (`sdk`) or a mix
+  (`mixed`). The owner's own message qualifies from bb's app, its web app
+  or their phone, whatever origin bb gives it with no plugin named (`app`,
+  none, or `plugin`): that relies on bb's provenance, as SECURITY.md says.
+  A message bb holds until the chat's running turn ends (the hook sees it
+  as `start-turn` while the chat is `active`, `starting` or `stopping`)
+  replaces that turn's record only if it's the owner's (`ownerWroteIn`);
+  anyone else's leaves it as it is and is recorded when it starts its own
+  turn;
 - that turn's input is the chat's latest user message (bb's conversation
   outline, with its message id);
 - the message hasn't been used before (`auto_ship_state`
@@ -1700,10 +1709,10 @@ only an explicit per-item override counts, never just any message after
 the report (`explicitChatOk` in `src/team/consent.ts`). The owner's newest
 message since the report must be the input of the turn they started, with
 the same turn rules as turning auto-ship on (`notOwnersTurn`: no relay,
-agent or other chat, no CLI, SDK, plugin or mixed origin); a message that
-didn't start the turn refuses ("ask them to say it again"). That whole
-input must be the command to ship this item (`affirmative(…, "ship",
-item)`), with the same normalization and refusals: an optional opener and
+agent or other chat, no plugin's id, no CLI, SDK or mixed origin); a
+message that didn't start the turn refuses ("ask them to say it again").
+That whole input must be the command to ship this item (`affirmative(…,
+"ship", item)`), with the same normalization and refusals: an optional opener and
 "please" or "go ahead and", then ship, push, merge or land, an optional
 object (it, this, that one, the task, or the task's id; never its title,
 which could read as part of the command: a task titled "To main" would
@@ -1792,10 +1801,21 @@ everything else itself, never from the tool's input:
 - The tool runs in the chief's **current** home chat (not an earlier home,
   a lead's chat or a task chat), and the chief isn't paused.
 - bb's dispatch record of the turn (`TurnOrigins`, `notOwnersTurn`): the
-  owner started it, typed in bb's app or with no origin on record, from no
-  other chat. An agent's or system turn, a relay, another chat's message,
-  a mixed group, and a send bb says came through its CLI, its SDK or a
-  plugin never count.
+  owner started it, from no other chat, and no plugin sent it (no
+  `originPluginId`): typed in bb's app, its web app or on their phone,
+  whatever origin bb gives it with no plugin named (`app`, none, or
+  `plugin`). bb names the plugin on every message a plugin sends through
+  its SDK, over whatever the plugin claims, so a message with a plugin's id
+  never counts, whatever plugin it is: Harbormaster's notices and Team's
+  relays carry `boat`. Neither does an agent's or system turn, a relay,
+  another chat's message, a mixed group, or a send bb says came through its
+  CLI or its SDK. bb asks the hook about a turn-starting message before it
+  holds it for a busy chat (`start-turn` while the chat is `active`,
+  `starting` or `stopping`), so a notice that reaches the chief's chat while
+  it works on the owner's words would look like the turn's message: it
+  leaves the owner's turn as it is instead, and is recorded when it starts
+  a turn of its own. A message of the owner's held that way replaces the
+  record (`ownerWroteIn`), so their earlier words stop counting.
 - **Recent:** that turn's message is the chat's latest user message (bb's
   conversation outline, with its id), the whole of it (a long preview bb
   shortened must start it), and no message joined the turn since, even
@@ -1831,12 +1851,13 @@ or a message they add to one: the `message.dispatch` hook voids every
 unused approval, `ownerWroteIn` and `voidUnusedApprovals`, first, whether
 or not Team is on), until anything stops Team's flow (below), and 2 hours
 at most (`APPROVAL_TTL_MS`). **Provenance decides, never the text:** a
-message bb marks as the owner's (user-written, from no other chat, not a
-plugin's send) voids them whatever it says, a pasted Harbormaster notice or
-Team relay, a quote or nothing at all included, and one it doesn't (an
-agent's or system turn, another chat's message, a plugin's send, Team's
-relays and Harbormaster's notices included) never does, however much it
-reads like theirs. Text is read only for what the owner approves (the
+message bb marks as the owner's (user-written, from no other chat, no
+plugin's id: `ownerWroteIn` in `src/turn-origins.ts`, the same rule that
+lets their words approve) voids them whatever it says, a pasted
+Harbormaster notice or Team relay, a quote or nothing at all included, and
+one it doesn't (an agent's or system turn, another chat's message, a
+plugin's send, Team's relays and Harbormaster's notices included) never
+does, however much it reads like theirs. Text is read only for what the owner approves (the
 grammar above), never for who wrote it. **One message approves each item once**, whatever
 became of it since: used, replaced, refused, failed, or cancelled in the
 tray. The records are the ledger (`engine.messageUsed`): an ask by its id,
@@ -1953,10 +1974,17 @@ deleting work that wasn't archived first stays theirs, case by case.
 
 **What's left.** As in §5.12: bb's CLI can post a message into a chat, so
 the owner's words are as strong as bb's own record of who sent them; a turn
-with no origin on record is accepted on its initiator and sending chat
-alone. The chief's turn is the agent's, so it decides when to call the
-tool, but it can't widen what the words name. A batch ships one task after
-another within the chief's turn, with the checks for each.
+that names no plugin and no CLI or SDK origin is accepted on its initiator
+and sending chat alone. A plugin is full-trust code: one that added a
+message to a chat's queue directly (bb's queued-messages API records no
+plugin) would look like the owner, though every message sent through bb's
+SDK names its plugin. bb's dispatch hook carries no sender user (only its
+event log has `senderUserId`); in a bb with one owner every message sent
+with their sign-in records them, a plugin's notice included, so it
+couldn't tell the two apart anyway. The chief's turn is the agent's, so it
+decides when to call the tool, but it can't widen what the words name. A
+batch ships one task after another within the chief's turn, with the
+checks for each.
 
 ## 6. Memory
 
