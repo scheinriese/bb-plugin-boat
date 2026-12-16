@@ -5,7 +5,10 @@ import { memoryStore } from "../test/fakes";
 import { TeamEngine } from "../src/team/engine";
 import { replayDay } from "../test/fixtures/team-day";
 import { yourMoveScene } from "../test/fixtures/team-your-move";
-import { setTeamFixture } from "../test/fixtures/team-preview-sdk";
+import { setAutoShipFixture, setTeamFixture } from "../test/fixtures/team-preview-sdk";
+import { DeliveryField } from "../web/project-page";
+import type { AutoShipEntry, AutoShipState } from "../contract-auto";
+import type { ProjectDto } from "../contract";
 export { heldFixture } from "./team-held-fixture";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption } from "../src/team/native-ask";
@@ -32,6 +35,11 @@ export const TEAM_PREVIEW_SCENES = [
   "merge-flow",
   "today",
   "today-long-options",
+  "today-auto-shipped",
+  "delivery-asking",
+  "delivery-starting",
+  "delivery-on",
+  "delivery-paused",
   "board",
   "tray",
   "tray-0900",
@@ -51,11 +59,12 @@ export const TEAM_PREVIEW_SCENES = [
   "confirm",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
+  if (scene.startsWith("delivery-")) return renderDelivery(scene);
   // Today: Your move with every lead's waiting work, Harbormaster's included.
-  const today = scene === "today" || scene === "today-long-options";
+  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped";
   const moves =
     today && !fixture
-      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options" })
+      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options", autoShips: scene === "today-auto-shipped" })
       : null;
   let now = new Date("2026-11-26T08:00:00Z");
   const engine =
@@ -323,6 +332,64 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       </aside>
       <main>{content}</main>
       {scene === "ask-nora" && <script id="team-fixture" type="application/json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ state, moment }).replace(/</g, "\\u003c") }} />}
+    </div>,
+  );
+}
+
+/**
+ * Project settings → <project> → Delivery (fictional project): Ships
+ * automatically after independent review, asked for, in its hold, on with
+ * recent activity and a ship in its hold, and paused by Pause all.
+ */
+function renderDelivery(scene: string) {
+  const now = Date.now();
+  const at = (seconds: number) => new Date(now + seconds * 1000).toISOString();
+  const on = scene !== "delivery-asking";
+  const policy = {
+    id: "pol_preview", kind: "policy" as const, projectId: "web", mode: "auto" as const,
+    source: scene === "delivery-on" ? ("chat" as const) : ("settings" as const), ref: "msg_preview",
+    threadId: scene === "delivery-on" ? "home-web" : null, quote: scene === "delivery-on" ? "turn on auto-ship for the web app" : null,
+    at: at(scene === "delivery-starting" ? -9 : -7200), effectiveAt: at(scene === "delivery-starting" ? 21 : -7170),
+    pausedAt: scene === "delivery-paused" ? at(-300) : null, landing: "push" as const,
+  };
+  const entry = (id: string, kind: AutoShipEntry["kind"], seconds: number, title: string | null, extra: Partial<AutoShipEntry> = {}): AutoShipEntry => ({
+    id, projectId: "web", kind, at: at(seconds), by: "plugin", taskId: null, title, repo: "acme/web", baseBranch: "main", head: null, base: null,
+    landedSha: null, prUrl: null, reviewTaskId: null, checks: null, policyId: "pol_preview", ref: null, detail: null, undoneAt: null, undoRef: null, ...extra,
+  });
+  const entries = scene === "delivery-on"
+    ? [
+        entry("as_3", "shipped", -720, "Sticky header on mobile", { head: "4f2c9a1".padEnd(40, "0"), reviewTaskId: "t_rev_sticky" }),
+        entry("as_2", "undone", -3400, "Promo banner copy"),
+        entry("as_1", "shipped", -5400, "Promo banner copy"),
+        entry("as_0", "on", -7200, null, { by: "chat", detail: "“turn on auto-ship for the web app”" }),
+      ]
+    : scene === "delivery-paused"
+      ? [entry("as_p", "paused-all", -300, null, { by: "settings", projectId: "*" }), entry("as_1", "shipped", -5400, "Promo banner copy")]
+      : [];
+  const state: AutoShipState = {
+    pausedAll: scene === "delivery-paused" ? at(-300) : null,
+    holdSeconds: 30,
+    projects: [{
+      projectId: "web", name: "Web app", baseBranch: "main", landing: "push", policy: on ? policy : null,
+      state: !on ? "off" : scene === "delivery-starting" ? "starting" : scene === "delivery-paused" ? "paused" : "on",
+      held: scene === "delivery-on" ? [{ taskId: "t_cart", title: "Cart drawer totals", projectId: "web", until: at(18) }] : [],
+    }],
+    entries,
+  };
+  setAutoShipFixture(state);
+  const project = {
+    id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], environment: null, snapshot: null, protocolPath: null,
+    workerMode: "chat", delivery: on ? "auto" : "push", autoShip: on ? policy : null, protectedBranches: [], instructions: "", machineType: null,
+    reviewer: null, createdAt: at(-86400), updatedAt: at(-60),
+  } as unknown as ProjectDto;
+  return renderToStaticMarkup(
+    <div className="boat-ui preview-delivery">
+      <div className="boat-projects">
+        <p className="preview-delivery-path">Settings → Plugins → Harbormaster → Projects → Web app → Delivery</p>
+        <h1>Web app</h1>
+        <DeliveryField project={project} delivery="auto" onChange={() => {}} base="main" />
+        <p className="preview-caption">Fictional project · rendered plugin components</p>
+      </div>
     </div>,
   );
 }

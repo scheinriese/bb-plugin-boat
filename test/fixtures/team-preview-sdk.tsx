@@ -6,8 +6,13 @@ let state: TeamState;
 export function setTeamFixture(value: TeamState) {
   state = value;
 }
+// Project settings → Delivery's auto-ship state (contract-auto.ts), for its scenes.
+let autoShip: unknown;
+export function setAutoShipFixture(value: unknown) {
+  autoShip = value;
+}
 export const experimental_useRpcQuery = ({ method }: { method: string }) => ({
-  data: method === "teamState" ? state : undefined,
+  data: method === "teamState" ? state : method === "autoShipState" ? autoShip : undefined,
   isFetching: false,
   refetch: async () => {},
 });
