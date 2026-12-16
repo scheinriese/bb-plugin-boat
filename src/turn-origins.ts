@@ -21,6 +21,12 @@ export interface TurnOrigin {
    * still older than the Pause.
    */
   at: number;
+  /**
+   * Another message joined this turn after it started (a steer, from anyone):
+   * the chat's latest message is then no longer the one that started it.
+   * team_owner_approve refuses such a turn (docs/team/SPEC.md §5.13).
+   */
+  joined?: boolean;
 }
 
 interface DispatchContext {
@@ -39,9 +45,13 @@ const ms = (value: number) => (value < 1e12 ? value * 1000 : value);
 export class TurnOrigins {
   private readonly origins = new Map<string, TurnOrigin>();
 
-  /** The dispatch hook: a start-turn attempt records its origin. */
+  /** The dispatch hook: a start-turn attempt records its origin; a message joining that turn marks it. */
   record(context: DispatchContext, now = Date.now()): void {
-    if (context.attempt !== "start-turn") return;
+    if (context.attempt !== "start-turn") {
+      const current = this.origins.get(context.thread.id);
+      if (current) this.origins.set(context.thread.id, { ...current, joined: true });
+      return;
+    }
     const queued = (context.queuedMessages ?? []).map((row) => row.createdAt).filter((at) => typeof at === "number" && Number.isFinite(at));
     const via = context.origin === undefined || context.origin === null ? null : (["app", "cli", "plugin", "sdk", "mixed"].includes(context.origin) ? (context.origin as TurnVia) : "mixed");
     this.origins.set(context.thread.id, {

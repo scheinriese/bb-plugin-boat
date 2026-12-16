@@ -432,6 +432,9 @@ export class AutoShip {
     const stopped = this.lastStop(project.id);
     if (stopped !== null && !(message.at > stopped))
       return { ok: false, reason: `The owner wrote that before auto-ship was last paused or turned off for ${project.name}; only a new message of theirs, after that, turns it on again` };
+    // Their words cover the projects as they were when they wrote: not one made or changed (its repos re-pointed, say) since.
+    if (!(Date.parse(project.createdAt) < message.at)) return { ok: false, reason: `${project.name} was added after the owner's message, so their words don't cover it` };
+    if (!(Date.parse(project.updatedAt) < message.at)) return { ok: false, reason: `${project.name} changed after the owner's message, so their words don't cover it; only a new message of theirs turns it on` };
     const words: OwnerWords = Object.freeze({ projectId: project.id, threadId: message.threadId, messageId: message.messageId, quote, at: message.at, useKey, source: "chief-chat" as const });
     spoken.add(words);
     return { ok: true, words };
@@ -891,8 +894,10 @@ export class AutoShip {
     }
     const checks = facts.checks.map((check) => ({ name: check.name, state: check.state }));
     if (outcome === "queued") {
-      work.settle(`GitHub queued the merge of PR #${facts.number}`);
-      return { outcome, text: `GitHub queued the merge of PR #${facts.number}; it isn't confirmed yet.` };
+      const queued = `GitHub queued the merge of PR #${facts.number}; it isn't confirmed yet.`;
+      this.approvedFailure(task, task.boatProject ?? "", `${queued} Check it on GitHub.`, { reviewTaskId: bound.reviewId, head: facts.head, base: facts.base, checks, ref: work.id });
+      work.settle(queued);
+      return { outcome, text: queued };
     }
     this.log.add({
       projectId: task.boatProject ?? "", kind: "merged", by: "chief", taskId: task.id, title: task.title, repo: task.repo, baseBranch: facts.baseBranch,

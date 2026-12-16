@@ -12,14 +12,16 @@
 // - that this chat is the chief's current home (not an earlier home, a
 //   lead's chat or a task chat);
 // - that the turn's message is the chat's latest user message (bb's
-//   conversation outline, with its id): the owner's current turn only;
+//   conversation outline, with its id), the whole of it, with no message
+//   joined to the turn since: the owner's current turn only;
 // - that the whole message is one command naming each item it covers
 //   (chiefAffirmative, src/owner-intent.ts): a quote ("the designer said ship it"),
 //   reported speech, a question, a condition or a negation never counts;
-// - for work, that the owner wrote after it last changed (its latest turn
-//   was reported), and that an independent review approved its head as it
-//   is now (for "everything that's reviewed", a review from before they
-//   wrote).
+// - for work, that the owner wrote after it last changed: after its latest
+//   turn was reported and after the independent review that approved it,
+//   whose head is still the work (a commit since, in a turn or not, isn't
+//   covered); a batch also stays within each task's own project's repos;
+//   for auto-ship, the projects as they were when the owner wrote.
 //
 // Only then does it mint a consent record (channel chief-chat, with the
 // message's id and text: src/owner-consent.ts) and act: ship or merge
@@ -34,7 +36,7 @@ import type { OwnerApproval } from "../../contract-team.ts";
 import type { ConsentSubject } from "../../contract-consent.ts";
 import { autoProjectFor } from "../auto-ship.ts";
 import { describeClose } from "../close-outcome.ts";
-import { chiefAffirmative, type NamedProject, type ShipItem } from "../owner-intent.ts";
+import { chiefAffirmative, normalizeIntent, type NamedProject, type ShipItem } from "../owner-intent.ts";
 import { chiefConsent, heardFromOwner, type OwnerMessage } from "../owner-consent.ts";
 import type { Runtime } from "../runtime.ts";
 import { sameHeads } from "../review-heads.ts";
@@ -89,6 +91,8 @@ export interface OwnerApproveResult {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** bb shortens a long message's outline preview with an ellipsis; a short one ending in "…" is taken as written. */
+const SHORTENED_PREVIEW = 40;
 const fromPlugin = (text: string) => /^\[(boat|team|bb message)/.test(text);
 
 /**
@@ -118,9 +122,16 @@ export async function heardInChiefChat(
   } catch (error) {
     return { ok: false, reason: `couldn't read this chat (${message(error)})` };
   }
-  const seen = (latest?.preview ?? "").trim().replace(/(…|\.\.\.)$/, "").trim();
-  if (!latest?.id || seen === "" || fromPlugin(seen) || !origin!.input.trim().startsWith(seen))
-    return { ok: false, reason: "the owner's words must be their latest message in this chat, the one that started this turn, and this turn's message isn't it; ask them to say it again" };
+  // Still the same turn after that read: a message that started a turn or joined this one meanwhile voids it.
+  const now = runtime.turnOrigins?.get(threadId);
+  // The preview is the whole message unless bb shortened it (a long one ending in an ellipsis): then it must start the message.
+  const preview = (latest?.preview ?? "").trim();
+  const seen = preview.replace(/(…|\.\.\.)$/, "").trim();
+  const shortened = seen !== preview && seen.length >= SHORTENED_PREVIEW;
+  const typed = origin!.input.trim();
+  const same = shortened ? typed.startsWith(seen) : normalizeIntent(typed) === normalizeIntent(preview);
+  if (now !== origin || !latest?.id || seen === "" || fromPlugin(seen) || !same || origin!.joined)
+    return { ok: false, reason: "the owner's words must be their latest message in this chat, the one that started this turn, with nothing added to the turn since, and this turn's message isn't it; ask them to say it again" };
   if (input.messageId && input.messageId !== latest.id) return { ok: false, reason: `${input.messageId} isn't the owner's latest message in this chat` };
   const quote = input.quote.trim();
   if (quote.length < 4 || !origin!.input.includes(quote)) return { ok: false, reason: "quote the owner's command verbatim from their latest message in this chat" };
@@ -145,10 +156,28 @@ function changedSince(task: Task, at: number): string | null {
 }
 
 /**
+ * Why "everything that's reviewed" doesn't cover this task's repos, or null:
+ * it must be in a project, and each of its repos and base branches one of
+ * that project's (as for auto-ship). Naming the task covers it anyway.
+ */
+function outsideProject(runtime: Runtime, task: Task, at: number): string | null {
+  const project = task.boatProject ? runtime.projects.get(task.boatProject) : null;
+  if (!project) return `${task.id} isn't in a project, so a batch doesn't cover it; the owner can name it`;
+  // Its repos as they were when the owner wrote: a project changed since (repos added, say) isn't covered.
+  if (!(Date.parse(project.updatedAt) < at)) return `${project.name} changed after the owner's message, so a batch doesn't cover its work; the owner can name it or say it again`;
+  const listed = (repo: string | null, base: string | null) => repo !== null && base !== null && project.repos.some((entry) => entry.repo.toLowerCase() === repo.toLowerCase() && entry.baseBranch === base);
+  for (const [repo, base] of [[task.repo, task.baseBranch], ...task.extraRepos.map((extra) => [extra.repo, extra.baseBranch])] as [string | null, string | null][])
+    if (!listed(repo, base)) return `${repo ?? "its repo"} (base ${base ?? "unknown"}) isn't one of ${project.name}'s repos, so a batch doesn't cover it; the owner can name it`;
+  return null;
+}
+
+/**
  * What a ship of this task would be bound to now: the approving independent
- * review and its head (push), or its pull request's head and base (pr).
- * `batch`: the review must predate the owner's message, and the sandbox's
- * head must still be the reviewed one.
+ * review and its head (push), or its pull request's head and base (pr). The
+ * owner's words cover only work as it was when they wrote: that review
+ * predates their message, and the sandbox's head is still the reviewed one
+ * (a commit since, even outside a turn, isn't covered). `batch`: the task's
+ * repos must also be its project's.
  */
 async function shipSubject(runtime: Runtime, task: Task, at: number, batch: boolean, signal?: AbortSignal): Promise<{ ok: true; subject: Extract<ConsentSubject, { kind: "ship" | "merge" }> } | { ok: false; reason: string }> {
   const auto = runtime.autoShip;
@@ -156,9 +185,11 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
   const changed = changedSince(task, at);
   if (changed) return { ok: false, reason: changed };
   if (batch) {
-    const review = runtime.service.store.latestEvent(task.id, "review");
-    if (review && !(Date.parse(review.at) < at)) return { ok: false, reason: "its approving review came after the owner's message, so \"everything that's reviewed\" doesn't cover it" };
+    const outside = outsideProject(runtime, task, at);
+    if (outside) return { ok: false, reason: outside };
   }
+  const review = runtime.service.store.latestEvent(task.id, "review");
+  if (review && !(Date.parse(review.at) < at)) return { ok: false, reason: "its latest review came after the owner's message, so their words don't cover it; they can OK it again" };
   if (task.delivery === "pr") {
     if (!task.prUrl) return { ok: false, reason: `${task.id} has no pull request yet` };
     const reviewed = auto.reviewedPullRequest(task);
@@ -169,11 +200,10 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
   const reviewed = auto.reviewedPush(task);
   if (!reviewed.ok) return { ok: false, reason: reviewed.reason };
   if (!reviewed.review.heads.some((repo) => repo.commits > 0)) return { ok: false, reason: `${task.id} has no commits to ship` };
-  if (batch) {
-    const now = await runtime.service.readHeads(task, signal);
-    if (!now) return { ok: false, reason: `Harbormaster couldn't read ${task.id}'s commits in its sandbox` };
-    if (!sameHeads(reviewed.review.heads, now)) return { ok: false, reason: `its commits changed since review ${reviewed.review.reviewId} approved them` };
-  }
+  // A head that reads differently isn't covered. One that can't be read now (a stopped sandbox) is bound to
+  // the reviewed head anyway: the ship wakes the sandbox and the guard compares them before the push.
+  const now = await runtime.service.readHeads(task, signal);
+  if (now && !sameHeads(reviewed.review.heads, now)) return { ok: false, reason: `its commits changed since review ${reviewed.review.reviewId} approved them` };
   return { ok: true, subject: { kind: "ship", taskId: task.id, reviewId: reviewed.review.reviewId, heads: reviewed.review.heads } };
 }
 
@@ -200,8 +230,12 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
     if (bound.subject.kind === "merge") {
       const merged = await runtime.autoShip!.approvedMerge(task, work, signal);
       runtime.changed();
+      if (merged.outcome !== "merged") {
+        await tellLead(runtime, task, `[boat] The owner OK'd task ${task.id} "${task.title}" in the chief's chat (${approval.id}): ${merged.text} Check the pull request on GitHub.`);
+        return { ...done, outcome: "not done", detail: `${merged.text} Check it on GitHub` };
+      }
       await tellLead(runtime, task, `[boat] Merged task ${task.id} "${task.title}" with the owner's OK in the chief's chat (${approval.id}): ${merged.text}`);
-      return { ...done, outcome: merged.outcome === "merged" ? "merged" : "not done", detail: merged.text };
+      return { ...done, outcome: "merged", detail: merged.text };
     }
     const check = runtime.autoShip!.approvedShip(task, work, signal);
     if (!check.ok) {
@@ -212,11 +246,16 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
       check.failed?.(message(error), shippedBefore(error));
       throw error;
     });
-    check.ran?.(shippedEvidence(result.shipped), result.shipped);
-    runtime.changed();
+    // It shipped: nothing after this can make it "not done".
     const where = result.shipped.map((entry) => `${entry.commits} commit${entry.commits === 1 ? "" : "s"} to ${entry.baseBranch} (${entry.sha.slice(0, 7)})`).join(", ");
-    const closed = (await describeClose(runtime.service, result)).text;
-    await tellLead(runtime, task, `[boat] Shipped task ${task.id} "${task.title}" with the owner's OK in the chief's chat (${approval.id}): ${where}. ${closed}`);
+    try {
+      check.ran?.(shippedEvidence(result.shipped), result.shipped);
+      runtime.changed();
+      const closed = (await describeClose(runtime.service, result)).text;
+      await tellLead(runtime, task, `[boat] Shipped task ${task.id} "${task.title}" with the owner's OK in the chief's chat (${approval.id}): ${where}. ${closed}`);
+    } catch (error) {
+      runtime.bb.log.warn(`after shipping ${task.id}: ${message(error)}`);
+    }
     return { ...done, outcome: "shipped", detail: `Shipped ${where}` };
   } catch (error) {
     const reason = message(error).replace(/^Not (shipped|merged): /, "");
@@ -270,11 +309,11 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     if (!auto) throw new Error("Auto delivery isn't ready yet");
     const targets = input.all ? projects : (input.targets ?? []).map((said) => named(projects, said) ?? { id: said, name: said });
     if (targets.length === 0) throw new Error("Name the projects (targets), or all");
-    const by = notOwnersTurn(runtime.turnOrigins?.get(threadId)) === null ? "chief" : "agent";
+    // Off needs no words (it's stricter), so it's the chief's choice: recorded as an agent's.
     const items: ApprovedItem[] = targets.map((project) => {
       if (!runtime.projects.get(project.id)) return { id: project.id, title: project.name, outcome: "not covered", detail: "Harbormaster has no such project" };
       const before = auto.stateOf(runtime.projects.get(project.id)!);
-      auto.turnOff(project.id, by);
+      auto.turnOff(project.id, "agent");
       return { id: project.id, title: project.name, outcome: "auto-ship off", detail: before === "off" ? "It was already off" : "Its work ships only after the owner's OK again" };
     });
     runtime.changed();
@@ -299,6 +338,7 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
       const items: ApprovedItem[] = [];
       for (const task of readyCandidates(runtime, project))
         items.push(await shipOne(runtime, engine, said, runtime.service.store.get(task.id) ?? task, true, input.keep_open === true, signal));
+      resolveShipAsks(engine, items);
       await notifyShipped(runtime, chief.name, said, items);
       return done(items);
     }
@@ -311,6 +351,7 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     if (!words.ok) refuse(words.reason);
     const items: ApprovedItem[] = [];
     for (const task of tasks) items.push(await shipOne(runtime, engine, said, runtime.service.store.get(task!.id) ?? task!, false, input.keep_open === true, signal));
+    resolveShipAsks(engine, items);
     await notifyShipped(runtime, chief.name, said, items);
     return done(items);
   }
@@ -331,18 +372,21 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     });
     if (!words.ok) refuse(words.reason);
     if (ask.scope?.actionClass === SHIP_ACTION && option.action === "answer") {
-      // A ship ask: the owner's words approve shipping its tasks, each bound to
+      // A ship ask: the owner's words approve shipping its one task, bound to
       // the head its approving review recorded and checked like any ship here.
-      const items: ApprovedItem[] = [];
-      for (const target of ask.scope.targets) {
-        const task = runtime.service.store.get(target);
-        items.push(task ? await shipOne(runtime, engine, said, task, false, input.keep_open === true, signal) : { id: target, title: target, outcome: "not covered", detail: "Harbormaster has no such task" });
-      }
-      const approvals = items.flatMap((item) => (item.consent ? [engine.store.get("approval", item.consent)] : []));
-      if (approvals.length) engine.answerFromApprovals(ask.id, approvals);
-      await notifyShipped(runtime, chief.name, said, items);
+      // An ask for several tasks is approved by naming them ("Ship t_… and t_…").
+      if (ask.scope.targets.length !== 1)
+        throw new TaskError(`Not approved: ${ask.id} covers ${ask.scope.targets.length} tasks, and in the chief's chat a ship names each task.`, "approval_required", `Ask the owner to name them: "Ship ${ask.scope.targets.join(" and ")}".`);
+      if (!(Date.parse(ask.scope.expiresAt) > Date.now())) throw new Error(`${ask.id}'s approval scope expired; the lead asks again`);
+      if (ask.state === "confirming" && ask.answer?.option !== option.id) throw new Error(`${ask.id} is waiting for the owner's confirm of another option in bb`);
+      const task = runtime.service.store.get(ask.scope.targets[0]!);
+      if (!task) throw new Error(`Harbormaster has no task ${ask.scope.targets[0]}`);
+      const shipped = await shipOne(runtime, engine, said, task, false, input.keep_open === true, signal);
+      const approval = shipped.consent ? engine.store.get("approval", shipped.consent) : null;
+      if (approval) engine.answerFromApprovals(ask.id, [approval], option.id);
+      await notifyShipped(runtime, chief.name, said, [shipped]);
       runtime.changed();
-      return done([{ id: ask.id, title: ask.title, outcome: approvals.length ? "answered" : "not done", detail: approvals.length ? `${option.label}, for its tasks below` : "None of its tasks could be approved as they are now" }, ...items]);
+      return done([{ id: ask.id, title: ask.title, outcome: approval ? "answered" : "not done", detail: approval ? `${option.label}, for ${task.id} below` : "Its task can't be approved as it is now" }, shipped]);
     }
     const consent = chiefConsent(said, { kind: "ask", askId: ask.id, revision: ask.revision, option: option.id });
     const answered = engine.answerFromChief({ askId: ask.id, revision: ask.revision, option: option.id }, consent);
@@ -360,7 +404,8 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     const words = chiefAffirmative(said.text, { kind: "discard", ids });
     if (!words.ok) refuse(words.reason);
     const items: ApprovedItem[] = [];
-    for (const task of tasks as Task[]) {
+    for (const listed of tasks as Task[]) {
+      const task = runtime.service.store.get(listed.id) ?? listed;
       const changed = changedSince(task, said.at);
       if (changed) {
         items.push({ id: task.id, title: task.title, outcome: "not covered", detail: changed });
@@ -374,6 +419,10 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
         continue;
       }
       try {
+        // Right before the close: still idle, at the turn the approval names.
+        const now = runtime.service.store.get(task.id);
+        const moved = !now ? `${task.id} is gone` : (changedSince(now, said.at) ?? (now.turns !== task.turns ? `${task.id} had a newer turn` : null));
+        if (moved) throw new Error(moved);
         engine.spendApproval(approval.id);
         const result = await runtime.service.closeTask(task.id, { status: "cancelled", discard: true, signal });
         const closed = (await describeClose(runtime.service, result)).text;
@@ -418,6 +467,22 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
   }
   runtime.changed();
   return done(items);
+}
+
+/**
+ * Ship asks still waiting on the owner whose tasks their words just approved
+ * and that shipped (every target, one approving option): answered, with no
+ * tap, like a lead's new ask for them would be.
+ */
+function resolveShipAsks(engine: TeamEngine, items: readonly ApprovedItem[]): void {
+  const approved = new Map<string, OwnerApproval>();
+  for (const item of items) if (item.consent && (item.outcome === "shipped" || item.outcome === "merged")) approved.set(item.id, engine.store.get("approval", item.consent));
+  if (approved.size === 0) return;
+  for (const ask of engine.store.list("ask")) {
+    if (!["open", "confirming"].includes(ask.state) || ask.scope?.actionClass !== SHIP_ACTION || ask.taskId) continue;
+    const covering = ask.scope.targets.map((target) => approved.get(target));
+    if (covering.every((approval): approval is OwnerApproval => approval !== undefined)) engine.answerFromApprovals(ask.id, covering);
+  }
 }
 
 /** One push notice for what shipped under the owner's words (a signal against a message that wasn't theirs). */

@@ -65,3 +65,21 @@ test("a bare \"ship it\" is about this task only when its report is the last wor
   assert.equal(soleReport(["[boat] 3 tasks finished a turn: t_one, t_two, t_three", user("Ship it")], 0), false);
   assert.equal(soleReport([], 0), false);
 });
+
+test("a message joining a running turn marks it joined, from anyone; a new turn starts clean", () => {
+  const origins = new TurnOrigins();
+  // A join with no turn on record changes nothing.
+  origins.record(dispatch({ attempt: "join-turn" }), NOW);
+  assert.equal(origins.get("home-web"), undefined);
+  origins.record(dispatch({ input: { text: "Ship t_ab12cd34" } }), NOW);
+  const started = origins.get("home-web")!;
+  assert.equal(started.joined, undefined);
+  // A steer, the owner's own or an agent's: the latest message is no longer the one that started the turn.
+  origins.record(dispatch({ attempt: "join-turn", initiator: "agent", origin: "plugin", input: { text: "Ship t_ab12cd34" } }), NOW + 1_000);
+  const joined = origins.get("home-web")!;
+  assert.notEqual(joined, started, "a new record, so a reader holding the old one can tell");
+  assert.deepEqual({ ...joined, joined: undefined }, { ...started, joined: undefined }, "who started it and what they wrote stay as they were");
+  assert.equal(joined.joined, true);
+  origins.record(dispatch({ input: { text: "Ship t_ef56ab78" } }), NOW + 2_000);
+  assert.equal(origins.get("home-web")?.joined, undefined);
+});

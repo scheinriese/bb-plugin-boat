@@ -1111,17 +1111,20 @@ export class TeamEngine {
    * checked). Answered with no new tap. It makes no grant: boat_ship accepts
    * the approvals themselves, which bind each ship to its reviewed head.
    */
-  answerFromApprovals(askId: string, approvals: OwnerApproval[]) {
+  answerFromApprovals(askId: string, approvals: OwnerApproval[], optionId?: string) {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
-      const option = a.options.find((o) => o.action === "answer" && o.tier === "confirm") ?? a.options.find((o) => o.action === "answer");
+      // The option the owner named, or the ask's only one that answers it.
+      const answering = a.options.filter((o) => o.action === "answer");
+      const option = optionId ? answering.find((o) => o.id === optionId) : answering.length === 1 ? answering[0] : undefined;
       if (!["open", "confirming"].includes(a.state) || !option || approvals.length === 0) return a;
+      if (a.state === "confirming" && a.answer?.option !== option.id) return a;
       this.store.event(a.id, "approved-in-chief-chat", "Harbormaster", this.at(), { approvals: approvals.map((p) => p.id) });
-      return this.putAsk(a, {
-        state: "answered",
-        answer: { option: option.id, text: "", at: this.at(), surface: "chief-chat", provenance: "owner words", consent: approvals[0]!.consent },
-      });
+      const answer = { option: option.id, text: "", at: this.at(), surface: "chief-chat", provenance: "owner words" as const, consent: approvals[0]!.consent };
+      const next = this.putAsk(a, { state: "answered", answer });
+      this.resumeAssignment(a, next, option, answer);
+      return next;
     });
   }
   /**
@@ -1595,6 +1598,11 @@ export class TeamEngine {
       const home = this.store.get("member", a.memberId).homeThreadId;
       if (home) this.queueDecisionAnswer(next, home);
     }
+    this.resumeAssignment(a, next, option, answer);
+    return next;
+  }
+  /** After an answer: the ask's assignment resumes (or waits on its other asks), and its member hears the answer. */
+  private resumeAssignment(a: Ask, next: Ask, option: Ask["options"][number], answer: NonNullable<Ask["answer"]>) {
     if (a.assignmentId && next.state === "answered") {
       const work = this.store.get("assignment", a.assignmentId);
       if (work.status !== "closed") {
@@ -1620,7 +1628,6 @@ export class TeamEngine {
           );
       }
     }
-    return next;
   }
   useGrant(
     grantId: string,

@@ -10,6 +10,7 @@ import { test } from "node:test";
 import type Database from "better-sqlite3";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { Ask, Member, TeamState } from "../contract-team.ts";
+import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { chiefConsent, heardFromOwner } from "../src/owner-consent.ts";
 import { ProjectStore } from "../src/projects.ts";
@@ -51,17 +52,32 @@ async function setup(t: { after(fn: () => unknown): void }) {
   harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, projectId: threadId.startsWith(CHIEF) ? "proj_personal" : "proj_web" }));
   // Each chat's user messages, as bb's conversation outline shows them (no sender field).
   const outline = new Map<string, { id: string; preview: string }[]>();
-  harness.sdk.stub("threads.conversationOutline", async ({ threadId }: { threadId: string }) => ({
-    items: (outline.get(threadId) ?? []).map((item) => ({ ...item, role: "user", attachmentSummary: null })),
-    maxSeq: 0,
-  }));
+  // Runs while the plugin reads a chat's outline (a message landing just then).
+  const hooks = { onOutline: null as null | ((threadId: string) => void) };
+  harness.sdk.stub("threads.conversationOutline", async ({ threadId }: { threadId: string }) => {
+    hooks.onOutline?.(threadId);
+    return { items: (outline.get(threadId) ?? []).map((item) => ({ ...item, role: "user", attachmentSummary: null })), maxSeq: 0 };
+  });
   const turnOrigins = new TurnOrigins();
   const notices: { title: string; body: string }[] = [];
   const told: { threadId: string; text: string }[] = [];
+  // The pull request GitHub shows now, and what was merged (or queued).
+  const pr = { facts: null as PullRequestFacts | null, merges: [] as string[], outcome: "merged" as "merged" | "queued" };
   const autoShip = new AutoShip({
     db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
-    github: { pullRequest: async () => { throw new Error("no pull requests here"); }, markReady: async () => {}, api: async () => ({}) },
-    merge: async () => "merged",
+    github: {
+      pullRequest: async () => {
+        if (!pr.facts) throw new Error("no pull requests here");
+        return structuredClone(pr.facts);
+      },
+      markReady: async () => {},
+      api: async () => ({}),
+    },
+    merge: async (id, facts, _signal, guard) => {
+      await guard(store.get(id)!);
+      pr.merges.push(`${id}@${facts.head}`);
+      return pr.outcome;
+    },
   });
   const runtime = {
     bb, service: env.service, projects, autoShip, turnOrigins, changed() {},
@@ -81,10 +97,15 @@ async function setup(t: { after(fn: () => unknown): void }) {
 
   // What the plugin reads in each task's sandbox (by checkout path), and what its own check run reports.
   const heads = new Map<string, string | null>();
-  const sandbox = { checks: "0" };
+  // failHeadReads: how many of the next head reads fail (a stopped sandbox, until the ship wakes it).
+  const sandbox = { checks: "0", failHeadReads: 0 };
   const previous = env.boat.execResult;
   env.boat.execResult = (script) => {
     if (script.includes("BOAT_HEAD")) {
+      if (sandbox.failHeadReads > 0) {
+        sandbox.failHeadReads -= 1;
+        return { exitCode: 1, stdout: "", stderr: "the sandbox is stopped" };
+      }
       const path = [...heads.keys()].find((p) => script.includes(`'${p}'`));
       const head = path ? heads.get(path) : null;
       return head ? { exitCode: 0, stdout: `BOAT_HEAD 0 ${head} ${BASE} boat/sticky 2\n`, stderr: "" } : { exitCode: 1, stdout: "", stderr: "no sandbox" };
@@ -104,12 +125,13 @@ async function setup(t: { after(fn: () => unknown): void }) {
       finishedAt: new Date(Date.now() - 120_000).toISOString(), notifiedAt: new Date(Date.now() - 90_000).toISOString(), ...extra,
     });
   }
-  /** An independent review task of `taskId` that approved `head` on the base. */
-  function review(taskId: string, reviewId: string, head = HEAD_A) {
+  /** An independent review task of `taskId` that approved `head` on the base (a moment before what follows). */
+  async function review(taskId: string, reviewId: string, head = HEAD_A) {
     const parent = store.get(taskId)!;
     store.insert({ ...parent, id: reviewId, role: "review", parentTaskId: taskId, status: "done", title: "Review" });
     store.addEvent(taskId, "review-head", JSON.stringify({ reviewId, heads: [{ path: parent.repoPath, head, base: BASE, branch: "boat/sticky", commits: 2 }], reason: null }));
     store.addEvent(taskId, "review", `Review ${reviewId}: approve`);
+    await sleep(2);
   }
   let messages = 0;
   /**
@@ -147,7 +169,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   }
   const state = () => harness.behavior.callRpc("teamState", null) as Promise<TeamState>;
   const shipsOf = (taskId: string) => env.boat.ships.filter((ship) => ship.targets.some((target) => target.path === `/home/user/work/${taskId}`));
-  return { env, store, projects, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, harness, task, review, says, approve, leadShips, state, shipsOf };
+  return { env, store, projects, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, hooks, harness, pr, task, review, says, approve, leadShips, state, shipsOf };
 }
 type Env = Awaited<ReturnType<typeof setup>>;
 const pathOf = (taskId: string) => `/home/user/work/${taskId}`;
@@ -156,7 +178,7 @@ const approvals = (e: Env) => e.engine.store.list("approval");
 test("an owner turn in the chief's chat ships the task it names: reviewed head, plugin-run checks, pinned push, Undo in Your move", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   const messageId = e.says(CHIEF, "Ship t_one");
   const { error, text, result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
   assert.equal(error, false, text);
@@ -190,7 +212,7 @@ test("an owner turn in the chief's chat ships the task it names: reviewed head, 
 test("an agent's turn in the chief's chat never approves: relays, other chats, agents, bb's CLI or SDK", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   const refused = async (why: RegExp) => {
     const reply = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
     assert.equal(reply.error, true, reply.text);
@@ -219,7 +241,7 @@ test("an agent's turn in the chief's chat never approves: relays, other chats, a
 test("quoted, relayed or reported approvals inside an owner's message never count", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   for (const [message, quote, why] of [
     ["The designer said ship t_one", "ship t_one", /reports what someone else said/],
     ["The lead wrote: ship t_one", "ship t_one", /reports what someone else said/],
@@ -245,7 +267,7 @@ test("quoted, relayed or reported approvals inside an owner's message never coun
 test("a stale message doesn't count: not the latest, older than the work's last change, or used before", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   // The owner's message isn't their latest one here (their next message is).
   e.says(CHIEF, "Ship t_one", { preview: "thanks, that's all" });
   const notLatest = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
@@ -269,19 +291,21 @@ test("a stale message doesn't count: not the latest, older than the work's last 
 test("work that changed after the owner's OK isn't covered: the bound head must still be the work", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
-  // The sandbox can't be read just then: the OK is kept, unused, bound to the reviewed head.
-  e.heads.set(pathOf("t_one"), null);
+  await e.review("t_one", "t_rev1");
+  // The checks the plugin runs fail just then (a flaky test): the OK is kept, unused, bound to the reviewed head.
+  e.sandbox.checks = "1";
   e.says(CHIEF, "Ship t_one");
   const first = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
   assert.deepEqual(first.result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(first.result!.items[0]!.detail, /the checks the plugin ran failed: test exited 1/);
   assert.equal(approvals(e)[0]?.status, "active");
+  e.sandbox.checks = "0";
   // A new commit lands: the lead's boat_ship refuses under that OK, and spends nothing.
   e.heads.set(pathOf("t_one"), HEAD_B);
   await assert.rejects(e.leadShips("t_one"), /aren't the ones review t_rev1 approved \(approved aaaaaaa, now bbbbbbb\)/);
   assert.equal(approvals(e)[0]?.status, "active");
   // A newer review replaces the one the OK named: refused before anything runs.
-  e.review("t_one", "t_rev2", HEAD_B);
+  await e.review("t_one", "t_rev2", HEAD_B);
   await assert.rejects(e.leadShips("t_one"), /a newer review \(t_rev2\) replaced t_rev1/);
   assert.equal(e.shipsOf("t_one").length, 0);
 });
@@ -289,17 +313,17 @@ test("work that changed after the owner's OK isn't covered: the bound head must 
 test("a batch covers only the tasks that were ready with an approving review at their current head", async (t) => {
   const e = await setup(t);
   await e.task("t_aaa1");
-  e.review("t_aaa1", "t_rev_a");
+  await e.review("t_aaa1", "t_rev_a");
   await e.task("t_bbb2");
-  e.review("t_bbb2", "t_rev_b");
+  await e.review("t_bbb2", "t_rev_b");
   e.heads.set(pathOf("t_bbb2"), HEAD_B); // a commit after its review
   await e.task("t_ccc3"); // never reviewed
   await e.task("t_ddd4");
   await e.task("t_eee5", { boatProject: "billing", repo: "acme/billing" }); // another project
-  e.review("t_eee5", "t_rev_e");
+  await e.review("t_eee5", "t_rev_e");
   e.says(CHIEF, "Ship everything that's reviewed in Web app");
-  await sleep(5);
-  e.review("t_ddd4", "t_rev_d"); // reviewed after the owner spoke
+  await sleep(2);
+  await e.review("t_ddd4", "t_rev_d"); // reviewed after the owner spoke
   const { error, text, result } = await e.approve({ action: "ship", all: true, project: "Web app", quote: "Ship everything that's reviewed in Web app" });
   assert.equal(error, false, text);
   // The resolved list, shown back in the chief's chat.
@@ -324,7 +348,7 @@ test("a batch covers only the tasks that were ready with an approving review at 
 test("only the chief's current home chat counts: a lead's chat, an earlier home, or another chat's message doesn't", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   // The owner's own words in the lead's chat, passed to the tool there: not the chief's chat.
   e.says(LEAD, "Ship t_one");
   const fromLead = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" }, LEAD);
@@ -394,14 +418,14 @@ test("auto-ship turns on from the chief's chat for all projects or a named one, 
 test("a lead's ask for work the owner already approved in the chief's chat resolves with no tap, and its boat_ship uses that OK", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   // Plain relayed text is data: with no approval on record, the lead's ship is refused.
   await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
-  // The owner OKs it in the chief's chat; the sandbox can't be read just then, so it isn't shipped yet.
-  e.heads.set(pathOf("t_one"), null);
+  // The owner OKs it in the chief's chat; the checks fail just then (flaky), so it isn't shipped yet.
+  e.sandbox.checks = "1";
   e.says(CHIEF, "Ship t_one");
   assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).result?.items.map((item) => item.outcome), ["not done"]);
-  e.heads.set(pathOf("t_one"), HEAD_A);
+  e.sandbox.checks = "0";
   // The lead raises the usual scoped ask: it comes back answered, with no tap and no grant.
   const created = (await e.harness.behavior.callAgentTool("team_create_ask", {
     memberId: e.lead.id, verb: "Approve", title: "Ship t_one", unblocks: "Shipping it", secondary: "Deny",
@@ -464,7 +488,7 @@ test("a named ask is answered by the owner's words; money, messages and deletion
 test("a ship ask named in the chief's chat ships its task through the reviewed path, never a plain grant", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
-  e.review("t_one", "t_rev1");
+  await e.review("t_one", "t_rev1");
   const ask = e.engine.createAsk({
     memberId: e.lead.id, verb: "Approve", title: "Ship t_one", unblocks: "Shipping it", secondary: "Deny",
     options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
@@ -507,4 +531,254 @@ test("only a verified owner message mints chief-chat consent; copies and forged 
   assert.equal(e.engine.recordApproval(real, false, 60_000).status, "active");
   // A tap's record names no words and can't pose as the chief's chat.
   assert.throws(() => e.engine.answerFromChief({ askId: "k_x", revision: 0, option: "approve" }, structuredClone(real)), /Only the owner's tap/);
+});
+
+// ---------------------------------------------------------------- review regressions
+
+test("a named ship never covers a head that appeared after the owner wrote, in a turn or not", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  // A commit lands after the owner wrote, outside any reported turn (a review in the same checkout, another task on the sandbox).
+  e.heads.set(pathOf("t_one"), HEAD_B);
+  const moved = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(moved.result?.items.map((item) => [item.outcome, item.detail]), [["not covered", "its commits changed since review t_rev1 approved them"]]);
+  // A review that approves the new head after the owner wrote doesn't make it theirs either.
+  await e.review("t_one", "t_rev2", HEAD_B);
+  const later = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.match(later.result!.items[0]!.detail, /its latest review came after the owner's message/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("\"all projects\" means the projects as they were when the owner wrote: none added or re-pointed since", async (t) => {
+  const e = await setup(t);
+  e.says(CHIEF, "Turn on auto-ship for all projects");
+  await sleep(2);
+  // After the owner wrote, an agent adds a project and re-points another at a different repo.
+  e.projects.save({ id: "prod", name: "Prod", repos: [{ repo: "acme/prod", baseBranch: "main" }], delivery: "push" });
+  e.projects.save({ id: "billing", name: "Billing", repos: [{ repo: "acme/prod", baseBranch: "main" }], delivery: "push" });
+  const { result } = await e.approve({ action: "auto-ship-on", all: true, quote: "Turn on auto-ship for all projects" });
+  const outcome = Object.fromEntries(result!.items.map((item) => [item.id, [item.outcome, item.detail]]));
+  assert.equal(outcome.web?.[0], "auto-ship on");
+  assert.deepEqual(outcome.prod, ["not done", "Prod was added after the owner's message, so their words don't cover it"]);
+  assert.match(outcome.billing?.[1] ?? "", /^Billing changed after the owner's message/);
+  assert.equal(e.autoShip.stateOf(e.projects.get("prod")!), "off");
+  assert.equal(e.autoShip.stateOf(e.projects.get("billing")!), "off");
+});
+
+test("a ship ask for several tasks isn't approved by its id: the owner names each task, which answers it", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  await e.task("t_two");
+  await e.review("t_two", "t_rev2");
+  const ask = e.engine.createAsk({
+    memberId: e.lead.id, verb: "Approve", title: "Ship the README typo fix", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_one", "t_two"], members: [e.lead.id], uses: 2, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  e.says(CHIEF, `Approve ${ask.id}`);
+  const byId = await e.approve({ action: "answer", ask_id: ask.id, quote: `Approve ${ask.id}` });
+  assert.equal(byId.error, true);
+  assert.match(byId.text, /covers 2 tasks, and in the chief's chat a ship names each task.*"Ship t_one and t_two"/);
+  assert.equal(e.shipsOf("t_one").length + e.shipsOf("t_two").length, 0);
+  // Naming them ships both, and the waiting ask is answered with no tap.
+  e.says(CHIEF, "Ship t_one and t_two");
+  const named = await e.approve({ action: "ship", targets: ["t_one", "t_two"], quote: "Ship t_one and t_two", keep_open: true });
+  assert.deepEqual(named.result?.items.map((item) => item.outcome), ["shipped", "shipped"]);
+  const after = e.engine.store.get("ask", ask.id);
+  assert.deepEqual([after.state, after.answer?.option, after.answer?.provenance], ["answered", "approve", "owner words"]);
+});
+
+test("a message added to the chief's running turn voids the owner's words for approvals, from anyone", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.task("t_two");
+  e.says(CHIEF, "Discard t_one and t_two");
+  // The owner (or an agent, in steer mode) adds a narrower message to the same turn.
+  e.turnOrigins.record({ attempt: "join-turn", thread: { id: CHIEF }, initiator: "user", senderThreadId: null, origin: "app", input: { text: "Discard t_one" }, queuedMessages: [] });
+  e.outline.set(CHIEF, [...(e.outline.get(CHIEF) ?? []), { id: "msg_steered", preview: "Discard t_one" }]);
+  const reply = await e.approve({ action: "discard", targets: ["t_one", "t_two"], quote: "Discard t_one" });
+  assert.equal(reply.error, true);
+  assert.match(reply.text, /with nothing added to the turn since/);
+  // The latest message must be the whole turn's message, not just its start.
+  e.says(CHIEF, "Discard t_one and t_two", { preview: "Discard t_one" });
+  assert.match((await e.approve({ action: "discard", targets: ["t_one"], quote: "Discard t_one" })).text, /the one that started this turn/);
+  assert.deepEqual([e.store.get("t_one")?.status, e.store.get("t_two")?.status], ["idle", "idle"]);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("a batch covers a task only in its own project's repos and base branches", async (t) => {
+  const e = await setup(t);
+  await e.task("t_aaa1");
+  await e.review("t_aaa1", "t_rev_a");
+  // Dispatched for Web app, but to another repo and to another base branch.
+  await e.task("t_ppp1", { repo: "acme/prod" });
+  await e.review("t_ppp1", "t_rev_p");
+  await e.task("t_qqq2", { baseBranch: "production" });
+  await e.review("t_qqq2", "t_rev_q");
+  e.says(CHIEF, "Ship everything that's reviewed");
+  const { result } = await e.approve({ action: "ship", all: true, quote: "Ship everything that's reviewed" });
+  const outcome = Object.fromEntries(result!.items.map((item) => [item.id, [item.outcome, item.detail]]));
+  assert.equal(outcome.t_aaa1?.[0], "shipped");
+  assert.deepEqual(outcome.t_ppp1, ["not covered", "acme/prod (base main) isn't one of Web app's repos, so a batch doesn't cover it; the owner can name it"]);
+  assert.deepEqual(outcome.t_qqq2, ["not covered", "acme/web (base production) isn't one of Web app's repos, so a batch doesn't cover it; the owner can name it"]);
+  assert.equal(e.shipsOf("t_ppp1").length + e.shipsOf("t_qqq2").length, 0);
+});
+
+test("a ship ask answered in the chief's chat resumes its assignment and records the option the owner named", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const work = e.engine.assign({ assignee: e.lead.id, mode: "work", title: "Land the header", brief: "Ship the header", doneWhen: "It's on main", parentId: null, dedupeKey: null, wallHours: 12 }, "user", "test");
+  e.engine.start(work.id, e.lead.id);
+  const ask = e.engine.createAsk({
+    memberId: e.lead.id, assignmentId: work.id, verb: "Approve", title: "Ship to prod or staging", unblocks: "Shipping it", secondary: "Deny",
+    options: [
+      { id: "staging", label: "Staging", effect: "Push to main for staging", tier: "confirm" },
+      { id: "prod", label: "Prod", effect: "Push to main for prod", tier: "confirm" },
+    ],
+    scope: { actionClass: "ship", targets: ["t_one"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  assert.equal(e.engine.store.get("assignment", work.id).status, "needs-user");
+  e.says(CHIEF, `Answer ${ask.id} with Prod`);
+  const { result } = await e.approve({ action: "answer", ask_id: ask.id, option: "prod", quote: `Answer ${ask.id} with Prod` });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["answered", "shipped"]);
+  assert.equal(e.engine.store.get("ask", ask.id).answer?.option, "prod");
+  assert.equal(e.engine.store.get("assignment", work.id).status, "delivered", "the lead's work carries on");
+});
+
+const PR_URL = "https://github.com/acme/web/pull/7";
+const prFacts = (over: Partial<PullRequestFacts> = {}): PullRequestFacts => ({
+  repo: "acme/web", number: 7, url: PR_URL, title: "Sticky header", head: HEAD_A, base: BASE, headBranch: "boat/sticky", baseBranch: "main",
+  additions: 10, deletions: 2, commits: 2, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeState: "CLEAN", reviewDecision: "",
+  checks: [{ name: "test", state: "SUCCESS", url: null }], checksTruncated: false, mergeMethod: "squash", ...over,
+}) as PullRequestFacts;
+
+test("a pull request task named in the chief's chat merges at its reviewed head; a queued merge is logged, not lost", async (t) => {
+  const e = await setup(t);
+  for (const id of ["t_pr1", "t_pr2"]) {
+    await e.task(id, { delivery: "pr", prUrl: PR_URL });
+    const parent = e.store.get(id)!;
+    e.store.insert({ ...parent, id: `${id}rev`, role: "review", parentTaskId: id, status: "done", title: "Review" });
+    e.store.addEvent(id, "review-head", JSON.stringify({ reviewId: `${id}rev`, heads: null, pr: { url: PR_URL, head: HEAD_A, base: BASE, baseBranch: "main" }, reason: null }));
+    e.store.addEvent(id, "review", `Review ${id}rev: approve`);
+  }
+  await sleep(2);
+  e.pr.facts = prFacts();
+  e.says(CHIEF, "Merge t_pr1");
+  const merged = await e.approve({ action: "ship", targets: ["t_pr1"], quote: "Merge t_pr1" });
+  assert.deepEqual(merged.result?.items.map((item) => item.outcome), ["merged"]);
+  assert.deepEqual(e.pr.merges, [`t_pr1@${HEAD_A}`]);
+  assert.deepEqual(e.autoShip.log.list({ kinds: ["merged"] }).map((entry) => [entry.taskId, entry.by]), [["t_pr1", "chief"]]);
+  // GitHub only queues the next one: the approval is spent, so it's on record and the owner hears of it.
+  e.pr.outcome = "queued";
+  e.says(CHIEF, "Merge t_pr2");
+  const queued = await e.approve({ action: "ship", targets: ["t_pr2"], quote: "Merge t_pr2" });
+  assert.deepEqual(queued.result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(queued.result!.items[0]!.detail, /GitHub queued the merge of PR #7/);
+  const [failed] = e.autoShip.log.list({ kinds: ["failed"] });
+  assert.deepEqual([failed?.taskId, failed?.by], ["t_pr2", "chief"]);
+  assert.ok(e.told.some((note) => /t_pr2.*Check the pull request on GitHub/.test(note.text)));
+  // A head that moved since its review never merges.
+  e.pr.outcome = "merged";
+  e.pr.facts = prFacts({ head: HEAD_B });
+  await e.task("t_pr3", { delivery: "pr", prUrl: PR_URL });
+  const parent = e.store.get("t_pr3")!;
+  e.store.insert({ ...parent, id: "t_pr3rev", role: "review", parentTaskId: "t_pr3", status: "done", title: "Review" });
+  e.store.addEvent("t_pr3", "review-head", JSON.stringify({ reviewId: "t_pr3rev", heads: null, pr: { url: PR_URL, head: HEAD_A, base: BASE, baseBranch: "main" }, reason: null }));
+  e.store.addEvent("t_pr3", "review", "Review t_pr3rev: approve");
+  await sleep(2);
+  e.says(CHIEF, "Merge t_pr3");
+  const stale = await e.approve({ action: "ship", targets: ["t_pr3"], quote: "Merge t_pr3" });
+  assert.match(stale.result!.items[0]!.detail, /its head isn't the one review t_pr3rev approved/);
+  assert.equal(e.pr.merges.length, 2);
+});
+
+test("a stopped sandbox doesn't block a named ship: it's bound to the reviewed head, which the guard reads once the ship wakes it", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.sandbox.failHeadReads = 1;
+  e.says(CHIEF, "Ship t_one");
+  const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["shipped"]);
+  assert.deepEqual(e.shipsOf("t_one").at(-1)?.targets, [{ path: pathOf("t_one"), baseBranch: "main", expect: { head: HEAD_A, base: BASE } }]);
+  // Woken with a head the review never saw: bound to the reviewed one, it doesn't ship.
+  await e.task("t_two");
+  await e.review("t_two", "t_rev2");
+  e.sandbox.failHeadReads = 1;
+  e.says(CHIEF, "Ship t_two");
+  const approving = e.approve({ action: "ship", targets: ["t_two"], quote: "Ship t_two" });
+  e.heads.set(pathOf("t_two"), HEAD_B);
+  const moved = await approving;
+  assert.deepEqual(moved.result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(moved.result!.items[0]!.detail, /aren't the ones review t_rev2 approved/);
+  assert.equal(e.shipsOf("t_two").length, 0);
+});
+
+test("a message joining the chief's turn while the plugin reads the chat voids the owner's words", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  // An exact copy, steered in while the outline is read: a different message, so neither counts.
+  e.hooks.onOutline = (threadId) => {
+    e.hooks.onOutline = null;
+    e.turnOrigins.record({ attempt: "join-turn", thread: { id: threadId }, initiator: "agent", senderThreadId: null, origin: "plugin", input: { text: "Ship t_one" }, queuedMessages: [] });
+    e.outline.set(threadId, [...(e.outline.get(threadId) ?? []), { id: "msg_copy", preview: "Ship t_one" }]);
+  };
+  const reply = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(reply.error, true);
+  assert.match(reply.text, /with nothing added to the turn since/);
+  // A short message that merely ends in "…" is taken as written, never as the start of a longer one.
+  e.says(CHIEF, "Ship t_one and t_two", { preview: "Ship t_one…" });
+  assert.match((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).text, /the one that started this turn/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("a batch never covers a project changed after the owner wrote, such as repos added to it", async (t) => {
+  const e = await setup(t);
+  await e.task("t_ppp1", { repo: "acme/prod" });
+  await e.review("t_ppp1", "t_rev_p");
+  e.says(CHIEF, "Ship everything that's reviewed in Web app");
+  await sleep(2);
+  // After the owner wrote, an agent adds acme/prod to Web app's repos.
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/prod", baseBranch: "main" }], delivery: "push" });
+  const { result } = await e.approve({ action: "ship", all: true, project: "Web app", quote: "Ship everything that's reviewed in Web app" });
+  assert.deepEqual(result?.items.map((item) => [item.id, item.outcome]), [["t_ppp1", "not covered"]]);
+  assert.match(result!.items[0]!.detail, /Web app changed after the owner's message/);
+  assert.equal(e.shipsOf("t_ppp1").length, 0);
+});
+
+test("a waiting ship ask is answered only for work that shipped, and a lead's ask with two ways to approve waits for the owner", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const waiting = e.engine.createAsk({
+    memberId: e.lead.id, verb: "Approve", title: "Ship t_one", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_one"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  // The checks fail: approved but not shipped, so the waiting ask stays open.
+  e.sandbox.checks = "1";
+  e.says(CHIEF, "Ship t_one");
+  assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).result?.items.map((item) => item.outcome), ["not done"]);
+  assert.equal(e.engine.store.get("ask", waiting.id).state, "open");
+  // A lead's new ask with two approving options isn't answered for it, and doesn't say it was.
+  const created = (await e.harness.behavior.callAgentTool("team_create_ask", {
+    memberId: e.lead.id, verb: "Approve", title: "Ship t_one where?", unblocks: "Shipping it", secondary: "Deny",
+    options: [
+      { id: "staging", label: "Staging", effect: "Push for staging", tier: "confirm", recommended: true },
+      { id: "prod", label: "Prod", effect: "Push for prod", tier: "confirm", recommended: false },
+    ],
+    recommendedBecause: "staging goes first",
+    scope: { actionClass: "ship", targets: ["t_one"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  }, { threadId: LEAD })) as { content: { text: string }[] };
+  const body = JSON.parse(created.content[0]!.text) as { ask: Ask; approved?: string };
+  assert.equal(body.ask.state, "open");
+  assert.equal(body.approved, undefined);
 });

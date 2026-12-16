@@ -744,11 +744,13 @@ export function createTeamRuntime(runtime: Runtime) {
         const approvals = await approvalsCovering(runtime, engine, v.scope.targets);
         if (approvals) {
           result = engine.answerFromApprovals(result.id, approvals);
-          return {
-            ask: result,
-            link: `ask/${result.id}`,
-            approved: `The owner already approved this in the chief's chat (${approvals.map((p) => p.id).join(", ")}), and the work hasn't changed since. Call boat_ship now: it checks that approval itself.`,
-          };
+          // Answered only with one approving option; otherwise the ask waits for the owner as usual.
+          if (result.state === "answered")
+            return {
+              ask: result,
+              link: `ask/${result.id}`,
+              approved: `The owner already approved this in the chief's chat (${approvals.map((p) => p.id).join(", ")}), and the work hasn't changed since. Call boat_ship now: it checks that approval itself.`,
+            };
         }
       }
       return { ask: result, link: `ask/${result.id}` };
