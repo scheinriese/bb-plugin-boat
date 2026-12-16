@@ -7,7 +7,7 @@ import {
   nativeRecommendation,
 } from "./native-ask.ts";
 import { mergeRecommendation, reviewFacts, reviewKey } from "./review-recommendation.ts";
-import { optionLabel, type Assignment, type Ask, type Member, type Receipt } from "../../contract-team.ts";
+import { isMergeAsk, optionLabel, type Assignment, type Ask, type Member, type Receipt } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import { deliveringDecision } from "../decision-answers.ts";
@@ -201,9 +201,11 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         .filter((a) => a.legacyDecisionId)
         .map((a) => [a.legacyDecisionId!, a]),
     );
+    // A pull request task's Review asks. A ship ask may name its task too, but
+    // it never stands in for the Review ask.
     const asksByTask = new Map<string, Ask[]>();
     for (const ask of asks)
-      if (ask.taskId) {
+      if (isMergeAsk(ask)) {
         const group = asksByTask.get(ask.taskId) ?? [];
         group.push(ask);
         asksByTask.set(ask.taskId, group);
@@ -517,8 +519,11 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
               : {}),
           });
         }
+        // A Review ask follows its pull request task. A ship ask follows all
+        // its targets instead, even when it names one in taskId (finished-asks.ts,
+        // stale-asks.ts, review-recommendation.ts).
         if (
-          ask.taskId &&
+          isMergeAsk(ask) &&
           !["answered", "superseded", "withdrawn"].includes(ask.state)
         ) {
           const task =

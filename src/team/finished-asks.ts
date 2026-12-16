@@ -4,7 +4,7 @@
 // tray once it ships. The tray, the strip and Your move leave these asks out
 // (src/team/your-move.ts, web/team-asks-logic.ts askWorkDone). Nothing here
 // closes or retires an ask; that stays with Team's own retirement passes.
-import type { Ask } from "../../contract-team.ts";
+import { isMergeAsk, type Ask } from "../../contract-team.ts";
 import type { Task } from "../store.ts";
 
 /** What Harbormaster recorded about a task's work. */
@@ -21,9 +21,13 @@ export interface TaskWorkFacts {
 /** The asks that wait on the owner, or wait on a confirm again; closed ones are never shown. */
 const WAITING = new Set<Ask["state"]>(["open", "confirming", "verifying", "answered"]);
 
-/** The tasks an ask would ship or merge: its pull request's task, or its ship scope's targets. */
+/**
+ * The tasks an ask would ship or merge: a ship ask's scope targets (every
+ * one, even when it also names one of them in taskId), or a Review ask's
+ * pull request task.
+ */
 export const askTasks = (ask: Pick<Ask, "taskId" | "scope">): string[] =>
-  ask.taskId ? [ask.taskId] : ask.scope?.actionClass === "ship" ? ask.scope.targets : [];
+  ask.scope?.actionClass === "ship" ? ask.scope.targets : isMergeAsk(ask) ? [ask.taskId] : [];
 
 /**
  * A task's work is done for an ask raised at `askedAt` when the task was

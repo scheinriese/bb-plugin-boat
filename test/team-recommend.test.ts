@@ -400,6 +400,46 @@ test("a ship ask for a task from before Team leaves the tray once the task ships
   assert.equal(e.engine.store.get("ask", docs.id).state, "open", "hidden, not closed: the pass decides once that turn ends");
 });
 
+test("a ship ask over two tasks that names one in taskId waits until both ship; it isn't closed when the named one is done", async (t) => {
+  const e = await setup(t);
+  const header = await insertShipTask(e.env, "t_header", "home-web", "Make the header sticky");
+  const footer = await insertShipTask(e.env, "t_footer", "home-web", "Fix the footer links");
+  for (const task of [header, footer]) e.env.store.update(task.id, { readyAt: new Date(Date.now() - 3_600_000).toISOString() });
+  await e.team.prepare();
+  // The lead names both tasks in the scope, and the first one in taskId too.
+  const ask = (JSON.parse(
+    await e.tool("team_create_ask", {
+      memberId: e.lead.id, taskId: header.id, verb: "Approve", title: "Ship the header and the footer fixes", unblocks: "Shipping both", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push both tasks' commits to main. It can't be undone.", tier: "confirm", recommended: true }],
+      recommendedBecause: "their reviews approved them",
+      scope: { actionClass: SHIP_ACTION, targets: [header.id, footer.id], members: [e.lead.id], uses: 2, expiresAt: new Date(Date.now() + DAY).toISOString() },
+    }),
+  ) as { ask: Ask }).ask;
+  assert.equal(ask.taskId, header.id);
+  const read = () => e.rpc<TeamState>("teamState", null);
+  let state = await read();
+  // The ask stands for both tasks in Your move: no separate Ship row for either.
+  assert.ok(state.yourMove.some((row) => row.askId === ask.id));
+  assert.ok(!state.yourMove.some((row) => row.kind === "ship" && [header.id, footer.id].includes(row.taskId ?? "")));
+  // Only the task it names in taskId ships, and closes as a ship does.
+  e.env.store.addEvent(header.id, "shipped", "Shipped 4f2c9a1 to main");
+  e.env.store.update(header.id, { status: "done" });
+  state = await read();
+  assert.equal(e.engine.store.get("ask", ask.id).state, "open", "not superseded: the footer still waits");
+  assert.deepEqual(state.finishedAsks, [], "not finished: one of its two tasks hasn't shipped");
+  assert.equal(askWorkDone(state.asks.find((a) => a.id === ask.id)!, state), false);
+  assert.ok(trayModel(state, Date.now())!.rows.some((a) => a.id === ask.id), "still in the tray");
+  assert.ok(stripModel(state, ask.threadId!, Date.now()), "and in the lead's strip");
+  assert.ok(state.yourMove.some((row) => row.askId === ask.id), "and in Your move");
+  assert.ok(!state.yourMove.some((row) => row.kind === "ship" && row.taskId === footer.id), "the footer still shows once, as this ask");
+  // The other one ships: now its work is done.
+  e.env.store.addEvent(footer.id, "shipped", "Shipped 7b1d0e2 to main");
+  state = await read();
+  assert.deepEqual(state.finishedAsks, [ask.id]);
+  assert.ok(!(trayModel(state, Date.now())?.rows ?? []).some((a) => a.id === ask.id), "gone from the tray");
+  assert.ok(!state.yourMove.some((row) => row.askId === ask.id), "and from Your move");
+});
+
 test("finished work is read from the task: closed, merged, or shipped since its last turn or since the ask", () => {
   const asked = "2026-12-16T09:00:00.000Z";
   const idle = { status: "idle" as const, finishedAt: "2026-12-16T08:00:00.000Z", shippedAt: null, mergedAt: null };
@@ -431,4 +471,12 @@ test("finished work is read from the task: closed, merged, or shipped since its 
   );
   // A merge ask names its task directly.
   assert.deepEqual(finishedAsks([ask([], { id: "k_merge", taskId: "t_shipped", scope: null })], facts), ["k_merge"]);
+  // A ship ask goes by all its targets, even when it names one of them in taskId.
+  assert.deepEqual(
+    finishedAsks([
+      ask(["t_shipped", "t_open"], { id: "k_names_shipped", taskId: "t_shipped" }),
+      ask(["t_shipped"], { id: "k_names_open", taskId: "t_open" }),
+    ], facts),
+    ["k_names_open"],
+  );
 });

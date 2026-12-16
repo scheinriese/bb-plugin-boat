@@ -14,6 +14,7 @@ import {
 } from "../../contract-team.ts";
 import { decisionRecommended, recommendationBecause } from "../../decision-choice.ts";
 import { nativeAskText } from "./native-ask.ts";
+import { askTasks } from "./finished-asks.ts";
 
 /** An open task as the overview board sees it (src/board.ts, toTaskDto). */
 export interface YourMoveTask {
@@ -283,8 +284,10 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     sources.asks.flatMap((a) => (a.legacyDecisionId ? [a.legacyDecisionId] : [])),
   );
   const decisions = (sources.decisions ?? []).filter((d) => !adopted.has(d.id));
+  // A task an ask is about shows once, as that ask: a ship ask's every
+  // target, a Review ask's pull request task.
   const linked = new Set<string>([
-    ...live.flatMap((a) => (a.taskId ? [a.taskId] : [])),
+    ...live.flatMap((a) => askTasks(a)),
     ...(sources.decisions ?? []).flatMap((d) => [
       ...d.taskIds,
       ...(d.askedByTaskId ? [d.askedByTaskId] : []),
