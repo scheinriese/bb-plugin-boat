@@ -10,6 +10,8 @@ import { DeliveryField } from "../web/project-page";
 import type { AutoShipEntry, AutoShipState } from "../contract-auto";
 import type { ProjectDto } from "../contract";
 export { heldFixture } from "./team-held-fixture";
+export { shipReadFixture } from "./team-ship-read-fixture";
+import { RETIRED_REPO_WIDE } from "../src/team/stale-asks";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption } from "../src/team/native-ask";
 import { tapAnswer, tapConfirm } from "../test/owner-tap";
@@ -55,8 +57,10 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-ship-confirm",
   "tray-ship-held",
   "tray-ship-failed",
+  "tray-unreadable-ship",
   "strip",
   "confirm",
+  "confirm-retired",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   if (scene.startsWith("delivery-")) return renderDelivery(scene);
@@ -85,6 +89,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
         (scene === "confirm" ? "18:00" : scene === "strip" ? "09:00" : "14:30"),
     );
   if (moves) now = new Date(moves.now());
+  let retiredAskId = "";
   // The surfaces read the replayed moment (receipts last 10 s after 11:15).
   const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (SCENE_OFFSETS[scene] ?? 0);
   setTeamClock(() => moment);
@@ -102,6 +107,22 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       text: "",
       surface: "confirm-view",
     });
+  }
+  if (scene === "confirm-retired") {
+    // Fictional: an older repo-wide ship ask from before ship asks named
+    // tasks. Team retires it with its reason; the confirm view says why.
+    const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+    const ask = engine.createAsk({
+      memberId: lead.id,
+      verb: "Approve",
+      title: "Let the Web app lead ship reviewed work to main",
+      unblocks: "Shipping reviewed work",
+      secondary: "Deny",
+      options: [{ id: "approve", label: "Grant 10 ships for 7 days", effect: "Grants 10 ship actions to acme/web main until 2 Dec.", tier: "confirm" }],
+      scope: { actionClass: "ship", targets: ["acme/web:main"], members: [lead.id], uses: 10, expiresAt: "2026-12-02T14:00:00Z" },
+      confirmLabel: "Grant 10 ships",
+    });
+    retiredAskId = engine.retire(ask.id, ask.revision, RETIRED_REPO_WIDE).id;
   }
   if (scene === "tray-reconfirm") {
     // Fictional: a ship approval confirmed before taps carried a consent
@@ -279,7 +300,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     ) : (
       <TeamPage
         state={state}
-        section={scene === "confirm" ? `ask/${replay.asks.K11.id}` : "today"}
+        section={scene === "confirm" ? `ask/${replay.asks.K11.id}` : scene === "confirm-retired" ? `ask/${retiredAskId}` : "today"}
       />
     );
   return renderToStaticMarkup(
