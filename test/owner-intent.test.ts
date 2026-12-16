@@ -4,9 +4,9 @@
 // Anything else, including a command found inside a longer sentence, is no.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { affirmative, namesItem, normalizeIntent, type ShipItem } from "../src/owner-intent.ts";
+import { affirmative, normalizeIntent, type ShipItem } from "../src/owner-intent.ts";
 
-const ITEM: ShipItem = { id: "t_ab12cd34", title: "Sticky header", baseBranch: "main" };
+const ITEM: ShipItem = { id: "t_ab12cd34", title: "Sticky header", bases: ["main"] };
 const yes = (message: string, intent: "auto" | "ship") => {
   const checked = affirmative(message, intent, ITEM);
   assert.equal(checked.ok, true, `${JSON.stringify(message)}: ${checked.ok ? "" : checked.reason}`);
@@ -109,10 +109,41 @@ test("an explicit OK to ship this item: only a complete ship command for it coun
     "Ship it", "ship it!", "Ship this", "LGTM, ship it", "Looks good. Ship it.", "Go ahead and merge it", "Please push it to main",
     "Ship t_ab12cd34", "ship task t_ab12cd34 now", "Ship Sticky header", "OK, ship it, thanks", "ship",
   ]) yes(message, "ship");
-  // Naming the item, for when other work was reported since.
-  assert.equal(namesItem("Ship t_ab12cd34", ITEM), true);
-  assert.equal(namesItem("ship sticky header", ITEM), true);
-  assert.equal(namesItem("Ship it", ITEM), false);
+  // Naming the item by its id, the only way to say which when other work was reported since.
+  const namesId = (message: string, item: ShipItem = ITEM) => {
+    const checked = affirmative(message, "ship", item);
+    assert.equal(checked.ok, true, message);
+    return (checked as { namesId: boolean }).namesId;
+  };
+  assert.equal(namesId("Ship t_ab12cd34"), true);
+  assert.equal(namesId("ship task t_ab12cd34 to main now"), true);
+  assert.equal(namesId("Ship it"), false);
+  assert.equal(namesId("ship sticky header"), false);
+  // Re-review repro: a task titled "Ship" isn't named by "Ship it" (or by "ship" anywhere in the message).
+  const titledShip: ShipItem = { id: "t_old", title: "Ship", bases: ["main"] };
+  assert.equal(namesId("Ship it", titledShip), false);
+  assert.equal(namesId("ship", titledShip), false);
+  assert.equal(namesId("Ship t_old", titledShip), true);
+});
+
+test("a ship command's branch must be where the task ships: its own base, or \"the base\"", () => {
+  // Re-review repro: a task based on release isn't shipped by "Ship it to main".
+  const release: ShipItem = { id: "t_rel", title: "Release fix", bases: ["release"] };
+  for (const message of ["Ship it to main", "ship it to master", "Ship t_rel to main", "push it to production"]) {
+    const checked = affirmative(message, "ship", release);
+    assert.equal(checked.ok, false, message);
+    assert.match((checked as { reason: string }).reason, /but t_rel ships to release/, message);
+  }
+  for (const message of ["Ship it to release", "ship it to the base", "Ship t_rel to the base branch", "Ship it"]) assert.equal(affirmative(message, "ship", release).ok, true, message);
+  // On main, master isn't main either.
+  assert.match((affirmative("Ship it to master", "ship", ITEM) as { reason: string }).reason, /ships to main/);
+  // Repos on different bases: no single branch is right; "the base" or no branch is.
+  const two: ShipItem = { id: "t_two", title: "Two repos", bases: ["main", "develop"] };
+  assert.match((affirmative("Ship it to main", "ship", two) as { reason: string }).reason, /ships to main, develop; say "Ship t_two" without a branch/);
+  assert.equal(affirmative("Ship it to the base", "ship", two).ok, true);
+  assert.equal(affirmative("Ship it", "ship", two).ok, true);
+  // No known base: no branch.
+  assert.match((affirmative("Ship it to main", "ship", { id: "t_x", title: "X", bases: [] }) as { reason: string }).reason, /base branch isn't known/);
 });
 
 test("an explicit OK to ship: anything else is no, including the reviewer's repro", () => {
@@ -140,7 +171,7 @@ test("an explicit OK to ship: anything else is no, including the reviewer's repr
     ["the shipment arrived", /the whole message must be the command to ship it/],
     ["Ship it and the other task", /the whole message must be the command to ship it/],
     ["Ship t_other", /the whole message must be the command to ship it/],
-    ["ship it to release", /the whole message must be the command to ship it/],
+    ["ship it to release", /it says to ship to release, but t_ab12cd34 ships to main/],
     ["Ship it and explain the change", /asks a question or for an explanation/],
   ] as const) no(message, "ship", why);
   // No item, no ship.

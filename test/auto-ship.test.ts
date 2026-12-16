@@ -22,8 +22,9 @@ import { ProjectStore } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
-import { shipConsent, shippedEvidence } from "../src/team/consent.ts";
+import { shipConsent, shippedBefore, shippedEvidence } from "../src/team/consent.ts";
 import { TurnOrigins, type TurnVia } from "../src/turn-origins.ts";
+import { BoatError } from "../src/providers/boat/cli.ts";
 import { makeService } from "./fakes.ts";
 
 setAutoHoldForTests(40);
@@ -130,7 +131,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     const check = await shipConsent(runtime, threadId, current);
     if (!check.ok) throw new Error(`${check.reason} | ${check.hint ?? ""}`);
     const result = await env.service.shipTask(taskId, { keepOpen: true, approval: check.approval, beforeShip: check.beforeShip }).catch((error: unknown) => {
-      check.failed?.(error instanceof Error ? error.message : String(error));
+      check.failed?.(error instanceof Error ? error.message : String(error), shippedBefore(error));
       // What the orchestrator reads: the reason, then the hint.
       throw error instanceof TaskError ? new Error(`${error.message} | ${error.hint ?? ""}`) : error;
     });
@@ -241,7 +242,7 @@ test("a head that isn't the reviewed one or a base that moved refuses; only the 
     [{ test: "none", typecheck: "none", build: "none" }, /has no test script, and an automatic ship needs a passing test run/],
     // Unrunnable.
     [{ error: "nopackage" }, /couldn't run the checks in \/home\/user\/work\/web: the approved commit has no package\.json/],
-    [{ error: "manifest" }, /its package\.json isn't the approved commit's any more/],
+    [{ error: "manifest" }, /its package\.json isn't the approved commit's \(something changed it\)/],
     [{ error: "nonode" }, /couldn't run the checks: the sandbox has no node/],
     [{ error: "dirty" }, /the checkout has uncommitted changes/],
     [{ error: "head" }, /HEAD isn't the approved commit/],
@@ -497,9 +498,21 @@ test("in an auto project a ship by hand needs the owner's own command to ship th
   // Their newest message isn't the one that started this turn (an older one, or one cut short): not explicit.
   e.ownerSays("Ship it", { preview: "Looks fine to me, ship\u2026" });
   await assert.rejects(e.ship("t_ship"), /it isn't the message that started this turn/);
-  // Other work was reported here since: "Ship it" doesn't say which.
+  // Other work was reported here since: "Ship it" doesn't say which; neither does the title.
   e.ownerSays("Ship it", { sole: false });
-  await assert.rejects(e.ship("t_ship"), /other work was reported here since, so "ship it" doesn't say which; they must name it \("Ship t_ship"\)/);
+  await assert.rejects(e.ship("t_ship"), /other work was reported here since, so only the task's id says which; they must name it \("Ship t_ship"\)/);
+  e.ownerSays("Ship Sticky header", { sole: false });
+  await assert.rejects(e.ship("t_ship"), /only the task's id says which/);
+  // Re-review repro: an older unreviewed task titled "Ship", in this paused project, after another task reported: "Ship it" isn't about it.
+  await e.task("t_titled", { title: "Ship" });
+  e.ownerSays("Ship it", { sole: false });
+  await assert.rejects(e.ship("t_titled"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship t_titled: other work was reported here since/);
+  // A task of this auto project its policy doesn't cover (another base) needs the same command, never just any message.
+  await e.task("t_release", { baseBranch: "release" });
+  for (const text of ["Explain how the ship button works.", "Ship it to main", "Looks good"]) {
+    e.ownerSays(text);
+    await assert.rejects(e.ship("t_release"), /isn't an explicit OK to ship t_release/, text);
+  }
   // Nothing since the report: no OK at all.
   e.chat.ok = false;
   e.chat.reason = "the user hasn't written here since the work was reported";
@@ -529,6 +542,22 @@ test("in an auto project a ship by hand needs the owner's own command to ship th
   assert.equal(e.env.boat.ships.length, 1);
 });
 
+test("re-review repro: in a project on release, \"Ship it to main\" doesn't ship a task to release; its own base or \"the base\" does", async (t) => {
+  const e = await setup(t);
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "release" }], delivery: "push" });
+  await e.enable();
+  e.autoShip.pause("web", "settings");
+  await e.task("t_rel", { baseBranch: "release" });
+  for (const text of ["Ship it to main", "Ship it to master", "Ship t_rel to main"]) {
+    e.ownerSays(text);
+    await assert.rejects(e.ship("t_rel"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship t_rel \(it says to ship to (main|master), but t_rel ships to release\)/, text);
+  }
+  assert.equal(e.env.boat.ships.length, 0);
+  e.ownerSays("Ship it to release");
+  await e.ship("t_rel");
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "release", expect: { head: HEAD_A, base: null } }]);
+});
+
 test("a push that fails after its last check is recorded and the owner hears about it", async (t) => {
   const e = await setup(t);
   await e.enable();
@@ -539,6 +568,39 @@ test("a push that fails after its last check is recorded and the owner hears abo
   const [failed] = e.autoShip.log.list({ kinds: ["failed"] });
   assert.match(failed?.detail ?? "", /push was refused/);
   assert.equal(e.notices.at(-1)?.title, "Auto-ship failed: Sticky header");
+});
+
+test("re-review: a ship across repos that lands in one and fails in the next logs the landed repo as shipped (with Undo) and the failure", async (t) => {
+  const e = await setup(t);
+  const BILLING = "/home/user/work/billing";
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/billing", baseBranch: "main" }], delivery: "push" });
+  await e.enable();
+  await e.task("t_both", { extraRepos: [{ repo: "acme/billing", baseBranch: "main", path: BILLING }] });
+  // An independent review approved both repos' heads; the sandbox shows them, and the plugin's tests pass in both.
+  e.store.insert({ ...e.store.get("t_both")!, id: "t_rev_both", role: "review", parentTaskId: "t_both", status: "done", title: "Review" });
+  e.store.addEvent("t_both", "review-head", JSON.stringify({ reviewId: "t_rev_both", heads: [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }, { path: BILLING, head: HEAD_B, base: BASE_2, branch: "boat/sticky", commits: 1 }], reason: null, checks: {} }));
+  e.store.addEvent("t_both", "review", "Review t_rev_both: approve");
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) return { exitCode: 0, stdout: `BOAT_HEAD 0 ${HEAD_A} ${BASE_1} boat/sticky 2\nBOAT_HEAD 1 ${HEAD_B} ${BASE_2} boat/sticky 1\n`, stderr: "" };
+    if (script.includes("BOAT_CHECKS_DONE"))
+      return { exitCode: 0, stdout: `${[0, 1].map((i) => `BOAT_CHECK_REQUIRED ${i} test\nBOAT_CHECK ${i} test 0\nBOAT_CHECK ${i} typecheck none\nBOAT_CHECK ${i} build none`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+    return previous(script);
+  };
+  // acme/web lands; the push to acme/billing is refused.
+  e.env.boat.shipError = Object.assign(new BoatError(`Couldn't ship ${BILLING} → main: the push was refused (protected branch). Already shipped: ${PATH} → main.`, { code: "ship_push" }), {
+    shipped: [{ path: PATH, baseBranch: "main", sha: "abcdef1234567890", commits: 2 }],
+  });
+  await assert.rejects(e.ship("t_both"), /the push was refused/);
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets.map((target) => target.path), [PATH, BILLING]);
+  const shipped = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual(shipped.map((entry) => [entry.taskId, entry.repo, entry.baseBranch, entry.head, entry.base, entry.landedSha, entry.reviewTaskId]), [["t_both", "acme/web", "main", HEAD_A, BASE_1, "abcdef1234567890", "t_rev_both"]]);
+  assert.equal(shipped[0]!.undoneAt, null, "Your move offers Undo for it");
+  const [failed] = e.autoShip.log.list({ kinds: ["failed"] });
+  assert.match(failed?.detail ?? "", /billing → main: the push was refused \(protected branch\)\. Already shipped: \/home\/user\/work\/web → main/);
+  assert.equal(e.notices.at(-1)?.title, "Auto-ship failed: Sticky header");
+  // The task's history says what landed, too.
+  assert.match(e.store.latestEvent("t_both", "shipped-partly")?.text ?? "", /^Shipped 2 commits to main \(abcdef1\) before it stopped/);
 });
 
 test("Undo is the owner's tap: a revert commit on the base, fast-forward only, else a revert pull request; never forced, never deleted", async (t) => {

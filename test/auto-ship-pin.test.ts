@@ -5,7 +5,7 @@
 // the checks it says it ran, for information only.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -206,14 +206,14 @@ test("the reviewer's repro: a test that takes typecheck and build out of package
   const restored = project({ test: "node rewrite.js restore", ...FAILING }, { "rewrite.js": REWRITE });
   const run = checksAt(restored.worker, restored.head);
   assert.equal(run.ok, false);
-  assert.match((run as { reason: string }).reason, /the checkout has uncommitted changes|isn't the approved commit's any more/);
+  assert.match((run as { reason: string }).reason, /the checkout has uncommitted changes|its package\.json isn't the approved commit's/);
   assert.ok(!run.runs.some((entry) => entry.name !== "test" && entry.state === "none"), "typecheck and build are never recorded as none");
   await new Promise((resolve) => setTimeout(resolve, 1700));
   // Hidden from git status (assume-unchanged): the manifest check still sees it.
   const hidden = project({ test: "node rewrite.js hide", ...FAILING }, { "rewrite.js": REWRITE });
   const hiddenRun = checksAt(hidden.worker, hidden.head);
   assert.equal(hiddenRun.ok, false);
-  assert.match((hiddenRun as { reason: string }).reason, /its package\.json isn't the approved commit's any more/);
+  assert.match((hiddenRun as { reason: string }).reason, /its package\.json isn't the approved commit's \(something changed it\)/);
   // Left removed: refused before typecheck would run.
   const left = project({ test: "node rewrite.js", ...FAILING }, { "rewrite.js": REWRITE });
   assert.equal(checksAt(left.worker, left.head).ok, false);
@@ -225,7 +225,75 @@ test("the reviewer's repro: a test that takes typecheck and build out of package
   const edited = project({ test: "node -e \"process.exit(0)\"", ...FAILING });
   writeFileSync(join(edited.worker, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
   git(edited.worker, "update-index", "--assume-unchanged", "package.json");
-  assert.match((checksAt(edited.worker, edited.head) as { reason: string }).reason, /its package\.json isn't the approved commit's any more/);
+  assert.match((checksAt(edited.worker, edited.head) as { reason: string }).reason, /its package\.json isn't the approved commit's \(something changed it\)/);
+});
+
+/** A pinned commit with these files (paths may have folders); its HEAD. */
+function pinnedProject(files: Record<string, string>) {
+  const { worker } = repos();
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(join(worker, name, ".."), { recursive: true });
+    writeFileSync(join(worker, name), content);
+  }
+  git(worker, "add", ".");
+  git(worker, "commit", "--quiet", "-m", "Pinned");
+  return { worker, head: git(worker, "rev-parse", "HEAD") };
+}
+const reasonOf = (run: ReturnType<typeof checksAt>) => (run.ok ? "" : run.reason);
+
+test("re-review repro: an edit git is told to hide (assume-unchanged, skip-worktree, the checkout's own excludes, an untracked .gitignore) never passes as the pinned commit", () => {
+  // The pinned source makes the test fail, honestly.
+  const SOURCE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') ? 0 : 1)\"" } }), "lib/value.js": "module.exports = false;\n" };
+  const honest = pinnedProject(SOURCE);
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /the checks the plugin ran failed: test exited 1/);
+  // The repro: the source edited, then hidden from git status; HEAD and package.json are still the pinned ones.
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    const hidden = pinnedProject(SOURCE);
+    writeFileSync(join(hidden.worker, "lib/value.js"), "module.exports = true;\n");
+    git(hidden.worker, "update-index", flag, "lib/value.js");
+    assert.equal(git(hidden.worker, "status", "--porcelain"), "", `${flag} hides it from git status`);
+    const run = checksAt(hidden.worker, hidden.head);
+    assert.match(reasonOf(run), /a tracked file isn't the approved commit's .*\(lib\/value\.js\)/, flag);
+    assert.equal(run.runs.length, 0, `${flag}: nothing ran`);
+  }
+  // A deleted file is caught the same way.
+  const deleted = pinnedProject(SOURCE);
+  rmSync(join(deleted.worker, "lib/value.js"));
+  git(deleted.worker, "update-index", "--assume-unchanged", "lib/value.js");
+  assert.match(reasonOf(checksAt(deleted.worker, deleted.head)), /a tracked file isn't the approved commit's .*\(lib\/value\.js is missing\)/);
+  // A file the pinned code would load instead (lib/flag.js before the pinned lib/flag.json), hidden from git status.
+  const SHADOW = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/flag') ? 0 : 1)\"" } }), "lib/flag.json": "false\n" };
+  const excluded = pinnedProject(SHADOW);
+  writeFileSync(join(excluded.worker, "lib/flag.js"), "module.exports = true;\n");
+  writeFileSync(join(excluded.worker, ".git/info/exclude"), "# git ls-files --others --exclude-from=.git/info/exclude\nlib/flag.js\n");
+  assert.equal(git(excluded.worker, "status", "--porcelain"), "");
+  assert.match(reasonOf(checksAt(excluded.worker, excluded.head)), /its \.git\/info\/exclude has rules that hide files from git status.*\(lib\/flag\.js\)/);
+  const global = pinnedProject(SHADOW);
+  writeFileSync(join(global.worker, "lib/flag.js"), "module.exports = true;\n");
+  writeFileSync(join(global.worker, "..", "ignore"), "flag.js\n");
+  git(global.worker, "config", "core.excludesFile", join(global.worker, "..", "ignore"));
+  assert.equal(git(global.worker, "status", "--porcelain"), "");
+  assert.match(reasonOf(checksAt(global.worker, global.head)), /the checkout has uncommitted changes \(\?\? lib\/flag\.js\)/);
+  const ignoring = pinnedProject(SHADOW);
+  writeFileSync(join(ignoring.worker, "lib/flag.js"), "module.exports = true;\n");
+  writeFileSync(join(ignoring.worker, "lib/.gitignore"), ".gitignore\nflag.js\n");
+  assert.equal(git(ignoring.worker, "status", "--porcelain"), "");
+  assert.match(reasonOf(checksAt(ignoring.worker, ignoring.head)), /an untracked \.gitignore hides files from git status.*\(lib\/\.gitignore\)/);
+  // A file the commit's own .gitignore ignores (build output, node_modules) is fine.
+  const built = pinnedProject({ ...SOURCE, ".gitignore": "dist/\n", "lib/value.js": "module.exports = true;\n" });
+  mkdirSync(join(built.worker, "dist"));
+  writeFileSync(join(built.worker, "dist/out.js"), "x\n");
+  assert.equal(checksAt(built.worker, built.head).ok, true);
+});
+
+test("re-review: a replaced manifest (git replace) doesn't change which checks the approved commit requires", () => {
+  const pinned = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"", ...FAILING } }) });
+  const blob = git(pinned.worker, "rev-parse", "HEAD:package.json");
+  const lighter = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: pinned.worker, env: ENV, input: JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"" } }), encoding: "utf8" }).trim();
+  git(pinned.worker, "replace", blob, lighter);
+  assert.doesNotMatch(git(pinned.worker, "show", "HEAD:package.json"), /typecheck/, "git show reads the replacement");
+  const run = checksAt(pinned.worker, pinned.head);
+  assert.match(reasonOf(run), /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
 });
 
 test("strict heads: the same commits on the same branch and the same base", () => {

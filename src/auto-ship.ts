@@ -32,7 +32,7 @@ import { sameHeads, shortSha } from "./review-heads.ts";
 import { TaskError, type BoatService } from "./service.ts";
 import type { Task } from "./store.ts";
 export { AUTO_SHIP_MIGRATIONS } from "./store.ts";
-import { headChange, reviewedHeads, waitOut, type ShipConsent } from "./team/consent.ts";
+import { headChange, reviewedHeads, waitOut, type ShipConsent, type ShippedRepo } from "./team/consent.ts";
 import { reviewState } from "./board.ts";
 import { notOwnersTurn, type TurnOrigin } from "./turn-origins.ts";
 
@@ -108,9 +108,27 @@ export class AutoShipLog {
   useMessage(threadId: string, messageId: string): void {
     this.db().prepare(`INSERT INTO auto_ship_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`).run(messageKey(threadId, messageId), new Date().toISOString());
   }
+
+  /**
+   * A request to stop a project's auto-ship ("*": Pause all), recorded even
+   * when it changed nothing (already paused or off): an owner message written
+   * before it never turns auto-ship on, however long it sat in bb's queue.
+   */
+  noteStop(projectId: string, at = Date.now()): void {
+    const before = this.stopRequested(projectId) ?? 0;
+    if (at > before) this.db().prepare(`INSERT INTO auto_ship_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(stopKey(projectId), String(at));
+  }
+
+  /** When a stop of this project ("*": of all) was last requested (ms); null if never. */
+  stopRequested(projectId: string): number | null {
+    const row = this.db().prepare(`SELECT value FROM auto_ship_state WHERE key = ?`).get(stopKey(projectId)) as Row | undefined;
+    const at = row === undefined ? NaN : Number(row.value);
+    return Number.isFinite(at) ? at : null;
+  }
 }
 
 const messageKey = (threadId: string, messageId: string) => `used-message:${threadId}:${messageId}`;
+const stopKey = (projectId: string) => `stop-requested:${projectId}`;
 
 /** The owner's words in a project's orchestrator chat, checked by ownerWords: the only proof turnOn takes. */
 export interface OwnerWords {
@@ -271,6 +289,8 @@ export class AutoShip {
   turnOff(projectId: string, by: AutoShipEntry["by"]): AutoShipProject {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
+    // Recorded even when it's already off: words written before it never turn it on.
+    this.log.noteStop(projectId);
     this.stop(projectId);
     if (project.delivery !== "auto") return this.project(project);
     const saved = this.deps.projects.setAutoPolicy(projectId, null);
@@ -283,6 +303,8 @@ export class AutoShip {
   pause(projectId: string, by: AutoShipEntry["by"]): AutoShipProject {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
+    // Recorded even when it's already paused: words written before it never resume it.
+    this.log.noteStop(projectId);
     this.stop(projectId);
     const policy = project.delivery === "auto" ? project.autoShip : null;
     if (!policy || policy.pausedAt !== null) return this.project(project);
@@ -294,6 +316,7 @@ export class AutoShip {
 
   /** Every project's kill switch: anyone, instant. Each project resumes only with the owner's new words in its chat. Returns how many it paused. */
   pauseAll(by: AutoShipEntry["by"]): number {
+    this.log.noteStop("*");
     this.stop(null);
     const at = new Date().toISOString();
     let paused = 0;
@@ -362,11 +385,16 @@ export class AutoShip {
     return { ok: true, words };
   }
 
-  /** When this project's auto-ship was last paused or turned off (ms), by anyone; null if never. */
+  /**
+   * When this project's auto-ship was last paused or turned off (ms), by
+   * anyone, or a stop of it was last requested (a Pause, Turn off or Pause all
+   * that changed nothing counts too); null if never.
+   */
   private lastStop(projectId: string): number | null {
     const own = this.log.list({ projectId, kinds: ["paused", "off"], limit: 1 })[0];
     const all = this.log.list({ projectId: "*", kinds: ["paused-all"], limit: 1 })[0];
     const times = [own, all].filter((entry) => entry !== undefined).map((entry) => Date.parse(entry.at));
+    for (const requested of [this.log.stopRequested(projectId), this.log.stopRequested("*")]) if (requested !== null) times.push(requested);
     return times.length ? Math.max(...times) : null;
   }
 
@@ -489,6 +517,17 @@ export class AutoShip {
     let flight: Flight | null = null;
     let submitted = false;
     let runs: CheckRun[] = [];
+    /** One "shipped" entry (with Undo in Your move) per repo the push landed in. */
+    const landed = (shipped: readonly ShippedRepo[]) => {
+      for (const entry of shipped) {
+        const head = review.heads.find((repo) => repo.path === entry.path);
+        const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
+        this.log.add({
+          projectId: project.id, kind: "shipped", by: "plugin", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
+          head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: review.reviewId, checks: checkStates(runs), policyId: policy.id, ref: policy.ref,
+        });
+      }
+    };
     const verify = async (current: Task, live: () => void) => {
       live();
       const now = this.reviewedPush(current);
@@ -536,19 +575,14 @@ export class AutoShip {
       },
       ran: (_evidence, shipped) => {
         if (flight) this.endFlight(flight);
-        for (const entry of shipped ?? []) {
-          const head = review.heads.find((repo) => repo.path === entry.path);
-          const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
-          this.log.add({
-            projectId: project.id, kind: "shipped", by: "plugin", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
-            head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: review.reviewId, checks: checkStates(runs), policyId: policy.id, ref: policy.ref,
-          });
-        }
+        landed(shipped ?? []);
         this.deps.changed();
       },
-      failed: (reason) => {
+      failed: (reason, shipped) => {
         if (flight) this.endFlight(flight);
         if (!submitted) return;
+        // Repos that landed before a later one failed are automatic ships too: each gets its entry, and Undo.
+        landed(shipped ?? []);
         this.failure(project, task, reason, { reviewTaskId: review.reviewId, policyId: policy.id, checks: checkStates(runs) });
       },
     };

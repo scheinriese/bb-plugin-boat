@@ -11,13 +11,18 @@
 
 export type Intent = "auto" | "ship";
 
-export type IntentCheck = { ok: true; command: string } | { ok: false; reason: string };
+/**
+ * ok: the whole message is the command. For ship, `namesId` says whether it
+ * names the task by its id ("Ship t_ab12cd34"), the only way to say which
+ * task when more than one could be meant; "it", "this" or the title don't.
+ */
+export type IntentCheck = { ok: true; command: string; namesId: boolean } | { ok: false; reason: string };
 
-/** The item a ship command may name: the task's id and title, and its base branch. */
+/** The item a ship command may name: the task's id and title, and the base branches it ships to (one per repo). */
 export interface ShipItem {
   id: string;
   title: string;
-  baseBranch: string | null;
+  bases: readonly string[];
 }
 
 /**
@@ -69,20 +74,27 @@ const AUTO_GRAMMAR = new RegExp(`^${OPENER}${PLEASE}(?:${AUTO_COMMAND})${AUTO_SC
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const titleOf = (item: ShipItem) => normalizeIntent(item.title).toLowerCase().replace(/[.!]+$/, "");
 
+// The object and target are captured, then checked against the item: the
+// object is "it" (or this, that, the task), the task's id or its title, and a
+// target names the branch the task actually ships to ("the base" always does).
 function shipGrammar(item: ShipItem): RegExp {
   const title = titleOf(item);
   const named = [escape(item.id.toLowerCase()), title.length >= 3 ? escape(title) : null].filter(Boolean).join("|");
-  const object = `(?: (?:it|this|that|this one|that one|this task|that task|the task|task (?:${named})|${named}))?`;
-  const base = item.baseBranch ? `|${escape(item.baseBranch.toLowerCase())}` : "";
-  const target = `(?: (?:to|into|onto) (?:main|master${base}|the base(?: branch)?))?`;
+  const object = `(?: (?<object>it|this|that|this one|that one|this task|that task|the task|task (?:${named})|${named}))?`;
+  const target = `(?: (?:to|into|onto) (?<target>the base(?: branch)?|[a-z0-9][a-z0-9._/-]*))?`;
   return new RegExp(`^${OPENER}${PLEASE}(?:go ahead and )?(?:ship|push|merge|land)${object}${target}(?: now)?(?:,? please)?${THANKS}$`);
 }
 
-/** Does the ship command name the item itself (its id or title), not just "it"? */
-export function namesItem(command: string, item: ShipItem): boolean {
-  const text = normalizeIntent(command).toLowerCase();
-  const title = titleOf(item);
-  return text.includes(item.id.toLowerCase()) || (title.length >= 3 && text.includes(title));
+/** Why a ship command's target isn't where this item ships, or null if it is (or it names none). */
+function wrongTarget(target: string | undefined, item: ShipItem): string | null {
+  if (target === undefined || /^the base( branch)?$/.test(target)) return null;
+  const bases = [...new Set(item.bases.map((base) => base.toLowerCase()))];
+  if (bases.length === 1 && bases[0] === target) return null;
+  return bases.length === 0
+    ? `it says to ship to ${target}, but ${item.id}'s base branch isn't known; say "Ship ${item.id}" without a branch`
+    : bases.length === 1
+      ? `it says to ship to ${target}, but ${item.id} ships to ${bases[0]}`
+      : `it says to ship to ${target}, but ${item.id} ships to ${bases.join(", ")}; say "Ship ${item.id}" without a branch`;
 }
 
 /**
@@ -102,14 +114,15 @@ export function affirmative(message: string, intent: Intent, item?: ShipItem): I
   if (CONDITION.test(lower)) return { ok: false, reason: "it's conditional or for later" };
   if (REPORTED.test(lower)) return { ok: false, reason: "it reports what someone else said rather than giving the command" };
   const bare = lower.replace(/[.!]+$/, "").trim();
-  if (intent === "ship" && !item) return { ok: false, reason: "there's no item to ship" };
-  const grammar = intent === "auto" ? AUTO_GRAMMAR : shipGrammar(item!);
-  if (!grammar.test(bare))
-    return {
-      ok: false,
-      reason: intent === "auto"
-        ? "the whole message must be the command itself, like \"Turn on auto-ship\" or \"Resume auto-ship\""
-        : `the whole message must be the command to ship it, like "Ship it" or "Ship ${item!.id}"`,
-    };
-  return { ok: true, command: text };
+  if (intent === "auto") {
+    if (!AUTO_GRAMMAR.test(bare)) return { ok: false, reason: "the whole message must be the command itself, like \"Turn on auto-ship\" or \"Resume auto-ship\"" };
+    return { ok: true, command: text, namesId: false };
+  }
+  if (!item) return { ok: false, reason: "there's no item to ship" };
+  const match = shipGrammar(item).exec(bare);
+  if (!match) return { ok: false, reason: `the whole message must be the command to ship it, like "Ship it" or "Ship ${item.id}"` };
+  const wrong = wrongTarget(match.groups?.target, item);
+  if (wrong) return { ok: false, reason: wrong };
+  const object = match.groups?.object?.replace(/^task /, "") ?? null;
+  return { ok: true, command: text, namesId: object === item.id.toLowerCase() };
 }

@@ -49,7 +49,9 @@ export function registerDeliveryPolicyTool(runtime: Runtime, attempt: (fn: () =>
           return `Auto-ship ${before === "paused" ? "resumes" : "is on"} for ${project.name} in ${Math.round(autoHoldMs() / 1000)} seconds: ${lands} once an independent review approves the exact commits and the checks pass, with no OK per item. Failures still reach the owner, and discards, paid starts and the largest sandboxes stay theirs. ${STOP(project.name)}`;
         }
         // Off is stricter: anyone may. Only out of auto; push and pr are otherwise Project settings.
+        // Already off: still recorded as a stop, so owner words written before it never turn it on.
         if (project.delivery !== "auto") {
+          auto.turnOff(project.id, "agent");
           if (project.delivery === params.mode) return `Auto-ship is already off for ${project.name}.`;
           throw new TaskError(`Auto-ship is already off for ${project.name}; it ${project.delivery === "pr" ? "opens pull requests" : "ships after the owner's OK"}.`, "unchanged", `Switching between pull requests and shipping is in ${autoSettingsPath(project.name)}.`);
         }

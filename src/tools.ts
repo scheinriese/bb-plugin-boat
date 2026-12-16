@@ -13,7 +13,7 @@ import { EFFORTS, TIERS, type Tier } from "./tiers.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { continuationGoalText } from "./goal-handoff.ts";
 import { wakeText } from "./sandbox-wake.ts";
-import { shipConsent, shippedEvidence } from "./team/consent.ts";
+import { shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
 import { registerDeliveryPolicyTool } from "./delivery-policy-tool.ts";
 
 export const TOOL_NAMES = [
@@ -591,7 +591,7 @@ export function registerTools(runtime: Runtime): void {
           throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
         }
         const result = await service.shipTask(task.id, { keepOpen: params.keep_open === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
-          check.failed?.(error instanceof Error ? error.message : String(error));
+          check.failed?.(error instanceof Error ? error.message : String(error), shippedBefore(error));
           throw error;
         });
         check.ran?.(shippedEvidence(result.shipped), result.shipped);

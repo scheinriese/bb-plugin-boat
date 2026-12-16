@@ -207,6 +207,53 @@ test("a message queued before a Pause and drained after it doesn't resume auto-s
   assert.match(resumed.text, /^Auto-ship resumes for Web app/, resumed.text);
 });
 
+test("re-review repro: a Pause, Pause all, Turn off or \"stop auto-ship\" that changes nothing still voids words queued before it", async (t) => {
+  const e = setup(t);
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
+  e.dispatch("home-web", "Turn on auto-ship");
+  assert.equal((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).error, false);
+  e.autoShip.pause("web", "settings");
+  // Already paused: "Resume auto-ship" queued between two Pauses, drained after the second.
+  for (const [label, again] of [
+    ["Pause", () => e.autoShip.pause("web", "settings")],
+    ["Pause all", () => e.autoShip.pauseAll("settings")],
+  ] as const) {
+    await wait();
+    const written = Date.now();
+    await wait();
+    const entries = e.autoShip.log.list().length;
+    again();
+    if (label === "Pause") assert.equal(e.autoShip.log.list().length, entries, "a Pause that changed nothing adds no audit entry");
+    await wait();
+    e.dispatch("home-web", "Resume auto-ship", { queued: [written] });
+    const reply = await e.call("home-web", { mode: "auto", quote: "Resume auto-ship" });
+    assert.equal(reply.error, true, label);
+    assert.match(reply.text, /wrote that before auto-ship was last paused or turned off/, label);
+    assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "paused", label);
+  }
+  // Already off: Turn off in Delivery, or "stop auto-ship" in the chat, changes nothing and still counts.
+  e.autoShip.turnOff("web", "settings");
+  for (const [label, again] of [
+    ["Turn off", async () => { e.autoShip.turnOff("web", "settings"); }],
+    ["stop auto-ship", async () => { assert.match((await e.call("home-web", { mode: "push" })).text, /already off/); }],
+  ] as const) {
+    await wait();
+    const written = Date.now();
+    await wait();
+    await again();
+    await wait();
+    e.dispatch("home-web", "Turn on auto-ship", { queued: [written] });
+    const reply = await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" });
+    assert.equal(reply.error, true, label);
+    assert.match(reply.text, /wrote that before auto-ship was last paused or turned off/, label);
+    assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "off", label);
+  }
+  // Written after the last request: it turns on.
+  await wait();
+  e.dispatch("home-web", "Turn on auto-ship", { queued: [Date.now()] });
+  assert.match((await e.call("home-web", { mode: "auto", quote: "Turn on auto-ship" })).text, /^Auto-ship is on for Web app/);
+});
+
 test("a message bb says came through its CLI, the SDK, a plugin or a mixed group never turns it on; bb's app and a null origin do", async (t) => {
   const e = setup(t);
   for (const origin of ["cli", "sdk", "plugin", "mixed"] as const) {

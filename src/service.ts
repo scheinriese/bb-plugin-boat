@@ -5539,7 +5539,8 @@ export class BoatService {
         if (error instanceof ProviderError) {
           const conflict = (error as { conflict?: (ShipConflict & { path: string; baseBranch: string }) | null }).conflict ?? null;
           if (error.code === "ship_conflict") this.noteShipConflict(task, error.message, conflict);
-          throw new TaskError(error.message, error.code ?? "ship_failed");
+          // What landed stays on the error, for the caller's record (auto delivery logs each landed repo with Undo).
+          throw Object.assign(new TaskError(error.message, error.code ?? "ship_failed"), { shipped: partial });
         }
         throw error;
       }

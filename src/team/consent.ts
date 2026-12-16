@@ -8,7 +8,7 @@
 // tray's UI handler makes; team_grant_use reads the same record.
 import type { Ask, Grant, Member, RepoHead, ShipWork } from "../../contract-team.ts";
 import type { ShipPin } from "../providers/types.ts";
-import { affirmative, namesItem } from "../owner-intent.ts";
+import { affirmative } from "../owner-intent.ts";
 import { notOwnersTurn } from "../turn-origins.ts";
 import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
@@ -188,6 +188,20 @@ export function waitOut(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** What landed in a ship's repos before a later one failed, as the failed ship reported it (none if it said nothing). */
+export function shippedBefore(error: unknown): ShippedRepo[] {
+  const shipped = typeof error === "object" && error !== null ? (error as { shipped?: unknown }).shipped : undefined;
+  return Array.isArray(shipped) ? (shipped as ShippedRepo[]) : [];
+}
+
+/** One repo a ship landed in. */
+export interface ShippedRepo {
+  path: string;
+  baseBranch: string;
+  sha: string;
+  commits: number;
+}
+
 /** What a ship's effect report records: what landed where, as the ship returned it. */
 export function shippedEvidence(shipped: readonly { commits: number; baseBranch: string; sha: string }[]): string {
   return `Shipped ${shipped.map((entry) => `${entry.commits} commit${entry.commits === 1 ? "" : "s"} to ${entry.baseBranch} (${entry.sha.slice(0, 7)})`).join(", ")}`;
@@ -203,8 +217,9 @@ export type ShipConsent =
        * is the guard's last word, called with nothing awaited before the push.
        */
       beforeShip?: (task: Task) => Promise<void | { pin?: ShipPin[]; live?: () => void }>;
-      ran?: (evidence: string, shipped?: readonly { path: string; baseBranch: string; sha: string; commits: number }[]) => void;
-      failed?: (reason: string) => void;
+      ran?: (evidence: string, shipped?: readonly ShippedRepo[]) => void;
+      /** The ship failed; `shipped`: repos that landed before it stopped (shippedBefore). */
+      failed?: (reason: string, shipped?: readonly ShippedRepo[]) => void;
     }
   | { ok: false; reason: string; hint: string | null };
 
@@ -217,9 +232,16 @@ export type ShipConsent =
  * The grant is only checked here; the caller consumes it through beforeShip,
  * immediately before the push, the same way team_grant_use does, and reports
  * the effect through ran. Every grant ship pushes its approved commit.
+ * A task of an auto project that its policy doesn't cover (another base
+ * branch or repo) also needs the explicit OK, never just any message.
  */
 export async function shipConsent(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<ShipConsent> {
   const target = runtime.autoShip && task.delivery === "push" ? runtime.autoShip.target(task, threadId) : null;
+  if (target?.kind === "none" && task.boatProject && runtime.projects.get(task.boatProject)?.delivery === "auto") {
+    const chat = await explicitChatOk(runtime, threadId, task);
+    if (chat.ok) return headBoundChat(runtime, task, signal);
+    return grantConsent(runtime, threadId, task, signal, chat.reason);
+  }
   if (target && target.kind !== "none") {
     const auto = target.kind === "auto" ? runtime.autoShip!.shipConsent(task, threadId, signal) : null;
     if (auto?.ok) return auto;
@@ -241,7 +263,8 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
  * another chat, an agent, or a message bb says came through its CLI or SDK),
  * and the whole of it an explicit command to ship this task
  * (src/owner-intent.ts): "Ship it" when this task's report is the latest
- * one here, otherwise naming it ("Ship t_ab12cd34").
+ * one here, otherwise naming its id ("Ship t_ab12cd34"); a branch it names
+ * must be the one the task ships to.
  */
 async function explicitChatOk(runtime: Runtime, threadId: string | null | undefined, task: Task): Promise<{ ok: true } | { ok: false; reason: string }> {
   const chat = await runtime.chatApproval(threadId, task);
@@ -252,11 +275,12 @@ async function explicitChatOk(runtime: Runtime, threadId: string | null | undefi
   const seen = chat.latest.preview.replace(/(…|\.\.\.)$/, "").trim();
   if (seen === "" || !origin!.input.trim().startsWith(seen))
     return { ok: false, reason: "the owner's newest message here isn't an explicit OK to ship: it isn't the message that started this turn, so ask them to say it again (\"Ship it\")" };
-  const item = { id: task.id, title: task.title, baseBranch: task.baseBranch };
-  const said = affirmative(origin!.input, "ship", item);
+  const bases = [task.baseBranch, ...task.extraRepos.map((repo) => repo.baseBranch)].filter((base): base is string => typeof base === "string" && base !== "");
+  const said = affirmative(origin!.input, "ship", { id: task.id, title: task.title, bases });
   if (!said.ok) return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id} (${said.reason})` };
-  if (chat.sole !== true && !namesItem(said.command, item))
-    return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id}: other work was reported here since, so "ship it" doesn't say which; they must name it ("Ship ${task.id}")` };
+  // Unless this task's report is the only one in question, only its id says which: not "it", not a title.
+  if (chat.sole !== true && !said.namesId)
+    return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id}: other work was reported here since, so only the task's id says which; they must name it ("Ship ${task.id}")` };
   return { ok: true };
 }
 

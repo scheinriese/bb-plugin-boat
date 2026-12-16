@@ -31,7 +31,7 @@ import { quotaLine } from "./quota.ts";
 import { AGENT_NAME, effectiveRelay, onlyAgent, otherAgent, relayNote } from "./relay.ts";
 import { SIZE_SPECS } from "./memory.ts";
 import { wakeText } from "./sandbox-wake.ts";
-import { shipConsent, shippedEvidence } from "./team/consent.ts";
+import { shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { doctorText, testTaskInput, type SetupStatus } from "./providers/boat/setup.ts";
 import { ALL_SETTINGS, ORCHESTRATOR_EFFORTS, parseSettingText, type SettingKey } from "./settings.ts";
@@ -1049,7 +1049,7 @@ export function buildCli(runtime: Runtime) {
               });
             }
             const result = await service.shipTask(task.id, { keepOpen: options["keep-open"] === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
-              check.failed?.(error instanceof Error ? error.message : String(error));
+              check.failed?.(error instanceof Error ? error.message : String(error), shippedBefore(error));
               throw error;
             });
             check.ran?.(shippedEvidence(result.shipped), result.shipped);
