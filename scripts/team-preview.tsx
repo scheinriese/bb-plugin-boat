@@ -11,7 +11,7 @@ import type { AutoShipEntry, AutoShipState } from "../contract-auto";
 import type { ProjectDto } from "../contract";
 export { heldFixture } from "./team-held-fixture";
 export { shipReadFixture } from "./team-ship-read-fixture";
-import { RETIRED_REPO_WIDE } from "../src/team/stale-asks";
+import { RETIRED_REPO_WIDE, RETIRED_SHIPPED } from "../src/team/stale-asks";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
 import { shipLabels } from "../src/team/ask-labels";
@@ -54,6 +54,7 @@ export const TEAM_PREVIEW_SCENES = [
   "today",
   "today-long-options",
   "today-auto-shipped",
+  "today-chief-shipped",
   "delivery-asking",
   "delivery-starting",
   "delivery-on",
@@ -84,14 +85,15 @@ export const TEAM_PREVIEW_SCENES = [
   "strip",
   "confirm",
   "confirm-retired",
+  "confirm-shipped",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   if (scene.startsWith("delivery-")) return renderDelivery(scene);
   // Today: Your move with every lead's waiting work, Harbormaster's included.
-  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped";
+  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped" || scene === "today-chief-shipped";
   const moves =
     today && !fixture
-      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options", autoShips: scene === "today-auto-shipped" })
+      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options", autoShips: scene === "today-auto-shipped", chiefShips: scene === "today-chief-shipped" })
       : null;
   let now = new Date("2026-11-26T08:00:00Z");
   const engine =
@@ -149,6 +151,26 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       confirmLabel: "Grant 10 ships",
     });
     retiredAskId = engine.retire(ask.id, ask.revision, RETIRED_REPO_WIDE).id;
+  }
+  if (scene === "confirm-shipped") {
+    // Fictional: a lead's ship ask for a task that then shipped another way
+    // (the owner's OK in the chief's chat). Team retires it with its reason.
+    const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+    const ask = engine.createAsk({
+      memberId: lead.id,
+      verb: "Approve",
+      title: "Ship the sticky header to main",
+      unblocks: "Shipping the sticky header",
+      secondary: "Deny",
+      recommendedBecause: "its review approved it and nothing changed since",
+      options: [{ id: "approve", label: "Approve", effect: "Push the sticky header to main. It can't be undone.", tier: "confirm", recommended: true }],
+      scope: { actionClass: "ship", targets: ["t_sticky"], members: [lead.id], uses: 1, expiresAt: "2026-11-27T14:00:00Z" },
+      confirmLabel: "Ship to main",
+    });
+    // As team_create_ask writes it: its button says where the work lands.
+    const labels = shipLabels(ask, [{ project: "Web app", baseBranch: "main" }]);
+    const labelled = labels ? engine.putAsk(engine.store.get("ask", ask.id), labels) : ask;
+    retiredAskId = engine.retire(labelled.id, labelled.revision, RETIRED_SHIPPED).id;
   }
   if (scene === "tray-reconfirm") {
     // Fictional: a ship approval confirmed before taps carried a consent
@@ -339,7 +361,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
         section={
           scene === "confirm"
             ? `ask/${replay.asks.K11.id}`
-            : scene === "confirm-retired"
+            : scene === "confirm-retired" || scene === "confirm-shipped"
               ? `ask/${retiredAskId}`
               : scene === "ask-long-labels" || scene === "confirm-long-labels"
                 ? `ask/${longAskId}`

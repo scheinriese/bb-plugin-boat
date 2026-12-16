@@ -160,7 +160,7 @@ export const LONG_OPTIONS = [
 ];
 export function yourMoveScene(
   until = "14:30",
-  { longOptions = false, autoShips = false }: { longOptions?: boolean; autoShips?: boolean } = {},
+  { longOptions = false, autoShips = false, chiefShips = false }: { longOptions?: boolean; autoShips?: boolean; chiefShips?: boolean } = {},
 ) {
   let now = new Date("2026-11-26T08:00:00Z");
   const engine = new TeamEngine(
@@ -201,6 +201,18 @@ export function yourMoveScene(
             { id: "as_sticky", kind: "shipped" as const, projectId: "web", taskId: "t_sticky", title: "Sticky header on mobile", at: "2026-11-26T14:18:00.000Z", baseBranch: "main", head: "4f2c9a1e".padEnd(40, "0"), prUrl: null, reviewTaskId: "t_rev_sticky", detail: null, orchestratorThreadId: member("Web app lead").homeThreadId },
             { id: "as_footer", kind: "merged" as const, projectId: "docs", taskId: "t_footer", title: "Footer links on every docs page", at: "2026-11-26T13:40:00.000Z", baseBranch: "main", head: "9b1d7c33".padEnd(40, "0"), prUrl: "https://github.com/acme/docs/pull/214", reviewTaskId: "t_rev_footer", detail: null, orchestratorThreadId: member("Docs lead").homeThreadId },
             { id: "as_cart", kind: "failed" as const, projectId: "web", taskId: "t_cart", title: "Cart drawer totals", at: "2026-11-26T14:22:00.000Z", baseBranch: "main", head: null, prUrl: null, reviewTaskId: "t_rev_cart", detail: "Couldn't ship: the push was refused (main moved on). Nothing was pushed.", orchestratorThreadId: member("Web app lead").homeThreadId },
+          ],
+        }
+      : {}),
+    // The owner's OK in the chief's chat (fictional, docs/team/SPEC.md §5.13):
+    // "Ship everything that's reviewed" shipped one task and merged another,
+    // each with Undo, and their tasks raise no Ship or Merge any more.
+    ...(chiefShips
+      ? {
+          tasks: day.tasks!.filter((t) => t.id !== "t_sticky" && t.id !== "t_footer"),
+          autoShips: [
+            { id: "as_sticky", kind: "shipped" as const, by: "chief", projectId: "web", taskId: "t_sticky", title: "Sticky header on mobile", at: "2026-11-26T14:18:00.000Z", baseBranch: "main", head: "4f2c9a1e".padEnd(40, "0"), prUrl: null, reviewTaskId: "t_rev_sticky", detail: null, orchestratorThreadId: member("Web app lead").homeThreadId },
+            { id: "as_footer", kind: "merged" as const, by: "chief", projectId: "docs", taskId: "t_footer", title: "Footer links on every docs page", at: "2026-11-26T14:18:00.000Z", baseBranch: "main", head: "9b1d7c33".padEnd(40, "0"), prUrl: "https://github.com/acme/docs/pull/214", reviewTaskId: "t_rev_footer", detail: null, orchestratorThreadId: member("Docs lead").homeThreadId },
           ],
         }
       : {}),
