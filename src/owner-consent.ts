@@ -48,6 +48,15 @@ export function registerOwnerRpc<C extends PluginRpcContract>(
   bb.rpc.register(contract, wrapped as never);
 }
 
+/**
+ * One UI method in a contract registered with bb.rpc.register alongside
+ * methods that carry no consent (answerDecision in src/rpc.ts). It gets its
+ * OwnerTap exactly as registerOwnerRpc's methods do.
+ */
+export function ownerHandler<I, R>(via: string, handler: (input: I, owner: OwnerTap) => R): (input: I, context?: Context) => R {
+  return (input, context) => handler(input, tap(via, context));
+}
+
 function tap(via: string, context: Context): OwnerTap {
   return {
     consent(subject) {

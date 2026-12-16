@@ -1262,6 +1262,18 @@ reply, confirmed in bb". A held send whose grant has no record shows
 **Confirm again in bb**, never a countdown, since `team_grant_use` would
 refuse it.
 
+**Decision answers.** A Harbormaster decision answered on the overview's
+card, the chat tray or Today's Your move goes through `answerDecision`,
+now a UI handler like `requestShip` (`ownerHandler`): another plugin is
+refused, and the tap mints a record with subject `{kind: "decision",
+decisionId, answer}`, checked right before the answer is sent and named on
+the decision's `decision-answered` event. With Team on, the answer reaches
+the orchestrator labelled `[team · decision answer · <id>] … [/team]`,
+like a Team ask's decision answer: it answers the question, and the chat
+check never counts it as the OK to ship or discard, so a ship it leads to
+goes through the owner's Ship form or a head-bound Team grant. With Team
+off it arrives as before, as the owner's message.
+
 **Older answers.**
 
 - Answers stored as `unverified tap` before this change are relabelled

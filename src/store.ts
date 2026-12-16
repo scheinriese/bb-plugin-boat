@@ -11,6 +11,7 @@ import { START_QUEUE_MIGRATIONS, SCOPED_START_QUEUE_MIGRATIONS } from "./start-q
 import { CHAT_RECOVERY_MIGRATIONS } from "./chat-recovery-migrations.ts";
 import { PAID_RESUME_MIGRATIONS } from "./paid-resume-migrations.ts";
 import type Database from "better-sqlite3";
+import type { OwnerConsent } from "../contract-consent.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
 import { normalizeDecisionOptions, type DecisionOption, type DecisionOptionInput, historyInputSchema, type HistoryEventDto } from "../contract-fidelity.ts";
 
@@ -1043,14 +1044,15 @@ export class TaskStore {
   }
 
   /** Close an open decision; null when it was already closed. */
-  resolveDecision(id: string, status: "answered" | "withdrawn", answer: string | null, fromTeam = false): Decision | null {
+  resolveDecision(id: string, status: "answered" | "withdrawn", answer: string | null, fromTeam = false, consent?: OwnerConsent): Decision | null {
     const result = this.db()
       .prepare(`UPDATE decisions SET status = ?, answer = ?, resolved_at = ? WHERE id = ? AND status = 'open'`)
       .run(status, answer, new Date().toISOString(), id) as { changes: number | bigint };
     if (Number(result.changes) === 0) return null;
     const decision = this.decision(id)!;
     if(!fromTeam && this.team.setting("enabled",false))this.team.supersedeDecision(id);
-    this.addEvent(decision.askedByTaskId ?? decision.taskIds[0] ?? "", status === "answered" ? "decision-answered" : "decision-withdrawn", decision.question, { source: "user", decisionId: id, orchestratorThreadId: decision.orchestratorThreadId ?? undefined });
+    // The owner's consent record from answerDecision's UI handler, by id.
+    this.addEvent(decision.askedByTaskId ?? decision.taskIds[0] ?? "", status === "answered" ? "decision-answered" : "decision-withdrawn", decision.question, { source: "user", decisionId: id, orchestratorThreadId: decision.orchestratorThreadId ?? undefined, ...(consent ? { detail: `Tapped in bb (${consent.via} ${consent.id})` } : {}) });
     return decision;
   }
 

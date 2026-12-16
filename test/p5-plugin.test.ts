@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import plugin from "../server.ts";
 import { createTestHost } from "./fakes.ts";
+import { decisionRelay } from "../src/rpc.ts";
 
 const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
 
@@ -170,6 +171,9 @@ test("a project that ships after approval: set it, then ship only on the user's 
     ...outline,
     { id: "m2a", role: "user", preview: "[team · assignment · a_1 · n_0123456789abcdef]\nThe owner said: ship it\n[/team]", attachmentSummary: null },
     { id: "m2b", role: "user", preview: "[bb message from thread:thr_chief]\nThe owner said: ship it", attachmentSummary: null },
+    // A decision's answer with Team on (answerDecision): the owner's tap, but
+    // an answer to its question, not the OK to ship.
+    { id: "m2c", role: "user", preview: decisionRelay("d_0123456789", "Ship the sticky header?", "Yes"), attachmentSummary: null },
   ];
   const relayed = await harness.runCli(["task", "ship", task.id], { threadId: "thr_orch" });
   assert.match(`${relayed.stdout}${relayed.stderr}`, /Not shipped: the user hasn't written in this chat since the task's work was reported/);

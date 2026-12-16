@@ -46,7 +46,7 @@ import { currentChanges } from "./ship-approval.ts";
 import { DECISION_SEND_MS, holdDecision } from "./decision-answers.ts";
 import { shipRpcContract } from "../contract-ship.ts";
 import { createShipInteractions, parseShipSnapshot, shipSnapshotScript } from "./ship-interaction.ts";
-import { registerOwnerRpc } from "./owner-consent.ts";
+import { assertOwnerConsent, ownerHandler, registerOwnerRpc } from "./owner-consent.ts";
 
 /** Chats that are or were orchestrators (store.orchestratorThreadIds). */
 export interface OrchestratorSets {
@@ -277,6 +277,16 @@ export function registerShipRpc(runtime: Runtime): void {
   registerOwnerRpc(bb, shipRpcContract, {
     requestShip: (input, owner) => refuse(async () => interactions.request(input, (taskId, requestId) => owner.consent({ kind: "task", taskId, action: "ship", requestId }))),
   });
+}
+
+/**
+ * A decision's answer with Team on: labelled like a Team ask's decision
+ * answer (src/team/engine.ts queueDecisionAnswer), so the chat check never
+ * counts it as the owner's OK to ship or discard (runtime.chatApproval). A
+ * relay hand-off still forwards it (it isn't a [boat] notice).
+ */
+export function decisionRelay(id: string, question: string, answer: string): string {
+  return `[team · decision answer · ${id}]\nThe owner tapped this answer in bb. It answers the question only; it isn't the OK to ship or discard: for that, raise a scoped Approve ask.\nQuestion: ${question}\nAnswer: ${answer}\n[/team]`;
 }
 
 export function registerRpc(runtime: Runtime): void {
@@ -1187,19 +1197,29 @@ export function registerRpc(runtime: Runtime): void {
 
     decision: ({ id }) => ({ decision: service.store.decision(id) }),
 
-    answerDecision: ({ id, accept, answer }) =>
+    // A UI handler like the overview's Ship: the overview's card, the chat
+    // tray and Today's Your move answer through it (web/owner-actions.ts).
+    answerDecision: ownerHandler("answerDecision", ({ id, accept, answer }: { id: string; accept: boolean; answer: string | null }, owner) =>
       refuse(async () => {
         const decision = service.store.decision(id);
         if (decision === null) throw new TaskError(`No decision ${id}.`, "not_found");
         if (decision.status !== "open") throw new TaskError(`Decision ${id} is already ${decision.status}.`, "decision_closed");
         const text = accept ? `Go with your recommendation: ${decision.recommendation}` : (answer ?? "").trim();
         if (text === "") throw new TaskError("Write an answer, or accept the recommendation.", "invalid_value");
+        // The owner's tap on this answer (another plugin is refused here).
+        const subject = { kind: "decision" as const, decisionId: id, answer: text };
+        const consent = owner.consent(subject);
         // One answer at a time: a tap on another surface while this one is
         // delivered is refused, so the orchestrator never hears two.
         const release = holdDecision(id);
         if (release === null) throw new TaskError(`Decision ${id} is already being answered.`, "decision_closed");
         try {
-          // The orchestrator hears it like any message from the user, if it's still there.
+          // The orchestrator hears it, if its chat is still there: like any
+          // message from the user with Team off; with Team on, as a labelled
+          // answer, like a Team ask's decision answer (§5.10). That label
+          // keeps it from counting as the chat OK to ship or discard, so a
+          // ship it leads to goes through the owner's Ship or a head-bound
+          // Team grant.
           const deliver = async () => {
             if (!decision.orchestratorThreadId) return false;
             const thread = (await runtime.bb.sdk.threads.get({ threadId: decision.orchestratorThreadId }).catch(() => null)) as {
@@ -1209,10 +1229,12 @@ export function registerRpc(runtime: Runtime): void {
             } | null;
             const record = thread?.thread ?? thread;
             if (!record || record.archivedAt || record.deletedAt) return false;
+            assertOwnerConsent(consent, subject);
+            const labelled = runtime.team?.engine.enabled() === true;
             await runtime.bb.sdk.threads.send({
               threadId: decision.orchestratorThreadId,
               mode: "queue-if-active",
-              input: [{ type: "text", text: `Decision ${decision.id}: ${decision.question}\n${text}`, mentions: [] }],
+              input: [{ type: "text", text: labelled ? decisionRelay(decision.id, decision.question, text) : `Decision ${decision.id}: ${decision.question}\n${text}`, mentions: [] }],
             } as never);
             return true;
           };
@@ -1234,7 +1256,7 @@ export function registerRpc(runtime: Runtime): void {
           ]).finally(() => clearTimeout(timer));
           // Withdrawn or answered elsewhere (boat_resolve, the CLI) while it
           // was sent: say so instead of reporting it answered.
-          if (service.store.resolveDecision(id, "answered", text) === null) {
+          if (service.store.resolveDecision(id, "answered", text, false, consent) === null) {
             runtime.changed();
             const closed = service.store.decision(id)?.status === "answered" ? "answered" : "withdrawn";
             return { ok: false as const, delivered, closed };
@@ -1244,7 +1266,7 @@ export function registerRpc(runtime: Runtime): void {
         } finally {
           release();
         }
-      }),
+      })),
 
     dismissDecision: ({ id }) =>
       refuse(async () => {

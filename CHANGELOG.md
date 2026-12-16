@@ -147,6 +147,12 @@
   bb still can't tell its app from a `bb` CLI client, so an agent with CLI
   access reaches these handlers as the app does, as it always could for the
   overview's Ship (docs/team/SPEC.md §5.11).
+- **A decision answer is your tap too.** Answering a Harbormaster decision on
+  the overview, in the chat tray or in Today's Your move now records your
+  consent like the overview's Ship, and another plugin can't answer for you.
+  With Team on, the orchestrator gets it as a labelled answer: it answers
+  the question but is never the OK to ship or discard, which go through
+  your Ship or a Team approval.
 - **No more "unverified tap".** Receipts say where an answer came from in
   plain words: Tapped in bb, Confirmed in bb or Typed reply. Older taps
   from the app are relabelled once; an older grant without a consent record

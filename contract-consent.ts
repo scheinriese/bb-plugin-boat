@@ -2,13 +2,15 @@ import { z } from "zod";
 
 /**
  * The owner's OK to one guarded action (docs/team/SPEC.md §5.11). One record
- * type for every path: the overview's Ship and Merge, and a Team ask's tap
- * and confirm. The ship and merge guards and team_grant_use all read it.
+ * type for every path: the overview's and Today's Ship and Merge, a Team
+ * ask's tap and confirm, and an answer to a Harbormaster decision. The ship
+ * and merge guards and team_grant_use all read it.
  *
  * The plugin makes one only inside a UI RPC handler (src/owner-consent.ts),
  * the channel bb's app calls when the owner taps or clicks, on the desktop or
  * the phone. Agent tools never get one. It names exactly what the owner chose:
- * an ask at one revision and option, or one task's ship or merge request.
+ * an ask at one revision and option, one task's ship or merge request, or
+ * one decision's answer.
  */
 export const ownerConsentSchema = z.object({
   id: z.string(),
@@ -18,6 +20,8 @@ export const ownerConsentSchema = z.object({
   subject: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("ask"), askId: z.string(), revision: z.number().int(), option: z.string() }),
     z.object({ kind: z.literal("task"), taskId: z.string(), action: z.enum(["ship", "merge"]), requestId: z.string() }),
+    /** A Harbormaster decision's answer, as answerDecision delivers it. Never an OK to ship or discard by itself. */
+    z.object({ kind: z.literal("decision"), decisionId: z.string(), answer: z.string() }),
   ]),
   at: z.string(),
 });

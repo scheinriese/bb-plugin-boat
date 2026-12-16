@@ -9,6 +9,8 @@ import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing"
 import plugin from "../server.ts";
 import { rpcErrorInfo } from "../contract.ts";
 import { createTestHost } from "./fakes.ts";
+import { strictTeamSpawn } from "./team-spawn.ts";
+import { decisionRelay } from "../src/rpc.ts";
 
 const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
 
@@ -662,6 +664,44 @@ test("two near-simultaneous answers to one decision deliver once: the second tap
   fail = false;
   assert.deepEqual(await harness.callRpc("answerDecision", { id: again, accept: false, answer: "No" }), { ok: true, delivered: true });
   assert.equal(sent.at(-1), `Decision ${again}: Ship today?\nNo`);
+});
+
+test("a decision answer is the owner's tap, like the overview's Ship; with Team on it's a labelled answer, never the OK to ship", async (t) => {
+  const { harness } = await setup();
+  t.after(() => harness.lifecycle.dispose());
+  const ask = async (question: string) =>
+    /Decision (d_[0-9a-f]+)/.exec(
+      toolText(await harness.callAgentTool("boat_needs_you", { question, recommendation: "Yes", options: ["Yes", "No"] }, { threadId: "thr_orch" })),
+    )![1]!;
+  const sent: string[] = [];
+  harness.sdk.stub("threads.send", async (args: { input: { text: string }[] }) => {
+    sent.push(args.input[0]!.text);
+    return { ok: true, delivery: "sent", thread: { id: "home-chief" } };
+  });
+  // Another plugin can't answer for the owner: answerDecision is a UI
+  // handler with its own consent record, like requestShip.
+  const first = await ask("Ship the sticky header?");
+  await assert.rejects(
+    harness.behavior.callRpc("answerDecision", { id: first, accept: true, answer: null }, { experimental_caller: { kind: "plugin", pluginId: "other" } } as never),
+    /Only the owner's tap in bb/,
+  );
+  assert.equal(sent.length, 0);
+  assert.equal(((await harness.callRpc("decision", { id: first })) as { decision: { status: string } }).decision.status, "open");
+  // Team off: the orchestrator hears it as before.
+  assert.deepEqual(await harness.callRpc("answerDecision", { id: first, accept: false, answer: "Yes" }), { ok: true, delivered: true });
+  assert.equal(sent.at(-1), `Decision ${first}: Ship the sticky header?\nYes`);
+  // Team on: a labelled answer, like a Team ask's decision answer, which the
+  // chat check skips (test/p5-plugin.test.ts), so a ship needs the owner's
+  // Ship or a head-bound Team grant.
+  harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })));
+  harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: {} }));
+  await harness.callRpc("teamSave", { enabled: true, name: "Nora" });
+  const second = await ask("Ship the footer?");
+  assert.deepEqual(await harness.callRpc("answerDecision", { id: second, accept: false, answer: "Yes" }), { ok: true, delivered: true });
+  const relay = sent.find((text) => text.includes(second))!;
+  assert.equal(relay, decisionRelay(second, "Ship the footer?", "Yes"));
+  assert.match(relay, /^\[team · decision answer · d_[0-9a-f]+\]\n/);
+  assert.match(relay, /isn't the OK to ship or discard/);
 });
 
 test("a send that hangs lets go of its decision after 30 s, and a decision withdrawn during the send isn't reported answered", async (t) => {
