@@ -25,6 +25,8 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-ship-confirm": "09:00",
   "tray-ship-held": "09:00",
   "tray-ship-failed": "09:00",
+  "tray-calm": "15:45",
+  "tray-calm-open": "15:45",
 };
 /** How far past the replayed moment a scene is drawn (a hold 12 s in, a receipt 2 s old). */
 const SCENE_OFFSETS: Record<string, number> = {
@@ -58,6 +60,8 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-ship-held",
   "tray-ship-failed",
   "tray-unreadable-ship",
+  "tray-calm",
+  "tray-calm-open",
   "strip",
   "confirm",
   "confirm-retired",
@@ -94,10 +98,13 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
   const moment = fixture ? Date.parse(fixture.now) : now.getTime() + (SCENE_OFFSETS[scene] ?? 0);
   setTeamClock(() => moment);
   const folded = scene === "tray-folded";
-  (globalThis as { sessionStorage?: unknown }).sessionStorage = {
-    getItem: () => (folded ? "1" : "0"),
+  // tray-calm keeps no stored fold: the tray as it first appears in a chat.
+  const storage = {
+    getItem: () => (scene === "tray-calm" ? null : folded ? "1" : "0"),
     setItem: () => {},
   };
+  (globalThis as { sessionStorage?: unknown }).sessionStorage = storage;
+  (globalThis as { localStorage?: unknown }).localStorage = storage;
   if (scene === "confirm") {
     const a = replay.asks.K11;
     tapAnswer(engine, {
@@ -192,6 +199,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       }
     }
   }
+  if (scene.startsWith("tray-calm")) calmScene(engine);
   if (today)
     engine.store.saveSetting("beforeTeam", [
       {
@@ -355,6 +363,57 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       {scene === "ask-nora" && <script id="team-fixture" type="application/json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ state, moment }).replace(/</g, "\\u003c") }} />}
     </div>,
   );
+}
+
+/**
+ * A busy afternoon in the chief's chat (fictional): eight things wait, two of
+ * them ship asks stored the way older leads wrote them ("Ship", confirmed with
+ * "Apply this action", no recommendation), one of those for work that already
+ * shipped, and a decision whose options are long sentences.
+ */
+function calmScene(engine: TeamEngine) {
+  const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+  const at = engine.at();
+  const ship = (taskId: string, title: string, due: string) =>
+    engine.createAsk({
+      memberId: lead.id,
+      verb: "Approve",
+      title,
+      unblocks: "Shipping the finished work",
+      secondary: "Deny",
+      due,
+      options: [{ id: "approve", label: "Ship", effect: "Push the task's commits to main. It can't be undone.", tier: "confirm" }],
+      scope: { actionClass: "ship", targets: [taskId], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+    });
+  ship("t_checkout", "Ship the checkout rounding fix to main", "2026-11-26T16:30:00Z");
+  ship("t_autoship", "Ship the auto-ship check fix to main", "2026-11-26T15:30:00Z");
+  // The auto-ship check fix shipped at 15:20: its board entry is done.
+  engine.store.put("assignment", {
+    id: "a_nativeautoship", rootId: "a_nativeautoship", parentId: null, depth: 0,
+    origin: { kind: "user", id: "user", source: "Harbormaster task" },
+    requester: lead.id, assignee: lead.id, watchers: [], mode: "work",
+    title: "Fix the auto-ship check", brief: "Fix the auto-ship check", doneWhen: "Task result with evidence and owner review",
+    dedupeKey: null, wallHours: 72, status: "closed", outcome: "done",
+    result: { status: "done", summary: "Shipped", delivered: "Commits on main", evidence: "Shipped 4f2c9a1", files: [], openQuestions: "none" },
+    lastProgress: null, taskIds: ["t_autoship"], decisionIds: [], threadId: lead.homeThreadId,
+    continues: 0, turns: 3, maxTurns: 1000, treeTurnLimit: 1000, waitUntil: null,
+    deadline: "2026-11-29T15:20:00Z", revision: 0, createdAt: "2026-11-26T12:00:00Z", updatedAt: at,
+  });
+  const question = "The build Mac is offline. Where should the Safari check for the pricing page run?";
+  engine.createAsk({
+    memberId: lead.id,
+    threadId: lead.homeThreadId,
+    verb: "Decide",
+    ...nativeAskText({ question, context: "The pricing page is waiting on its Safari screenshots.", shortLabel: "Where should the Safari check run?" }),
+    due: "2026-11-26T17:00:00Z",
+    options: [
+      "Run it with WebKit in Iris's sandbox and attach screenshots of every breakpoint",
+      "Wait for the build Mac to come back online tomorrow morning",
+    ].map((label, i) => ({ id: String(i), ...nativeOption(question, label), tier: "confirm" })),
+    secondary: "Not now",
+    confirmLabel: "Apply this project decision",
+    legacyDecisionId: "d_preview_safari",
+  });
 }
 
 /**
