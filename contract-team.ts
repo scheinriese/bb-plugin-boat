@@ -173,6 +173,12 @@ export const askSchema = askInputSchema.extend({
     "superseded",
   ]),
   answer: answerSchema.nullable(),
+  /**
+   * Why Harbormaster closed it itself, in plain words its card shows (an
+   * approval no answer could make usable: src/team/stale-asks.ts). Null: the
+   * closed state's usual line.
+   */
+  closedReason: z.string().max(400).nullable().default(null),
   /** A ship ask's plugin-read facts, shown on its confirm (shipWorkSchema). */
   work: z.array(shipWorkSchema).nullable().default(null),
   after: z.object({

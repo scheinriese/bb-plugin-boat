@@ -23,6 +23,7 @@ import {
 import { parseOrchestratorProject } from "../projects.ts";
 import { registerOwnerRpc } from "../owner-consent.ts";
 import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
+import { retireStaleAsks } from "./stale-asks.ts";
 import { sameHeads } from "../review-heads.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
@@ -218,6 +219,14 @@ export function createTeamRuntime(runtime: Runtime) {
       if (enabling) engine.store.saveSetting("enabled", true);
       engine.ensureEnabledAt(chief);
       await mirror.sync(chief, members);
+      // After the lead sync: an approval no answer could make usable (an
+      // older repo-wide ship ask, an expired scope, a scope whose members are
+      // all paused or gone) closes with its reason instead of waiting on you.
+      try {
+        retireStaleAsks(runtime, engine);
+      } catch (error) {
+        mirror.problem("ask", "retire", error);
+      }
       try {
         engine.attachAskThreads();
       } catch (error) {
@@ -459,11 +468,14 @@ export function createTeamRuntime(runtime: Runtime) {
           readyNote: null,
         });
       await settle();
+      // Settling may have retired it (stale-asks.ts): answer with the ask as it is now.
+      const current = engine.store.get("ask", result.ask.id);
       // A ship confirm shows the plugin-read facts; a failed read is retried when it opens.
       try {
-        return { ...result, ask: await withShipFacts(result.ask) };
+        const ask = await withShipFacts(current);
+        return { ...result, ask, message: ask.closedReason ?? result.message };
       } catch (error) {
-        return { ...result, message: error instanceof Error ? error.message : String(error) };
+        return { ...result, ask: current, message: error instanceof Error ? error.message : String(error) };
       }
     },
     openAskConfirm: async (input) => {
@@ -471,6 +483,8 @@ export function createTeamRuntime(runtime: Runtime) {
       if (ask.revision !== input.revision || ask.state !== "confirming")
         throw new Error("This ask changed; check it again");
       const shown = await withShipFacts(ask);
+      // Retired instead of read: there's no confirm to open, and its card says why.
+      if (shown.state !== "confirming") throw new Error(shown.closedReason ?? "This ask changed; check it again");
       return engine.openConfirm(shown.id, shown.revision);
     },
     confirmAsk: async (input, owner) => {
@@ -536,8 +550,14 @@ export function createTeamRuntime(runtime: Runtime) {
   });
   /** A ship ask waiting for its confirm (Review asks for pull requests use the merge form). */
   const shipConfirm = (ask: Ask) => ask.scope?.actionClass === SHIP_ACTION && ask.state === "confirming" && !ask.taskId;
-  /** Record the plugin-read ship facts on a confirm that has none yet. */
+  /**
+   * Record the plugin-read ship facts on a confirm that has none yet. An ask
+   * no answer could make usable is retired instead (stale-asks.ts), so its
+   * facts are never read and its confirm never opens.
+   */
   async function withShipFacts(ask: Ask): Promise<Ask> {
+    const [retired] = retireStaleAsks(runtime, engine, [ask]);
+    if (retired) return retired;
     if (!shipConfirm(ask) || ask.work !== null) return ask;
     return engine.recordWork(ask.id, ask.revision, await readShipWork(runtime, ask));
   }

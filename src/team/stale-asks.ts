@@ -1,0 +1,93 @@
+// Stale approvals: scoped asks that wait on the owner although no answer could
+// make a grant anyone can use. They close ("superseded", like a replaced ask)
+// with a plain reason on their card, and leave Your move, the tray and the
+// strip. This only ever closes asks and revokes their grants; it never maps a
+// target onto anything, extends a scope or makes a grant (src/team/consent.ts
+// keeps its rules exactly as they are).
+import type { Ask, Grant, Member } from "../../contract-team.ts";
+import { needsReconfirm } from "../../contract-consent.ts";
+import type { Runtime } from "../runtime.ts";
+import type { TeamEngine } from "./engine.ts";
+import { SHIP_ACTION } from "./consent.ts";
+
+/** A ship ask whose targets aren't Harbormaster tasks: an older repo-wide one ("acme/web:main"). */
+export const RETIRED_REPO_WIDE =
+  "This older repo-wide permission no longer applies. Reviewed work now ships per task, or automatically once you turn on auto-ship in the project's orchestrator chat.";
+/** A scope whose expiry has passed: no answer can make a grant from it. */
+export const RETIRED_EXPIRED =
+  "This permission expired, so it no longer applies. The team asks again if it's still needed.";
+/** Every member the scope names is no longer on the team (a lead replaced by a newer chat, say). */
+export const RETIRED_MEMBER =
+  "The member that asked for this is no longer on the team, so this permission no longer applies.";
+/** Every member the scope names is paused (by you, or by Pause and revoke). */
+export const RETIRED_PAUSED =
+  "The member that asked for this is paused, so this permission no longer applies. Once you resume them, they ask again if it's still needed.";
+
+const WAITING = ["open", "confirming", "verifying"];
+
+export interface StaleAskFacts {
+  /** Harbormaster has this task. */
+  task: (id: string) => boolean;
+  member: (id: string) => Pick<Member, "status" | "pauseRequested"> | undefined;
+  grants: readonly Pick<Grant, "askId" | "status" | "consent">[];
+  now: number;
+}
+
+/**
+ * Why a scoped ask that waits on the owner can't make a usable grant, or
+ * null if it can. It waits while it's open, confirming or verifying, or
+ * answered with an older grant to confirm again (the tray shows those). A
+ * ship or merge in its hold is left to finish or refuse on its own.
+ *
+ * - A `ship` scope with a target that isn't a Harbormaster task: an older
+ *   repo-wide ask. The ship guard only matches a task id (findGuardGrant).
+ * - A scope whose expiry has passed: applying an answer refuses it.
+ * - A scope whose members are all inactive: paused, archived or gone, as the
+ *   ship guard reads them (status not active, or a pause requested).
+ */
+export function staleAskReason(ask: Ask, facts: StaleAskFacts): string | null {
+  const scope = ask.scope;
+  if (!scope || ask.after.heldUntil) return null;
+  if (!WAITING.includes(ask.state) && !needsReconfirm(ask, facts.grants)) return null;
+  if (scope.actionClass === SHIP_ACTION && !ask.taskId && scope.targets.some((target) => !facts.task(target))) return RETIRED_REPO_WIDE;
+  // Times compare parsed: a scope's expiry keeps the format the asking agent wrote.
+  if (!(Date.parse(scope.expiresAt) > facts.now)) return RETIRED_EXPIRED;
+  const members = scope.members.map((id) => facts.member(id));
+  if (members.every((m) => !m || m.status !== "active" || m.pauseRequested))
+    return members.some((m) => m && m.status !== "archived") ? RETIRED_PAUSED : RETIRED_MEMBER;
+  return null;
+}
+
+/**
+ * Retire each ask staleAskReason names: Team runs it each time it prepares,
+ * after the lead sync (an ask that can move to its project's new lead moves
+ * first), and before a ship confirm reads its facts. Returns the retired asks.
+ */
+export function retireStaleAsks(runtime: Pick<Runtime, "service">, engine: TeamEngine, asks: readonly Ask[] = engine.store.waitingScopedAsks()): Ask[] {
+  if (!asks.some((ask) => ask.scope)) return [];
+  // Only what these asks name: their members by id, and grants only for an answered one.
+  const members = new Map<string, Member | undefined>();
+  let grants: Grant[] | null = null;
+  const facts: StaleAskFacts = {
+    task: (id) => runtime.service.store.get(id) !== null,
+    member: (id) => {
+      if (!members.has(id))
+        try {
+          members.set(id, engine.store.get("member", id));
+        } catch {
+          members.set(id, undefined);
+        }
+      return members.get(id);
+    },
+    get grants() {
+      return (grants ??= engine.store.list("grant"));
+    },
+    now: engine.now().getTime(),
+  };
+  const retired: Ask[] = [];
+  for (const ask of asks) {
+    const reason = staleAskReason(ask, facts);
+    if (reason) retired.push(engine.retire(ask.id, ask.revision, reason));
+  }
+  return retired;
+}

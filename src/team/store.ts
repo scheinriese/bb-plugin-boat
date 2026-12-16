@@ -115,6 +115,33 @@ export class TeamStore {
         this.onInvalid?.("ask", row.id, error);
       }
   }
+  /**
+   * Scoped asks that may still wait on the owner: open, confirming or
+   * verifying, or answered with a grant still active (an older one may need
+   * confirming again). Read apart from list("ask") so each prepare's
+   * steady state reads every kind once; src/team/stale-asks.ts decides.
+   */
+  waitingScopedAsks(): Records["ask"][] {
+    const rows = this.db()
+      .prepare(
+        `SELECT a.id,a.body FROM team_records a WHERE a.kind='ask' AND json_valid(a.body)
+          AND json_type(a.body,'$.scope')='object'
+          AND (json_extract(a.body,'$.state') IN ('open','confirming','verifying')
+            OR (json_extract(a.body,'$.state')='answered' AND EXISTS (
+              SELECT 1 FROM team_records g WHERE g.kind='grant' AND json_valid(g.body)
+                AND json_extract(g.body,'$.askId')=a.id AND json_extract(g.body,'$.status')='active')))
+          ORDER BY a.rowid`,
+      )
+      .all() as { id: string; body: string }[];
+    const asks: Records["ask"][] = [];
+    for (const row of rows)
+      try {
+        asks.push(askSchema.parse(JSON.parse(row.body)));
+      } catch (error) {
+        this.onInvalid?.("ask", row.id, error);
+      }
+    return asks;
+  }
   get<K extends keyof Records>(kind: K, id: string): Records[K] {
     const row = this.db()
       .prepare("SELECT body FROM team_records WHERE kind=? AND id=?")

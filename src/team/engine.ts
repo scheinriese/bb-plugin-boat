@@ -865,6 +865,7 @@ export class TeamEngine {
           : "contained",
         state: "open",
         answer: null,
+        closedReason: null,
         work: null,
         after: {
           ranAt: null,
@@ -1169,6 +1170,48 @@ export class TeamEngine {
     if (a.revision !== revision || a.state !== "confirming")
       throw new Error("This ask changed; check it again");
     return this.putAsk(a, { work });
+  }
+  /**
+   * Close an ask that waits on the owner although nothing can act on it any
+   * more (src/team/stale-asks.ts), as a replaced ask is closed (superseded),
+   * with the plain reason its card shows. It makes no grant and spends
+   * nothing: a confirm that was open closes with it, and a grant of its that
+   * is still active is revoked with its uses left. The event keeps what the
+   * ask was. Never during a ship's or merge's hold.
+   */
+  retire(askId: string, revision: number, reason: string) {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      if (
+        a.revision !== revision ||
+        a.after.heldUntil ||
+        !["open", "confirming", "verifying", "answered"].includes(a.state)
+      )
+        throw new Error("This ask changed; check it again");
+      const at = this.at();
+      const grants = this.store
+        .list("grant")
+        .filter((g) => g.askId === a.id && g.status === "active");
+      for (const g of grants)
+        this.store.put(
+          "grant",
+          { ...g, status: "revoked", revision: g.revision + 1, updatedAt: at },
+          g.revision,
+        );
+      this.store.event(a.id, "retired", "Harbormaster", at, {
+        reason,
+        state: a.state,
+        answer: a.answer,
+        scope: a.scope,
+        grants: grants.map((g) => g.id),
+      });
+      return this.putAsk(a, {
+        state: "superseded",
+        closedReason: reason,
+        after: { ...a.after, revocable: false },
+      });
+    });
   }
   cancelConfirm(askId: string, revision: number) {
     this.requireEnabled();
