@@ -41,7 +41,8 @@ function useMenuItems(): Item[] {
 }
 
 // ------------------------------------------------------------- the pane
-const segment = { threadId: THREAD, projectId: PROJECT_ID, environment: null, segments: [], onToggle() {} };
+// toggleRef and collapseRef are required from SDK 0.6.205 on; a spread passes them on older SDKs too.
+const segment = { threadId: THREAD, projectId: PROJECT_ID, environment: null, segments: [], onToggle() {}, toggleRef() {}, collapseRef() {} };
 
 function Pane({ expanded, menu }: { expanded: boolean; menu?: ReactNode }) {
   return (
