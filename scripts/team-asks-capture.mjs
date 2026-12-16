@@ -39,6 +39,12 @@ try {
     ["tray", 390, "dark", false],
     ["strip", 390, "dark", false],
     ["today", 1600, "dark", false],
+    // The calm tray: folded to one line by default, and opened, with long labels on a phone.
+    ["tray-calm", 1600, "dark", false],
+    ["tray-calm", 390, "light", false],
+    ["tray-calm-open", 1600, "light", false],
+    ["tray-calm-open", 390, "dark", false],
+    ["tray-calm-open", 390, "light", false],
   ];
   for (const [scene, width, theme, card] of shots) {
     await page.setViewportSize({ width, height: width > 800 ? 1000 : 844 });
@@ -51,7 +57,7 @@ try {
       const style = (el) => (el ? getComputedStyle(el) : null);
       const tray = document.querySelector(".team-ask-tray");
       const strip = document.querySelector(".team-ask-strip");
-      const head = document.querySelector(".team-tray-head");
+      const head = document.querySelector(".team-tray-toggle");
       const row = document.querySelector(".team-ask-tray .team-ask[data-state='open']");
       const title = row?.querySelector("h3");
       const button = row?.querySelector(".team-actions button");
@@ -94,6 +100,13 @@ try {
             : null,
         },
         composerVisible: composer ? box(composer).bottom <= innerHeight + 1 && box(composer).height > 40 : null,
+        // A label is never cut: no button scrolls its text or runs past its surface.
+        clipped: [...document.querySelectorAll(".team-ask-tray .team-actions button, .team-ask-strip .team-actions button")]
+          .filter((b) => {
+            const surface = box(b.closest(".team-ask-tray, .team-ask-strip"));
+            return b.scrollWidth > b.clientWidth + 1 || box(b).right > surface.right + 0.5;
+          })
+          .map((b) => b.textContent),
         trayText: tray?.textContent ?? "",
       };
     });
@@ -101,6 +114,7 @@ try {
     await page.screenshot({ path: join(output, `${name}.png`), fullPage: false });
     results.push({ name, ...facts });
     assert.ok(facts.overflow <= 1, `${name}: no horizontal overflow`);
+    assert.deepEqual(facts.clipped, [], `${name}: every button shows its whole label`);
     assert.equal(facts.cardTeam, 0, `${name}: nothing Team in the context card`);
     if (scene.startsWith("tray")) {
       assert.equal(facts.trays, 1, `${name}: exactly one tray`);
@@ -108,21 +122,24 @@ try {
       assert.ok(facts.tray.width <= 720.5, `${name}: tray within the 720 px column`);
       assert.equal(facts.tray.radius, "10px");
       assert.ok(facts.tray.rows <= 3, `${name}: at most three rows`);
-      // 10 + 16 + 10, plus the hairline under it while unfolded (Paper: 601–636, line at 637).
-      assert.equal(facts.head.height, scene === "tray-folded" ? 36 : 37, `${name}: 36 px header`);
+      // 10 + 16 + 10: one line (a recommendation may wrap to a second on a phone).
+      if (width > 800) assert.equal(facts.head.height, 36, `${name}: 36 px header`);
       assert.equal(facts.head.padding, "10px 14px");
       if (facts.row) {
         assert.equal(facts.row.padding, "12px 14px");
         assert.equal(facts.row.title, "13px/18px 500");
         assert.equal(facts.row.face, 20);
-        assert.match(facts.row.button, /^12px\/16px 5px 12px r6px h(26|28)$/, `${name}: 26 px primary, 28 px secondary`);
+        if (width > 800) assert.match(facts.row.button, /^12px\/16px 5px 12px r6px h(26|28)$/, `${name}: 26 px primary, 28 px secondary`);
+        else assert.match(facts.row.button, /^13px\/16px 8px 14px r6px h(3[6-9]|[4-9]\d)$/, `${name}: phone targets at least 36 px`);
       }
       if (theme === "dark") {
         assert.equal(facts.tray.background, "rgb(24, 24, 24)");
         assert.equal(facts.tray.border, "rgb(49, 49, 49)");
       }
       if (scene === "tray-many") assert.ok(facts.tray.showAll, "Show all after three");
-      if (scene === "tray-folded") assert.equal(facts.tray.rows, 0);
+      if (scene === "tray-folded" || scene === "tray-calm") assert.equal(facts.tray.rows, 0, `${name}: folded to one line`);
+      if (scene === "tray-calm") assert.match(facts.trayText, /7 things could use you· Nora recommends: Ship to Web app main/);
+      if (scene === "tray-calm-open") assert.doesNotMatch(facts.trayText, /auto-ship check fix/, `${name}: shipped work left the tray`);
       // The steps that replace a typed approval (SPEC §5.10, §5.11).
       const says = {
         "tray-reconfirm": /Confirm again in bb/,

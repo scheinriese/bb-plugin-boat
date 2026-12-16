@@ -13,7 +13,8 @@ export { heldFixture } from "./team-held-fixture";
 export { shipReadFixture } from "./team-ship-read-fixture";
 import { RETIRED_REPO_WIDE } from "../src/team/stale-asks";
 import type { TeamState } from "../contract-team";
-import { nativeAskText, nativeOption } from "../src/team/native-ask";
+import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
+import { shipLabels } from "../src/team/ask-labels";
 import { tapAnswer, tapConfirm } from "../test/owner-tap";
 const TRAY_MOMENTS: Record<string, string> = {
   "tray-0900": "09:00",
@@ -369,7 +370,10 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
  * A busy afternoon in the chief's chat (fictional): eight things wait, two of
  * them ship asks stored the way older leads wrote them ("Ship", confirmed with
  * "Apply this action", no recommendation), one of those for work that already
- * shipped, and a decision whose options are long sentences.
+ * shipped, and a decision whose options are long sentences. Team then does
+ * what it does when it prepares: open ship asks say where the work lands, the
+ * adopted decision carries its orchestrator's recommendation, and the chief
+ * recommends on the older ship ask (team_recommend).
  */
 function calmScene(engine: TeamEngine) {
   const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
@@ -385,8 +389,15 @@ function calmScene(engine: TeamEngine) {
       options: [{ id: "approve", label: "Ship", effect: "Push the task's commits to main. It can't be undone.", tier: "confirm" }],
       scope: { actionClass: "ship", targets: [taskId], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
     });
-  ship("t_checkout", "Ship the checkout rounding fix to main", "2026-11-26T16:30:00Z");
-  ship("t_autoship", "Ship the auto-ship check fix to main", "2026-11-26T15:30:00Z");
+  const checkout = ship("t_checkout", "Ship the checkout rounding fix to main", "2026-11-26T16:30:00Z");
+  const autoship = ship("t_autoship", "Ship the auto-ship check fix to main", "2026-11-26T15:30:00Z");
+  // src/team/runtime.ts relabels open ship asks once (src/team/ask-labels.ts).
+  for (const ask of [checkout, autoship]) {
+    const labels = shipLabels(ask, [{ project: "Web app", baseBranch: "main" }]);
+    if (labels) engine.putAsk(engine.store.get("ask", ask.id), labels);
+  }
+  const chief = engine.chief()!;
+  engine.recommend(checkout.id, chief.id, "approve", "its review approved it and nothing changed since");
   // The auto-ship check fix shipped at 15:20: its board entry is done.
   engine.store.put("assignment", {
     id: "a_nativeautoship", rootId: "a_nativeautoship", parentId: null, depth: 0,
@@ -400,16 +411,28 @@ function calmScene(engine: TeamEngine) {
     deadline: "2026-11-29T15:20:00Z", revision: 0, createdAt: "2026-11-26T12:00:00Z", updatedAt: at,
   });
   const question = "The build Mac is offline. Where should the Safari check for the pricing page run?";
+  const options = [
+    "Run it with WebKit in Iris's sandbox and attach screenshots of every breakpoint",
+    "Wait for the build Mac to come back online tomorrow morning",
+  ];
+  // The orchestrator's recommendation, as src/team/mirror.ts adopts it.
+  const recommendation = nativeRecommendation({
+    options,
+    recommendation: `${options[0]}: the release is tomorrow and WebKit catches the same layout bugs`,
+  });
   engine.createAsk({
     memberId: lead.id,
     threadId: lead.homeThreadId,
     verb: "Decide",
     ...nativeAskText({ question, context: "The pricing page is waiting on its Safari screenshots.", shortLabel: "Where should the Safari check run?" }),
     due: "2026-11-26T17:00:00Z",
-    options: [
-      "Run it with WebKit in Iris's sandbox and attach screenshots of every breakpoint",
-      "Wait for the build Mac to come back online tomorrow morning",
-    ].map((label, i) => ({ id: String(i), ...nativeOption(question, label), tier: "confirm" })),
+    options: options.map((label, i) => ({
+      id: String(i),
+      ...nativeOption(question, label),
+      tier: "confirm",
+      recommended: recommendation?.index === i,
+    })),
+    recommendedBecause: recommendation?.because ?? "",
     secondary: "Not now",
     confirmLabel: "Apply this project decision",
     legacyDecisionId: "d_preview_safari",
