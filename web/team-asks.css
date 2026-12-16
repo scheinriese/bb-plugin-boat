@@ -72,41 +72,61 @@
   border-radius: 10px;
   overflow: hidden;
 }
-.team-tray-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
+/* The calm head: one line, the whole of it a button that folds the tray.
+   "3 things could use you · Nora recommends: …" in neutral ink; the dot
+   turns amber only when something waiting is overdue. */
+.team-ask-tray .team-tray-head {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
 }
 .team-ask-tray:not([data-folded]) .team-tray-head {
   border-bottom: 1px solid var(--tt-hairline);
 }
-.team-ask-tray .team-tray-head h2 {
-  font-size: 12px;
-  line-height: 16px;
+.team-ask-tray .team-tray-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  font: inherit;
+  text-align: left;
+  color: var(--tt-ink);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.team-ask-tray .team-tray-toggle:hover {
+  background: var(--tt-hover);
+}
+.team-ask-tray .team-dot:not([data-overdue]) {
+  background: var(--tt-meta);
+}
+.team-ask-tray .team-tray-toggle .team-dot {
+  margin-top: 5px;
+}
+.team-tray-count {
+  flex-shrink: 0;
   font-weight: 500;
-  color: var(--tt-amber);
   white-space: nowrap;
 }
+/* The recommendation wraps on a narrow pane rather than being cut. */
 .team-tray-hint {
   flex: 1;
   min-width: 0;
   color: var(--tt-meta);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
-.team-ask-tray .team-tray-fold {
+.team-tray-chevron {
+  flex-shrink: 0;
+  margin: 1px 0 0 auto;
   color: var(--tt-secondary);
-  font-size: 12px;
-  line-height: 16px;
-  padding: 0;
-  background: none;
-  border: 0;
-  border-radius: 4px;
-  cursor: pointer;
+  transition: transform 150ms ease;
 }
-.team-ask-tray .team-tray-fold:hover,
+.team-ask-tray:not([data-folded]) .team-tray-chevron {
+  transform: rotate(90deg);
+}
 .team-ask-tray .team-tray-all:hover {
   color: var(--tt-ink);
 }
@@ -228,7 +248,10 @@
   margin: 0;
 }
 .team-ask-tray .team-recommends {
-  color: var(--tt-meta);
+  color: var(--tt-secondary);
+}
+.team-ask-tray .team-recommends + .team-actions {
+  margin-top: 6px;
 }
 .team-ask-tray .team-notice {
   color: var(--tt-meta);
@@ -243,10 +266,13 @@
   align-items: center;
   gap: 8px;
 }
+/* A label is never cut: a long one wraps to a second line inside its button,
+   and the button never grows past its row. */
 .team-ask-tray .team-actions button,
 .team-ask-strip .team-actions button {
   height: auto;
   min-height: 0;
+  max-width: 100%;
   padding: 5px 12px;
   border-radius: 6px;
   border: 1px solid transparent;
@@ -257,6 +283,9 @@
   color: var(--tt-ink);
   background: transparent;
   box-shadow: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 /* Paper: the primary fill is 26 px (no border), a secondary 28 px with its border. */
 .team-ask-tray .team-actions button[data-kind="primary"],
@@ -484,12 +513,29 @@
 .team-strip-meta[data-overdue] {
   color: var(--tt-amber);
 }
+/* Buttons sit beside the ask while they fit beside 200 px of it, else under it. */
+.team-strip-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.team-strip-text {
+  flex: 1 1 200px;
+}
 .team-ask-strip .team-actions {
   position: static;
   margin: 0;
   padding: 0;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.team-strip-recommends {
+  margin: 0;
+  padding: 0 12px 8px 28px;
+  color: var(--tt-secondary);
+  font-size: 12px;
+  line-height: 16px;
 }
 /* Small (strip only): 22 px, primary 3 × 10, secondary 2 × 10 inside its border. */
 .team-ask-strip .team-actions[data-size="small"] button {
@@ -536,7 +582,7 @@
   outline: 2px solid var(--ring, #7aa7ff);
   outline-offset: 2px;
 }
-.team-ask-tray :is(.team-tray-all, .team-next):focus-visible {
+.team-ask-tray :is(.team-tray-all, .team-next, .team-tray-toggle):focus-visible {
   outline-offset: -2px;
 }
 /* A held send's Cancel keeps its own link-coloured ring. */
@@ -585,6 +631,24 @@
   .team-ask-tray .team-recommends {
     margin-left: 0;
   }
+  /* Three cards with wrapped labels can outgrow a phone: they scroll inside
+     the tray (half the screen at most, keyboard open or not) so the
+     composer below stays on screen. */
+  .team-ask-tray .team-tray-rows {
+    max-height: 50vh;
+    max-height: 50dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  /* Phone: taller targets, still wrapping instead of cutting. */
+  .team-ask-tray .team-actions button {
+    min-height: 36px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+  .team-strip-recommends {
+    padding-left: 12px;
+  }
 }
 
 /* The hold is still text, including with reduced motion; Cancel never shrinks. */
@@ -605,6 +669,7 @@
   border-radius: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
+  .team-tray-chevron,
   .team-tray-held,
   .team-receipt-row {
     animation: none;

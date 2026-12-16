@@ -11,8 +11,10 @@ import { memoryStore } from "./fakes.ts";
 import { TeamEngine } from "../src/team/engine.ts";
 import { replayDay } from "./fixtures/team-day.ts";
 import { tapAnswer, tapConfirm } from "./owner-tap.ts";
-import type { TeamState } from "../contract-team.ts";
+import type { Ask, TeamState } from "../contract-team.ts";
 import {
+  askWorkDone,
+  confirmButtonLabel,
   askerAvatar,
   askFullText,
   askMeta,
@@ -59,8 +61,9 @@ const render = (await import(
     state: TeamState | undefined,
     threadId: string,
     now: number,
+    fold?: Record<string, string> | null,
   ): string;
-  renderTray(state: TeamState, now: number): string;
+  renderTray(state: TeamState, now: number, fold?: Record<string, string> | null): string;
   renderStrip(state: TeamState, threadId: string, now: number): string;
   navigations: string[];
 };
@@ -194,7 +197,7 @@ test("the tray shows 0, 1, 3 or many asks as designed: hidden, one row, three ro
   assert.doesNotMatch(three, /Show all/);
   const many = render.renderTray(withAsks(24), now);
   assert.equal(rows(many), 3, "20 or more: the first 3");
-  assert.equal(once(many, ">Show all</button>"), 1);
+  assert.equal(once(many, ">Show all · 21 more</button>"), 1);
   assert.doesNotMatch(many, /Check item 4\b/, "the fourth ask waits in Today");
 });
 
@@ -219,23 +222,25 @@ test("tray order: overdue first, then soonest due, then Confirm before Contained
   assert.ok(sorted.length > 0);
 });
 
-test("folded shows the header only, and the composer below stays reachable", () => {
-  const store = new Map<string, string>([["boat.team.trayFolded", "1"]]);
-  const previous = (globalThis as { sessionStorage?: unknown }).sessionStorage;
-  (globalThis as { sessionStorage?: unknown }).sessionStorage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => store.set(k, v),
-  };
-  try {
-    const html = render.renderTray(withAsks(5), at("09:00"));
-    assert.equal(rows(html), 0);
-    assert.match(html, /aria-expanded="false"[^>]*>Unfold</);
-    assert.match(html, /Waiting on you/);
-  } finally {
-    (globalThis as { sessionStorage?: unknown }).sessionStorage = previous;
-  }
-  const open = render.renderTray(withAsks(5), at("09:00"));
-  assert.match(open, /aria-expanded="true"[^>]*>Fold</);
+test("the tray starts folded to one line, and keeps each chat's fold", () => {
+  const state = withAsks(5);
+  // Nothing stored for the chief's chat: folded, a count and nothing else.
+  const html = render.renderTray(state, at("09:00"), {});
+  assert.equal(rows(html), 0);
+  assert.match(html, /<button type="button" class="team-tray-toggle" aria-expanded="false"/, "the line itself unfolds it");
+  assert.match(html, /5 things could use you/);
+  assert.match(html, /aria-label="Waiting on you"/);
+  assert.doesNotMatch(html, /Show all|team-actions/);
+  // Opened in this chat: the rows, at most three, and the fold is kept per chat.
+  const open = render.renderTray(state, at("09:00"), { "boat.team.trayFolded:home-chief": "0" });
+  assert.equal(rows(open), 3);
+  assert.match(open, /aria-expanded="true"/);
+  assert.match(open, /5 things could use you<\/span><span class="team-tray-hint">· most urgent first/);
+  const elsewhere = render.renderTray(state, at("09:00"), { "boat.team.trayFolded:another-chat": "0" });
+  assert.equal(rows(elsewhere), 0, "another chat's fold isn't this one's");
+  assert.equal(render.renderTray(state, at("09:00"), { "boat.team.trayFolded:home-chief": "1" }).match(/team-ask"/g), null);
+  // One thing: singular.
+  assert.match(render.renderTray(withAsks(1), at("09:00"), {}), /1 thing could use you/);
 });
 
 test("Fold, Show all and the row buttons show a focus ring for keyboard focus only, never after a click", () => {
@@ -255,10 +260,9 @@ test("Fold, Show all and the row buttons show a focus ring for keyboard focus on
     /\.team-ask-tray \.team-send-cancel:focus-visible,\n\.team-ask-strip \.team-send-cancel:focus-visible \{\n  outline-color: var\(--tt-link\);\n  outline-offset: 3px;\n\}/,
     "a held send's Cancel keeps its own link-coloured ring inside the tray",
   );
-  const fold = css.slice(css.indexOf(".team-ask-tray .team-tray-fold {"));
-  assert.match(fold.slice(0, fold.indexOf("}")), /border-radius: 4px;/, "a rounded ring, not a square one");
+  assert.match(css, /\.team-ask-tray :is\(\.team-tray-all, \.team-next, \.team-tray-toggle\):focus-visible \{\n  outline-offset: -2px;\n\}/, "the full-width line keeps its ring inside the tray");
   const html = render.renderTray(withAsks(4), at("09:00"));
-  assert.match(html, /<button type="button" class="team-tray-fold" aria-expanded="true">Fold<\/button>/, "Fold stays a real, focusable button");
+  assert.match(html, /<button type="button" class="team-tray-toggle" aria-expanded="true"/, "the fold stays a real, focusable button");
 });
 
 test("each row wears its asker's own face, a specific meta line and the full title", () => {
@@ -695,7 +699,7 @@ test("tray and strip redlines match the handoff tokens in dark and light", () =>
     assert.match(light, new RegExp(`--tt-${token}: ${hex};`), `light ${token}`);
   assert.match(css, /\n\.team-ask-tray,\n\.team-ask-strip \{\n  width: 100%;\n  max-width: 720px;/);
   assert.match(block(".team-ask-tray"), /border-radius: 10px;/);
-  assert.match(block(".team-tray-head"), /gap: 8px;\s*padding: 10px 14px;/);
+  assert.match(block(".team-ask-tray .team-tray-toggle"), /gap: 8px;\s*width: 100%;\s*padding: 10px 14px;/);
   assert.match(block(".team-ask-tray .team-ask"), /padding: 12px 14px;/);
   assert.match(block(".team-ask-tray .team-ask-heading"), /gap: 10px;/);
   assert.match(block(".team-ask-tray .team-ask h3"), /font-size: 13px;\s*line-height: 18px;\s*font-weight: 500;/);
@@ -704,6 +708,11 @@ test("tray and strip redlines match the handoff tokens in dark and light", () =>
   assert.match(block(".team-strip-row"), /gap: 10px;\s*min-height: 34px;\s*padding: 0 6px 0 12px;/);
   assert.match(css, /@media \(max-width: 560px\)[\s\S]*\.team-strip-row \{\s*flex-wrap: wrap;/, "narrow panes wrap the strip instead of pushing buttons off-screen");
   assert.doesNotMatch(block(".team-ask-tray"), /max-height|overflow-y/, "bounded by three rows, not a scroll box over the composer");
+  assert.match(
+    css,
+    /@media \(max-width: 560px\)[\s\S]*\.team-ask-tray \.team-tray-rows \{\s*max-height: 50vh;\s*max-height: 50dvh;\s*overflow-y: auto;/,
+    "on a phone, three cards with wrapped labels scroll inside the tray and the composer stays on screen",
+  );
 });
 
 
@@ -724,4 +733,149 @@ test("a confirming Team merge hands off from tray and strip without rendering PR
   assert.match(render.renderTray(receipt, at("14:31") + 2000), /merged 14:31 · can&#x27;t be undone/);
   assert.match(render.renderStrip(receipt, merge.threadId!, at("14:31") + 2000), /merged 14:31/);
   assert.doesNotMatch(render.renderStrip(receipt, merge.threadId!, at("14:31") + 11000), /merged 14:31/);
+});
+
+/**
+ * A calm-tray afternoon (fictional): the web lead's ship ask with its
+ * recommendation, an older ship ask for work that already shipped, and an
+ * older Decide ask with no recommendation of its own.
+ */
+function calmTeam() {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
+  const chief = engine.home(engine.enable(), "home-chief");
+  const lead = engine.saveMember(
+    engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" }),
+    { name: "Web app lead", kind: "project-lead" },
+  );
+  const scope = (task: string) => ({ actionClass: "ship", targets: [task], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" });
+  const ship = engine.createAsk({
+    memberId: lead.id, verb: "Approve", title: "Ship the checkout rounding fix to main", unblocks: "Shipping the checkout fix",
+    secondary: "Deny", due: "2026-11-26T11:00:00Z",
+    options: [{ id: "approve", label: "Ship to Web app main", effect: "Push the task's commits to main.", tier: "confirm", recommended: true }],
+    recommendedBecause: "its review approved it and nothing changed since",
+    scope: scope("t_checkout"), confirmLabel: "Ship to Web app main",
+  });
+  const shipped = engine.createAsk({
+    memberId: lead.id, verb: "Approve", title: "Ship the auto-ship check fix to main", unblocks: "Shipping the fix",
+    secondary: "Deny", due: "2026-11-26T08:30:00Z",
+    options: [{ id: "approve", label: "Ship", effect: "Push the task's commits to main.", tier: "confirm" }],
+    scope: scope("t_autoship"),
+  });
+  // Its board entry: the task shipped, so the entry is done (src/team/mirror.ts).
+  const entry = (id: string, task: string, status: "closed" | "running") =>
+    engine.store.put("assignment", {
+      id, rootId: id, parentId: null, depth: 0, origin: { kind: "user", id: "user", source: "Harbormaster task" },
+      requester: lead.id, assignee: lead.id, watchers: [], mode: "work", title: task, brief: task, doneWhen: "",
+      dedupeKey: null, wallHours: 72, status, outcome: status === "closed" ? "done" : null, result: null, lastProgress: null,
+      taskIds: [task], decisionIds: [], threadId: lead.homeThreadId, continues: 0, turns: 1, maxTurns: 1000, treeTurnLimit: 1000,
+      waitUntil: null, deadline: "2026-11-29T09:00:00Z", revision: 0, createdAt: "2026-11-26T08:00:00Z", updatedAt: "2026-11-26T08:50:00Z",
+    });
+  entry("a_nativeautoship", "t_autoship", "closed");
+  entry("a_nativecheckout", "t_checkout", "running");
+  const layout = engine.createAsk({
+    memberId: lead.id, verb: "Decide", title: "Pick a pricing page layout", unblocks: "Building the pricing page",
+    secondary: "Not now", due: "2026-11-26T12:00:00Z",
+    options: [
+      { id: "cards", label: "Three cards side by side, each with its own monthly and yearly price", effect: "Cards", tier: "contained" },
+      { id: "table", label: "One comparison table", effect: "Table", tier: "contained" },
+    ],
+  });
+  return { engine, chief, lead, ship, shipped, layout, state: () => engine.state() };
+}
+
+test("the recommended option is the one primary button, with Recommended: … because … on the card; nothing is cut", () => {
+  const t = calmTeam();
+  const html = render.renderTray(t.state(), at("09:00"));
+  const card = (title: string) => {
+    const start = html.indexOf(`<span class="team-ask-title">${title}</span>`);
+    assert.ok(start >= 0, title);
+    return html.slice(start, html.indexOf("</article>", start));
+  };
+  const ship = card("Ship the checkout rounding fix to main");
+  assert.match(ship, /<p class="team-recommends">Recommended: Ship to Web app main because its review approved it and nothing changed since<\/p>/);
+  assert.match(ship, /data-kind="primary" data-recommended=""[^>]*>Ship to Web app main<span[^>]*data-icon="Lock"/, "primary, whole, with its lock");
+  assert.match(ship, /data-kind="secondary"[^>]*>Deny</);
+  assert.doesNotMatch(ship, /…|★/, "no ellipsis or star added to any label");
+  // A Decide ask without a recommendation favours nothing and shows no line;
+  // its long option is whole in the markup (the CSS wraps it).
+  const layout = card("Pick a pricing page layout");
+  assert.doesNotMatch(layout, /data-kind="primary"|team-recommends/);
+  assert.ok(layout.includes(">Three cards side by side, each with its own monthly and yearly price</button>"));
+  // The chief records one: it shows as the chief's, and its option is primary.
+  t.engine.recommend(t.layout.id, t.chief.id, "table", "the prices compare side by side");
+  const recommended = render.renderTray(t.state(), at("09:00"));
+  const start = recommended.indexOf('<span class="team-ask-title">Pick a pricing page layout</span>');
+  const after = recommended.slice(start, recommended.indexOf("</article>", start));
+  assert.match(after, /Recommended by Nora: One comparison table because the prices compare side by side/);
+  assert.match(after, /data-kind="primary" data-recommended=""[^>]*>One comparison table</);
+  // The strip says the same under its row.
+  const strip = render.renderStrip(t.state(), "home-web", at("09:00"));
+  assert.match(strip, /class="team-strip-recommends">Recommended: Ship to Web app main because its review approved it/);
+});
+
+test("asks whose work is already done leave the tray and the strip; the rest stay, and the count says so", () => {
+  const t = calmTeam();
+  const state = t.state();
+  assert.equal(askWorkDone(t.shipped, state), true, "its task shipped: its entry is done");
+  assert.equal(askWorkDone(t.ship, state), false, "still running");
+  assert.equal(askWorkDone(t.layout, state), false, "no task, no assignment");
+  const model = trayModel(state, at("09:00"))!;
+  assert.deepEqual(model.rows.map((a) => a.title), ["Ship the checkout rounding fix to main", "Pick a pricing page layout"]);
+  assert.equal(model.waiting, 2);
+  const tray = render.renderTray(state, at("09:00"));
+  assert.doesNotMatch(tray, /auto-ship check fix/);
+  assert.match(tray, /2 things could use you/);
+  assert.doesNotMatch(render.renderStrip(state, "home-web", at("09:00")), /auto-ship check fix/);
+  // An ask for an assignment that closed is done too.
+  const closed = { ...t.layout, assignmentId: "a_nativeautoship" };
+  assert.equal(askWorkDone(closed, state), true);
+  // A held ship keeps its row (its Cancel), whatever the board says.
+  const held = { ...t.shipped, state: "answered" as const, after: { ...t.shipped.after, heldUntil: "2026-11-26T09:00:30Z" } };
+  assert.equal(askWorkDone(held, { ...state, grants: [] }), false);
+});
+
+test("folded, the tray is one line: the count and the most urgent recommendation", () => {
+  const t = calmTeam();
+  const html = render.renderTray(t.state(), at("09:00"), {});
+  assert.match(
+    html,
+    /<span class="team-tray-count">2 things could use you<\/span><span class="team-tray-hint">· Web app lead recommends: Ship to Web app main<\/span>/,
+  );
+  assert.equal(rows(html), 0);
+  // Nothing overdue: a quiet dot. Past a due time: amber.
+  assert.match(html, /<span class="team-dot" aria-hidden="true">/);
+  assert.match(render.renderTray(t.state(), at("11:30"), {}), /<span class="team-dot" data-overdue="" aria-hidden="true">/);
+});
+
+test("a confirm button says the outcome, never Apply this action", () => {
+  const t = calmTeam();
+  const answered = (ask: Ask, option: string): Ask => ({
+    ...ask, state: "confirming", answer: { option, text: "", at: "2026-11-26T09:00:00Z", surface: "tray", provenance: "owner tap", consent: null },
+  });
+  assert.equal(t.shipped.confirmLabel, "Apply this action", "stored the old way");
+  assert.equal(confirmButtonLabel(answered(t.shipped, "approve"), t.lead), "Ship", "the chosen option's words");
+  assert.equal(confirmButtonLabel(answered(t.ship, "approve"), t.lead), "Ship to Web app main", "its own words when they say the outcome");
+  const decision = { ...answered(t.layout, "table"), confirmLabel: "Apply this project decision", legacyDecisionId: "d_1" };
+  assert.equal(confirmButtonLabel(decision, t.lead), "Send “One comparison table” to Web app lead");
+  // And on the card: the confirm button reads the same.
+  const shown = { ...t.state(), asks: t.state().asks.map((a) => (a.id === t.shipped.id ? answered(a, "approve") : a)) };
+  const tray = render.renderTray({ ...shown, assignments: [] }, at("09:00"));
+  assert.doesNotMatch(tray, /Apply this action/);
+});
+
+test("action buttons wrap to a second line instead of cutting their label, in the tray and the strip", () => {
+  const css = readFileSync("web/team-asks.css", "utf8");
+  const start = css.indexOf(".team-ask-tray .team-actions button,\n.team-ask-strip .team-actions button {");
+  assert.ok(start >= 0);
+  const rule = css.slice(start, css.indexOf("}", start));
+  assert.match(rule, /white-space: normal;/);
+  assert.match(rule, /overflow-wrap: anywhere;/);
+  assert.match(rule, /max-width: 100%;/);
+  assert.doesNotMatch(rule, /text-overflow|nowrap/);
+  // The strip's buttons move under the ask when they don't fit beside it.
+  assert.match(css, /\.team-ask-strip \.team-actions \{[^}]*flex-wrap: wrap;[^}]*\}/);
+  assert.doesNotMatch(css, /\.team-ask-strip \.team-actions \{[^}]*flex-wrap: nowrap;/);
+  // No surface appends "…" to an option's label any more.
+  assert.doesNotMatch(readFileSync("web/team.tsx", "utf8"), /endsWith\("…"\)|`\$\{action\.label\}…`/);
 });

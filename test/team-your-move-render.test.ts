@@ -129,11 +129,13 @@ test("Today draws Your move by lead, one line per row, full text in the tooltip 
 
 test("Ship and Merge call the owner's request, like the overview's buttons; nothing ships or merges from here", async () => {
   const { html } = scene();
-  assert.ok(render.labels().includes("Ship to main…"));
-  assert.ok(render.labels().includes("Merge PR #126…"));
-  assert.match(html, /Ship to main…<span[^>]*data-icon="Lock"/);
-  await render.press("Ship to main…");
-  await render.press("Merge PR #126…");
+  // Each says its outcome in full: no "…" that reads as cut-off text; the lock says it confirms.
+  assert.ok(render.labels().includes("Ship to Docs site main"));
+  assert.ok(render.labels().includes("Merge PR #126"));
+  assert.match(html, /Ship to Docs site main<span[^>]*data-icon="Lock"/);
+  assert.doesNotMatch(html, /Ship to[^<]*…|Merge PR #126…/);
+  await render.press("Ship to Docs site main");
+  await render.press("Merge PR #126");
   assert.deepEqual(render.mutations, [
     { method: "requestShip", input: { id: "t_before_docs", from: "page" } },
     { method: "requestMerge", input: { id: "t_before_checkout", from: "page" } },
@@ -146,10 +148,12 @@ test("Ship and Merge call the owner's request, like the overview's buttons; noth
 });
 
 test("asks answer through the ask's own path; Open only opens a page", async () => {
-  const { state, member } = scene();
+  const { html, state, member } = scene();
   const adopted = state.asks.find((a) => a.legacyDecisionId === "d_docs_index")!;
-  // Decide options: all secondary, the recommendation starred.
-  await render.press("Rebuild tonight ★");
+  // Decide options: the recommended one is the primary button, no star.
+  assert.match(html, /<button[^>]*data-kind="primary"[^>]*data-recommended=""[^>]*>Rebuild tonight<\/button>/);
+  assert.match(html, /Recommended: Rebuild tonight</, "no reason given: the option alone");
+  await render.press("Rebuild tonight");
   assert.deepEqual(render.mutations, [
     {
       method: "answerAsk",
@@ -162,10 +166,10 @@ test("asks answer through the ask's own path; Open only opens a page", async () 
       },
     },
   ]);
-  // A confirm-tier ask keeps its "…", its lock and its answer path.
+  // A confirm-tier ask keeps its lock and its answer path; its label shows whole.
   const merge = state.asks.find((a) => a.title === "Review and merge the checkout fix")!;
   assert.equal(merge.tier, "confirm");
-  await render.press("Merge…");
+  await render.press("Merge");
   assert.deepEqual(render.mutations[1], {
     method: "answerAsk",
     input: {
@@ -192,14 +196,17 @@ test("a decision row answers with one tap, like the overview's card: queued with
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { html, state, member } = scene();
   const row = state.yourMove.find((r) => r.decisionId === "d_web_copy")!;
-  // Its own options, the recommended one first and starred, then Open.
+  // Its own options, the recommended one first and primary, then Open; the
+  // recommendation and its reason in one line.
   const article = html.slice(html.indexOf('data-kind="decision"'));
   const buttons = [...article.slice(0, article.indexOf("</article>")).matchAll(/<button[^>]*>(.*?)<\/button>/g)]
     .map((m) => m[1].replace(/<[^>]+>/g, ""));
-  assert.deepEqual(buttons, ["Short headline ★", "Name every plan", "Open"]);
-  assert.match(article, /★ Web app lead recommends Short headline/);
+  assert.deepEqual(buttons, ["Short headline", "Name every plan", "Open"]);
+  assert.match(article, /<button[^>]*data-kind="primary"[^>]*data-recommended=""[^>]*><span>Short headline<\/span>/);
+  assert.match(article, /Recommended: Short headline because it fits on a phone/);
+  assert.doesNotMatch(article, /★/);
   // The recommended option accepts the recommendation, after Undo's 4 seconds.
-  await render.press("Short headline ★");
+  await render.press("Short headline");
   assert.deepEqual(render.mutations, [], "nothing is sent before Undo runs out");
   assert.deepEqual(render.toasts.map((x) => [x.title, x.action?.label]), [["Answer queued", "Undo"]]);
   t.mock.timers.tick(4000);
@@ -226,14 +233,14 @@ test("a decision row answers with one tap, like the overview's card: queued with
   assert.equal(render.mutations.length, 1);
   // Undo in time: nothing is sent.
   render.renderToday(state, Date.parse(state.now), reply(state));
-  await render.press("Short headline ★");
+  await render.press("Short headline");
   render.toasts[0].action!.onClick();
   t.mock.timers.tick(4000);
   await settle();
   assert.deepEqual(render.mutations, []);
 });
 
-test("long options wrap, and past 60 characters end in an ellipsis with the whole option as tooltip, label and answer", async (t) => {
+test("long options are never cut: each button shows its whole option and wraps, and answers with it", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const s = yourMoveScene("14:30", { longOptions: true });
   const state = s.state();
@@ -245,14 +252,13 @@ test("long options wrap, and past 60 characters end in an ellipsis with the whol
   assert.deepEqual(row.options, ["Short headline", sixty, long]);
   const article = html.slice(html.indexOf('data-kind="decision"'));
   const own = article.slice(0, article.indexOf("</article>"));
-  const shown = long.slice(0, 59).trimEnd() + "…";
-  // Sixty characters show whole; longer ones end in an ellipsis, and the
-  // whole option is the tooltip and the button's name.
-  assert.ok(own.includes(`aria-label="${sixty}"><span>${sixty}</span></button>`));
-  assert.ok(own.includes(`aria-label="${long}"><span title="${long}">${shown}</span></button>`));
-  assert.ok(render.labels().includes(shown));
+  // Every option shows whole, however long: a phone wraps it, never cuts it.
+  assert.ok(own.includes(`><span>${sixty}</span></button>`));
+  assert.ok(own.includes(`><span>${long}</span></button>`));
+  assert.doesNotMatch(own, /…<\/span><\/button>/);
+  assert.ok(render.labels().includes(long));
   // The tap answers with the whole option.
-  await render.press(shown);
+  await render.press(long);
   t.mock.timers.tick(4000);
   await settle();
   assert.deepEqual(render.mutations, [

@@ -22,22 +22,47 @@ export function registrations(): Call[] {
   (definition as unknown as { setup(app: unknown): void }).setup(recorder([]));
   return calls;
 }
+/**
+ * The browser's storage for one render: the tray's fold per chat. `fold`
+ * says what each chat has stored ("1" folded, "0" open); a chat with nothing
+ * stored gets the default, folded. Without a map every chat was opened.
+ */
+function withStorage<T>(fold: Record<string, string> | null, run: () => T): T {
+  const scope = globalThis as { localStorage?: unknown };
+  const previous = Object.getOwnPropertyDescriptor(scope, "localStorage");
+  const stored = new Map(Object.entries(fold ?? {}));
+  Object.defineProperty(scope, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => (fold ? (stored.get(key) ?? null) : "0"),
+      setItem: (key: string, value: string) => stored.set(key, value),
+    },
+  });
+  try {
+    return run();
+  } finally {
+    if (previous) Object.defineProperty(scope, "localStorage", previous);
+    else delete scope.localStorage;
+  }
+}
 /** Render a registered component the way the host mounts it. */
 export function renderRegistered(
   component: () => unknown,
   state: TeamState | undefined,
   threadId: string,
   now: number,
+  fold: Record<string, string> | null = null,
 ) {
   setTeamAsksFixture(state, threadId);
   setTeamClock(() => now);
   const Component = component as unknown as ComponentType;
-  return renderToStaticMarkup(<Component />);
+  return withStorage(fold, () => renderToStaticMarkup(<Component />));
 }
-export function renderTray(state: TeamState, now: number) {
+/** The chief's tray; open unless `fold` says what its chats stored. */
+export function renderTray(state: TeamState, now: number, fold: Record<string, string> | null = null) {
   setTeamAsksFixture(state, "");
   setTeamClock(() => now);
-  return renderToStaticMarkup(<TeamAskTray state={state} />);
+  return withStorage(fold, () => renderToStaticMarkup(<TeamAskTray state={state} />));
 }
 export function renderStrip(state: TeamState, threadId: string, now: number) {
   setTeamAsksFixture(state, threadId);

@@ -109,6 +109,76 @@ export function nextLineText(next: NextLine) {
       : `then ${next.then} more`;
 }
 
+/**
+ * An ask whose work is already done: a task it would ship or merge shipped,
+ * merged or closed, or the assignment it unblocks closed. Team retires such
+ * asks on its side; until it has, the tray and the strip leave them out, so
+ * nothing finished still asks for attention. Read from the board's own
+ * entries (src/team/mirror.ts closes a task's entry once it shipped). A held
+ * ship, merge or send keeps its row: its Cancel must stay reachable.
+ */
+export function askWorkDone(ask: Ask, state: Pick<TeamState, "assignments" | "grants">): boolean {
+  if (isHeldSend(ask, state.grants)) return false;
+  const closed = (a: { status: string } | undefined) => a?.status === "closed";
+  if (ask.assignmentId && closed(state.assignments.find((a) => a.id === ask.assignmentId))) return true;
+  const tasks = ask.taskId ? [ask.taskId] : ask.scope?.actionClass === "ship" ? ask.scope.targets : [];
+  return (
+    tasks.length > 0 &&
+    tasks.every((task) => {
+      const entries = state.assignments.filter((a) => a.taskIds.includes(task));
+      return entries.length > 0 && entries.every(closed);
+    })
+  );
+}
+
+/** Who recommends what on an ask, and why. */
+export interface AskRecommendation {
+  option: Ask["options"][number];
+  /** The words after "because"; empty when none was given. */
+  because: string;
+  /** The asker, or the chief standing in for an asker that recommended nothing. */
+  by: Member | undefined;
+  chief: boolean;
+}
+/** The asker's recommended option, else the one the chief recorded (team_recommend), else none. */
+export function askRecommendation(ask: Ask, members: readonly Member[]): AskRecommendation | null {
+  const own = ask.options.find((o) => o.recommended);
+  if (own)
+    return { option: own, because: ask.recommendedBecause ?? "", by: members.find((m) => m.id === ask.memberId), chief: false };
+  const chief = ask.chiefRecommends;
+  const picked = chief ? ask.options.find((o) => o.id === chief.option) : undefined;
+  return picked && chief
+    ? { option: picked, because: chief.because, by: members.find((m) => m.id === chief.memberId), chief: true }
+    : null;
+}
+/** "Recommended: Merge PR #126 into main because its review approved it"; the chief's says it's hers. */
+export function recommendationText(rec: AskRecommendation): string {
+  const who = rec.chief ? `Recommended by ${rec.by?.name ?? "the chief"}` : "Recommended";
+  return `${who}: ${rec.option.label}${rec.because ? ` because ${rec.because}` : ""}`;
+}
+/**
+ * The one primary button: the recommended option. Without a recommendation,
+ * the first option of an Approve, Do or Review ask (its main action), and
+ * none for Decide (no option is favoured).
+ */
+export function primaryOptionId(ask: Ask, rec: AskRecommendation | null): string | null {
+  if (rec) return rec.option.id;
+  return ask.verb === "Decide" ? null : (ask.options[0]?.id ?? null);
+}
+/** Confirm labels from before every button said its outcome. */
+const GENERIC_CONFIRM = new Set(["apply this action", "apply this project decision"]);
+/**
+ * The confirm button's words: the ask's own when they say an outcome, else
+ * the chosen option's, which does ("Send “Ship it” to Web app lead" for an
+ * adopted Harbormaster decision, whose answer goes to its lead's chat).
+ */
+export function confirmButtonLabel(ask: Ask, member: Member | undefined): string {
+  if (!GENERIC_CONFIRM.has(ask.confirmLabel.trim().toLowerCase())) return ask.confirmLabel;
+  const option = ask.options.find((o) => o.id === ask.answer?.option);
+  if (!option) return "Confirm";
+  return ask.legacyDecisionId ? `Send “${option.label}” to ${member?.name ?? "its lead"}` : option.label;
+}
+
 export interface TrayModel {
   /** At most three rows, open asks and fresh receipts in tray order. */
   rows: Ask[];
@@ -118,11 +188,20 @@ export interface TrayModel {
   next: NextLine | null;
   /** Confirmed sends still held, for the line at the top of the tray. */
   held: { ask: Ask; seconds: number }[];
+  /** How many asks could use the owner (receipts and held sends don't count). */
+  waiting: number;
+  /** The most urgent ask with a recommendation, for the folded line. */
+  recommended: { ask: Ask; rec: AskRecommendation } | null;
+  /** Something waiting is overdue: the dot turns amber. */
+  overdue: boolean;
 }
 export function trayModel(state: TeamState, now: number): TrayModel | null {
   // An older approval to confirm again stays a row until it's done.
   const again = (a: Ask) => needsReconfirm(a, state.grants);
-  const live = sortAsks(state.asks.filter((a) => isLiveAsk(a) || again(a)), now);
+  const live = sortAsks(
+    state.asks.filter((a) => (isLiveAsk(a) || again(a)) && !askWorkDone(a, state)),
+    now,
+  );
   const receipts = state.asks.filter((a) => showsReceipt(a, now) && !again(a));
   const held = state.asks
     .map((ask) => ({ ask, seconds: heldSeconds(ask, now, state.grants) }))
@@ -131,6 +210,11 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
   const all = sortAsks([...live, ...receipts], now);
   if (!all.length && !held.length) return null;
   const rows = all.slice(0, TRAY_VISIBLE);
+  const waiting = live.filter((a) => !isHeldSend(a, state.grants));
+  const recommended =
+    waiting
+      .map((ask) => ({ ask, rec: ask.state === "open" ? askRecommendation(ask, state.members) : null }))
+      .find((r): r is { ask: Ask; rec: AskRecommendation } => r.rec !== null) ?? null;
   return {
     rows,
     more: all.length - rows.length,
@@ -139,8 +223,20 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
         ? { ask: live[0], then: live.length - 1 }
         : null,
     held,
+    waiting: waiting.length,
+    recommended,
+    overdue: waiting.some((a) => isOverdue(a, now)),
   };
 }
+/** The tray's one line: "3 things could use you", or that nothing does. */
+export function trayCountText(waiting: number): string {
+  if (waiting === 0) return "Nothing else needs you";
+  return `${waiting} ${waiting === 1 ? "thing" : "things"} could use you`;
+}
+/** Where a chat's tray fold is kept; the tray starts folded until the owner opens it there. */
+export const trayFoldKey = (threadId: string) => `boat.team.trayFolded:${threadId}`;
+/** The stored fold, read as the tray shows it: folded unless the owner unfolded it in this chat. */
+export const trayFolded = (stored: string | null | undefined) => stored !== "0";
 
 /** The strip: the asks that block this chat, with their receipts for 10 s. */
 export function stripModel(state: TeamState, threadId: string, now: number) {
@@ -148,8 +244,7 @@ export function stripModel(state: TeamState, threadId: string, now: number) {
     state.asks.filter(
       (a) =>
         a.threadId === threadId &&
-        (isLiveAsk(a) ||
-          needsReconfirm(a, state.grants) ||
+        (((isLiveAsk(a) || needsReconfirm(a, state.grants)) && !askWorkDone(a, state)) ||
           showsReceipt(a, now) ||
           isHeldSend(a, state.grants)),
     ),
@@ -447,7 +542,11 @@ export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
   if (row.kind === "shipped" && row.autoShipId)
     return { kind: "undo", autoShipId: row.autoShipId, projectId: row.projectId };
   if (row.kind === "ship" && row.taskId)
-    return { kind: "ship", taskId: row.taskId, label: `Ship to ${row.baseBranch ?? "main"}` };
+    return {
+      kind: "ship",
+      taskId: row.taskId,
+      label: `Ship to ${[row.project, row.baseBranch ?? "main"].filter(Boolean).join(" ")}`,
+    };
   if (row.kind === "merge" && row.taskId) {
     const pr = row.prUrl?.match(/\/pull\/(\d+)/)?.[1];
     return { kind: "merge", taskId: row.taskId, label: pr ? `Merge PR #${pr}` : "Merge" };
@@ -475,11 +574,11 @@ export function yourMoveActionsBelow(row: YourMoveItem, ask?: Ask): boolean {
   const notNow = !ask.options.some((o) => o.label === ask.secondary);
   return ask.options.length + (notNow ? 1 : 0) > 2;
 }
-/** Longer options than this end in an ellipsis on their button. */
-export const OPTION_TEXT_MAX = 60;
-/** A Decide button's text; the full option stays its tooltip and accessible name. */
-export function optionText(option: string): string {
-  return option.length > OPTION_TEXT_MAX
-    ? option.slice(0, OPTION_TEXT_MAX - 1).trimEnd() + "…"
-    : option;
+/**
+ * "Recommended: Short headline because it fits on a phone", for a decision
+ * row whose orchestrator recommends one of its options.
+ */
+export function rowRecommendationText(row: YourMoveItem): string | null {
+  if (!row.recommended) return null;
+  return `Recommended: ${row.recommended}${row.recommendedBecause ? ` because ${row.recommendedBecause}` : ""}`;
 }

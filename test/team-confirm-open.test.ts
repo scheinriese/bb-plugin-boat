@@ -1,7 +1,8 @@
-// A confirm that can't open (a ship's commits couldn't be read) stays the
-// confirm the owner tapped into: it says why, once, with Try again, instead
-// of "Reading the task's commits…" for ever or the unanswered card. A
-// retired ask's card says why it closed.
+// A confirm that can't open (a ship's commits couldn't be read, even after
+// Harbormaster woke the sandbox) stays the confirm the owner tapped into: it
+// says why, once and in plain words, with one button, Try again, instead of
+// "Reading the task's commits…" for ever or the unanswered card. A retired
+// ask's card says why it closed.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,6 +15,7 @@ import { TeamEngine } from "../src/team/engine.ts";
 import { replayDay } from "./fixtures/team-day.ts";
 import { tapAnswer } from "./owner-tap.ts";
 import { RETIRED_REPO_WIDE } from "../src/team/stale-asks.ts";
+import { shipReadError } from "../src/team/consent.ts";
 import type { Ask, ShipWork, TeamState } from "../contract-team.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost", pretendToBeVisual: true });
@@ -51,7 +53,7 @@ await build({
 });
 const ui = (await import(pathToFileURL(join(temporary, "render.mjs")).href)) as typeof import("./fixtures/team-confirm-render.tsx");
 
-const READ_FAILED = `Couldn't read the commits of "Fix the checkout total rounding" in its sandbox. Resume it, then confirm again`;
+const READ_FAILED = shipReadError("Fix the checkout total rounding", { stopped: true, woke: false });
 const WORK: ShipWork[] = [{
   taskId: "t_checkout", title: "Fix the checkout total rounding", baseBranch: "main", source: "sandbox", readAt: "2026-11-26T09:00:00Z",
   repos: [{ path: "/workspace/web", head: "3f9c2e1a7b5d4c6e8f0a1b2c3d4e5f6a7b8c9d0e", base: "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c", branch: "boat/checkout-rounding", commits: 3 }],
@@ -93,7 +95,7 @@ const button = (host: HTMLElement, label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent?.replace("…", "").trim() === label) as HTMLButtonElement | undefined;
 const occurrences = (host: HTMLElement, text: string) => host.textContent!.split(text).length - 1;
 
-test("a ship confirm that can't read its commits says why, once, with Try again, and stays the confirm", async () => {
+test("a ship confirm that can't read its commits says why, once, with one button, Try again, and stays the confirm", async () => {
   const s = scene();
   const view = ui.mountAsk(s.state(), s.ask.id, s.reply);
   try {
@@ -107,9 +109,15 @@ test("a ship confirm that can't read its commits says why, once, with Try again,
     assert.equal(occurrences(view.host, READ_FAILED), 1, "the reason shows once");
     assert.equal(view.host.querySelector('[role="alert"]')?.textContent, READ_FAILED);
     assert.doesNotMatch(view.host.textContent!, /Reading the task's commits/);
+    assert.doesNotMatch(READ_FAILED, /Resume it/, "no homework for the owner");
     assert.equal(button(view.host, "Approve"), undefined);
-    assert.equal(button(view.host, "Ship to main")?.disabled, true);
-    assert.ok(button(view.host, "Cancel"));
+    // One button: Try again. The confirm that can't go ahead isn't shown; Cancel stays as a quiet way out.
+    assert.equal(button(view.host, "Ship to main"), undefined);
+    assert.equal(button(view.host, "Try again")?.dataset.kind, "primary");
+    assert.deepEqual(
+      [...view.host.querySelectorAll(".team-confirm button")].map((b) => [b.textContent, (b as HTMLElement).dataset.kind]),
+      [["Try again", "primary"], ["Cancel", "text"]],
+    );
     // The sandbox is back: Try again reads the facts and the confirm can go ahead.
     s.plugin.readable = true;
     await ui.act(async () => button(view.host, "Try again")!.click());

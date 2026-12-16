@@ -44,7 +44,15 @@ import {
   stripModel,
   teamClock,
   trayModel,
-  optionText,
+  chiefOf,
+  askRecommendation,
+  confirmButtonLabel,
+  primaryOptionId,
+  recommendationText,
+  rowRecommendationText,
+  trayCountText,
+  trayFoldKey,
+  trayFolded,
   yourMoveAction,
   yourMoveActionsBelow,
   yourMoveCount,
@@ -292,25 +300,33 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
 }
 type AskActions = ReturnType<typeof useAskActions>;
 /**
- * The answer buttons (HANDOFF §3.4): Decide options are all secondary, with a
- * neutral ★ on a recommended one; otherwise the first option is the primary.
- * A Confirm action keeps its verb, "…" and the lock.
+ * The answer buttons (HANDOFF §3.4): the recommended option is the one
+ * primary button, with "Recommended: … because …" above the buttons (the
+ * chief's recommendation when the asker gave none). Without one, the first
+ * option of an Approve, Do or Review ask is the primary; Decide favours none.
+ * Every label shows in full and wraps rather than being cut; a Confirm action
+ * keeps its lock.
  */
 function AskButtons({
   ask,
-  member,
+  members,
   actions,
   small = false,
 }: {
   ask: Ask;
-  member?: Member;
+  members: readonly Member[];
   actions: AskActions;
   small?: boolean;
 }) {
-  const decide = ask.verb === "Decide";
-  const recommended = ask.options.find((o) => o.recommended);
+  const rec = askRecommendation(ask, members);
+  const primary = primaryOptionId(ask, rec);
   return (
     <>
+      {rec && !small && (
+        <p className="team-recommends" data-chief={rec.chief ? "" : undefined}>
+          {recommendationText(rec)}
+        </p>
+      )}
       {ask.options.some((o) => o.id === "free-text") && (
         <label className="team-free-text">
           Your answer
@@ -323,23 +339,20 @@ function AskButtons({
         </label>
       )}
       <div className="team-actions" data-size={small ? "small" : undefined}>
-        {ask.options.map((option, index) => (
+        {ask.options.map((option) => (
           <Button
             key={option.id}
             size="sm"
-            data-kind={!decide && index === 0 ? "primary" : "secondary"}
-            variant={!decide && index === 0 ? "default" : "outline"}
+            data-kind={option.id === primary ? "primary" : "secondary"}
+            data-recommended={option.id === rec?.option.id ? "" : undefined}
+            variant={option.id === primary ? "default" : "outline"}
             disabled={actions.answering}
             onClick={() => void actions.choose(option.id)}
           >
             {option.label}
-            {option.tier === "confirm" && !option.label.endsWith("…")
-              ? "…"
-              : ""}
             {option.tier === "confirm" && (
               <Icon name="Lock" className="size-3" />
             )}
-            {option.recommended ? " ★" : ""}
           </Button>
         ))}
         {!ask.options.some((o) => o.label === ask.secondary) && (
@@ -354,16 +367,10 @@ function AskButtons({
           </Button>
         )}
       </div>
-      {decide && recommended && !small && (
-        <p className="team-recommends">
-          ★ {member?.name ?? "The team"} recommends{" "}
-          {recommended.label.split(" · ")[0]}
-        </p>
-      )}
     </>
   );
 }
-function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
+function AskConfirm({ ask, member, actions }: { ask: Ask; member?: Member; actions: AskActions }) {
   if (ask.taskId) return (
     <div className="team-confirm">
       <p>Review the merge in the task chat.</p>
@@ -390,35 +397,47 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
           {ask.scope.uses === 1 ? "" : "s"} · until {due(ask.scope.expiresAt)}
         </p>
       )}
-      <div className="team-actions">
-        <Button
-          size="sm"
-          data-kind="primary"
-          disabled={!actions.token || actions.confirming || (ship && !ask.work)}
-          onClick={() => void actions.confirmNow()}
-        >
-          {ask.confirmLabel}
-        </Button>
-        {actions.openError && (
+      {actions.openError ? (
+        // Harbormaster already tried to fix it (woke a stopped sandbox): one
+        // button to try again, and a quiet way out.
+        <div className="team-actions">
           <Button
             size="sm"
-            data-kind="secondary"
-            variant="outline"
+            data-kind="primary"
             disabled={actions.confirming}
             onClick={actions.retryOpen}
           >
             Try again
           </Button>
-        )}
-        <Button
-          size="sm"
-          data-kind="secondary"
-          variant="outline"
-          onClick={() => void actions.cancelNow()}
-        >
-          Cancel
-        </Button>
-      </div>
+          <Button
+            size="sm"
+            data-kind="text"
+            variant="ghost"
+            onClick={() => void actions.cancelNow()}
+          >
+            Cancel
+          </Button>
+        </div>
+      ) : (
+        <div className="team-actions">
+          <Button
+            size="sm"
+            data-kind="primary"
+            disabled={!actions.token || actions.confirming || (ship && !ask.work)}
+            onClick={() => void actions.confirmNow()}
+          >
+            {confirmButtonLabel(ask, member)}
+          </Button>
+          <Button
+            size="sm"
+            data-kind="secondary"
+            variant="outline"
+            onClick={() => void actions.cancelNow()}
+          >
+            Cancel
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -428,7 +447,12 @@ function AskConfirm({ ask, actions }: { ask: Ask; actions: AskActions }) {
  * or, for a standing grant, the head its latest approving review recorded.
  */
 function ShipFacts({ ask }: { ask: Ask }) {
-  if (!ask.work) return <p className="team-ship-facts">Reading the task's commits…</p>;
+  if (!ask.work)
+    return (
+      <p className="team-ship-facts">
+        Reading the task's commits… If its sandbox is stopped, Harbormaster wakes it first; that can take a minute.
+      </p>
+    );
   const standing = ask.work.some((w) => w.source === "review");
   return (
     <div className="team-ship-facts">
@@ -664,7 +688,7 @@ export function AskView({
         <div className="team-scope whitespace-pre-wrap">{ask.context}</div>
       )}
       {ask.state === "confirming" && !held ? (
-        <AskConfirm ask={ask} actions={actions} />
+        <AskConfirm ask={ask} member={member} actions={actions} />
       ) : ask.state === "verifying" && !held ? (
         <>
           <p className="team-receipt">Checking the effect…</p>
@@ -673,7 +697,7 @@ export function AskView({
       ) : answered ? (
         <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
       ) : ask.state === "open" ? (
-        <AskButtons ask={ask} member={member} actions={actions} />
+        <AskButtons ask={ask} members={state.members} actions={actions} />
       ) : (
         <p className="team-receipt">{closedAskText(ask)}</p>
       )}
@@ -696,6 +720,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
   const dueText = dueLabel(ask, now);
   const meta = [member?.name ?? "Team", dueText].filter(Boolean).join(" · ");
   const reconfirm = needsReconfirm(ask, state.grants);
+  const rec = askRecommendation(ask, state.members);
   if (ask.state !== "open")
     return (
       <div className="team-strip-box" data-state={ask.state}>
@@ -704,7 +729,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             <p className="team-strip-context">
               {member?.name ?? "Team"} · {ask.title}
             </p>
-            <AskConfirm ask={ask} actions={actions} />
+            <AskConfirm ask={ask} member={member} actions={actions} />
           </>
         ) : ask.state === "answered" || isHeldSend(ask, state.grants) ? (
           <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
@@ -744,8 +769,13 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             · {meta}
           </span>
         </span>
-        <AskButtons ask={ask} member={member} actions={actions} small />
+        <AskButtons ask={ask} members={state.members} actions={actions} small />
       </div>
+      {rec && (
+        <p className="team-strip-recommends" data-chief={rec.chief ? "" : undefined}>
+          {recommendationText(rec)}
+        </p>
+      )}
       {actions.notice && (
         <p role="status" className="team-notice">
           {actions.notice}
@@ -799,21 +829,28 @@ function NextAsk({ next }: { next: NextLine }) {
     </button>
   );
 }
-const FOLD_KEY = "boat.team.trayFolded";
-function useFolded(): [boolean, (value: boolean) => void] {
-  const [folded, setFolded] = useState(() => {
+/**
+ * The tray's fold, kept per chat: it starts folded, and stays the way the
+ * owner left it in that chat (across reloads, in this browser).
+ */
+function useFolded(threadId: string): [boolean, (value: boolean) => void] {
+  const key = trayFoldKey(threadId);
+  const read = () => {
     try {
-      return globalThis.sessionStorage?.getItem(FOLD_KEY) === "1";
+      return trayFolded(globalThis.localStorage?.getItem(key));
     } catch {
-      return false;
+      return true;
     }
-  });
+  };
+  const [folded, setFolded] = useState(read);
+  // Another chat's tray (the composer can move between chats) reads its own.
+  useEffect(() => setFolded(read()), [key]);
   return [
     folded,
     (value) => {
       setFolded(value);
       try {
-        globalThis.sessionStorage?.setItem(FOLD_KEY, value ? "1" : "0");
+        globalThis.localStorage?.setItem(key, value ? "1" : "0");
       } catch {
         // Folding still works for this view without storage.
       }
@@ -821,36 +858,51 @@ function useFolded(): [boolean, (value: boolean) => void] {
   ];
 }
 /**
- * The ask tray (HANDOFF §3.6): above the chief's composer only. The first
- * three asks, most urgent first, then Show all for Today. No count: the
- * chief's tile owns it.
+ * The ask tray (HANDOFF §3.6): above the chief's composer only. Calm by
+ * default: folded to one line, "3 things could use you · Nora recommends:
+ * …", until the owner opens it in this chat. Open, it shows the first three
+ * asks, most urgent first, then Show all for Today. Asks whose work is
+ * already done stay out.
  */
-export function TeamAskTray({ state }: { state: TeamState }) {
+export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: string }) {
   const now = useTeamTick(state);
   const navigate = useBbNavigate();
-  const [folded, setFolded] = useFolded();
+  const [folded, setFolded] = useFolded(threadId ?? chiefOf(state)?.homeThreadId ?? "");
   const model = trayModel(state, now);
   if (!model) return null;
   const firstReceipt = model.rows.find((a) => a.state === "answered");
+  const rec = model.recommended;
   return (
     <section
       className="boat-ui team-ask-tray"
       data-folded={folded ? "true" : undefined}
       aria-label="Waiting on you"
     >
-      <header className="team-tray-head">
-        <span className="team-dot" aria-hidden="true" />
-        <h2>Waiting on you</h2>
-        <span className="team-tray-hint">most urgent first</span>
+      <h2 className="team-tray-head">
         <button
           type="button"
-          className="team-tray-fold"
+          className="team-tray-toggle"
           aria-expanded={!folded}
+          title={rec ? `${rec.ask.title} · ${recommendationText(rec.rec)}` : undefined}
           onClick={() => setFolded(!folded)}
         >
-          {folded ? "Unfold" : "Fold"}
+          <span
+            className="team-dot"
+            data-overdue={model.overdue ? "" : undefined}
+            aria-hidden="true"
+          />
+          <span className="team-tray-count">{trayCountText(model.waiting)}</span>
+          {folded && rec ? (
+            <span className="team-tray-hint">
+              {`· ${rec.rec.by?.name ?? "The team"} recommends: ${rec.rec.option.label}`}
+            </span>
+          ) : !folded && model.waiting > 1 ? (
+            <span className="team-tray-hint">· most urgent first</span>
+          ) : null}
+          <Icon name="ChevronRight" className="team-tray-chevron size-3.5" />
+          <span className="sr-only">{folded ? "Show them" : "Fold"}</span>
         </button>
-      </header>
+      </h2>
       {model.held
         .filter(({ ask }) => folded || !model.rows.some((row) => row.id === ask.id))
         .map(({ ask, seconds }) => (
@@ -872,7 +924,7 @@ export function TeamAskTray({ state }: { state: TeamState }) {
               className="team-tray-all"
               onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
             >
-              Show all
+              {`Show all · ${model.more} more`}
             </button>
           )}
         </div>
@@ -913,7 +965,7 @@ export function TeamComposerAsks() {
   const role = askSurfaceRole(data, threadId);
   if (!data || !role) return null;
   return role === "tray" ? (
-    <TeamAskTray state={data} />
+    <TeamAskTray state={data} threadId={threadId} />
   ) : (
     <TeamAskStrip state={data} threadId={threadId} />
   );
@@ -1008,7 +1060,7 @@ function YourMoveRow({
             >
               {(action.kind === "ship" ? ship : merge).pending
                 ? "Opening…"
-                : `${action.label}…`}
+                : action.label}
               <Icon name="Lock" className="size-3" />
             </Button>
           ) : action.kind === "decide" ? (
@@ -1031,20 +1083,18 @@ function YourMoveRow({
           ) : null}
         </div>
       )}
-      {action?.kind === "decide" && action.recommended && (
-        <p className="team-recommends">
-          ★ {row.asker} recommends {action.recommended}
-        </p>
+      {action?.kind === "decide" && rowRecommendationText(row) && (
+        <p className="team-recommends">{rowRecommendationText(row)}</p>
       )}
     </article>
   );
 }
 /**
- * A decision's own options as Decide buttons (recommended first, ★). A tap is
- * the overview's answer: queued with Undo, then answerDecision, and its result
- * shows as a short toast (the row leaves once it's answered). Long options end
- * in an ellipsis, with the whole option as the tooltip and accessible name.
- * Open goes to the lead's chat to answer in your own words.
+ * A decision's own options as Decide buttons, the recommended one first and
+ * primary. A tap is the overview's answer: queued with Undo, then
+ * answerDecision, and its result shows as a short toast (the row leaves once
+ * it's answered). Long options wrap; none is ever cut. Open goes to the
+ * lead's chat to answer in your own words.
  */
 function DecideButtons({
   action,
@@ -1079,18 +1129,13 @@ function DecideButtons({
         <Button
           key={option}
           size="sm"
-          data-kind="secondary"
-          variant="outline"
-          aria-label={
-            option === action.recommended ? `${option} (recommended)` : option
-          }
+          data-kind={option === action.recommended ? "primary" : "secondary"}
+          data-recommended={option === action.recommended ? "" : undefined}
+          variant={option === action.recommended ? "default" : "outline"}
           disabled={answer.busy}
           onClick={() => answer.choose(option)}
         >
-          <span title={optionText(option) === option ? undefined : option}>
-            {optionText(option)}
-          </span>
-          {option === action.recommended ? " ★" : ""}
+          <span>{option}</span>
         </Button>
       ))}
       {action.threadId && (

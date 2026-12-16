@@ -55,7 +55,7 @@ test("Your move gathers Team asks, a decision, ready work and sign-in blockers f
   assert.deepEqual(yourMoveAction(ship), {
     kind: "ship",
     taskId: "t_before_docs",
-    label: "Ship to main",
+    label: "Ship to Docs site main",
   });
   const merge = byKey(items, "merge:t_before_checkout")!;
   assert.equal(merge.project, "Web app");
