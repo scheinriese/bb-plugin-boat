@@ -822,7 +822,13 @@ export class TaskStore {
 
   /** The chat stops being an orchestrator (it stays known as a former one). */
   removeOrchestrator(threadId: string): void {
-    this.db().prepare(`UPDATE orchestrators SET retired_at = ? WHERE thread_id = ? AND retired_at IS NULL`).run(new Date().toISOString(), threadId);
+    const at = new Date().toISOString();
+    const stopped = this.db().prepare(`UPDATE orchestrators SET retired_at = ? WHERE thread_id = ? AND retired_at IS NULL`).run(at, threadId);
+    // A project lead's chat that stops leading (turned off, or taken over) stops Team's
+    // flow now, not at the next lead sync that archives it: every unused approval said
+    // in the chief's chat goes (docs/team/SPEC.md §5.13).
+    if (Number(stopped.changes) > 0 && this.team.list("member").some((m) => m.kind === "project-lead" && m.homeThreadId === threadId && m.status !== "archived"))
+      this.team.retireApprovals("a project lead's chat stopped leading its project", at, true);
   }
 
   /** Current orchestrators (real ones: started or turned on as orchestrators), newest first. */

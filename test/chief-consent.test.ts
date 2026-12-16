@@ -1348,3 +1348,25 @@ test("turning Team on again revives no approval, and no words written before it 
   e.says(CHIEF, "Ship t_one");
   assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).result?.items.map((item) => item.outcome), ["shipped"]);
 });
+
+test("a lead's chat that stops leading its project retires every unused approval at once, before Team's next lead sync", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  // A chat that isn't a lead stopping as an orchestrator retires nothing.
+  const first = await unusedApproval(e);
+  e.store.addOrchestrator("home-other", { id: "billing", name: "Billing" });
+  e.store.removeOrchestrator("home-other");
+  assert.equal(e.engine.store.get("approval", first.id).status, "active");
+  // The lead's chat turned off as an orchestrator (or taken over): at once, while the lead is still on the team.
+  e.store.removeOrchestrator(LEAD);
+  assert.equal(e.engine.store.get("member", e.lead.id).status, "active", "Team's lead sync hasn't run yet");
+  const record = e.engine.store.get("approval", first.id);
+  assert.deepEqual([record.status, record.outcome], ["void", "a project lead's chat stopped leading its project"]);
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  // Turned on again (Team adopts the lead again): nothing comes back.
+  e.store.addOrchestrator(LEAD, { id: "web", name: "Web app" });
+  assert.equal(e.engine.store.get("approval", first.id).status, "void");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+});
