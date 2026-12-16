@@ -6,7 +6,9 @@
 // gate and the write or act, so nothing can change in between. It reads
 // everything again as it is then, against what was verified at the start:
 //
-// - Team is on;
+// - Team is on, and nothing stopped Team's flow since the owner wrote (Team
+//   turned off, a member paused or gone, the chief's home moved: each
+//   retires every unused approval, and earlier words approve nothing);
 // - the chat the words were said in is still the chief's current home;
 // - while the chief acts within the owner's turn: that turn is still the
 //   exact dispatch record verified at the start (bb's TurnOrigins entry, the
@@ -32,6 +34,8 @@ export interface ConsentContext {
   readonly messageId: string;
   /** sha256 of the turn's text as verified. */
   readonly textHash: string;
+  /** When the owner wrote it (ms). */
+  readonly writtenAt: number;
   /**
    * The chief's turn the message started, as bb's dispatch record had it when
    * verified (compared by identity); null for a lead acting later on a stored
@@ -46,24 +50,26 @@ export const textHash = (text: string) => createHash("sha256").update(text).dige
 
 /** The context for the chief acting within the owner's verified turn. */
 export function chiefContext(input: { threadId: string; messageId: string; turn: TurnOrigin; chiefId: string }): ConsentContext {
-  return Object.freeze({ threadId: input.threadId, messageId: input.messageId, textHash: textHash(input.turn.input), turn: input.turn, actorId: input.chiefId });
+  return Object.freeze({ threadId: input.threadId, messageId: input.messageId, textHash: textHash(input.turn.input), writtenAt: input.turn.at, turn: input.turn, actorId: input.chiefId });
 }
 
 /** The context for a lead acting later on a stored approval: the chat and message it records, and the lead. */
 export function leadContext(approval: OwnerApproval, leadId: string): ConsentContext {
   const words = approval.consent.words;
-  return Object.freeze({ threadId: words?.threadId ?? "", messageId: words?.messageId ?? "", textHash: "", turn: null, actorId: leadId });
+  return Object.freeze({ threadId: words?.threadId ?? "", messageId: words?.messageId ?? "", textHash: "", writtenAt: Date.parse(words?.writtenAt ?? "") || 0, turn: null, actorId: leadId });
 }
 
 /**
- * Why the owner's words themselves no longer count, or null: the chat they
- * said them in is no longer the chief's home, or (while the chief acts in
- * their turn) that turn was edited, added to or replaced. Unlike a pause or
- * Team being off, which only hold approvals, this is for good.
+ * Why the owner's words themselves no longer count, for good, or null: the
+ * chat they said them in is no longer the chief's home, Team's flow stopped
+ * after they wrote (Team turned off, a member paused or gone), or (while the
+ * chief acts in their turn) that turn was edited, added to or replaced.
  */
 export function wordsProblem(runtime: Pick<Runtime, "turnOrigins">, engine: TeamEngine, ctx: ConsentContext): string | null {
   const chief = engine.chief();
   if (!chief || !ctx.threadId || chief.homeThreadId !== ctx.threadId) return "the chief's home chat changed since the owner wrote there, so their words in it no longer count";
+  const stopped = engine.store.stoppedSince(ctx.writtenAt);
+  if (stopped) return `${stopped} after the owner wrote that, so their words no longer count; ask them again`;
   if (ctx.turn) {
     const now = runtime.turnOrigins?.get(ctx.threadId);
     if (now !== ctx.turn || now.joined || textHash(now.input) !== ctx.textHash)

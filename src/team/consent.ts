@@ -91,8 +91,9 @@ function chiefApproved(runtime: Runtime, threadId: string | null | undefined, ta
 /**
  * The member whose home is this chat (the task's lead), only while it and
  * the chief are active: a lead the owner paused (Pause and revoke included)
- * uses no approval, as its grants go unused (findGuardGrant), and pausing the
- * chief stops every approval said in its chat until it's resumed.
+ * uses no approval, as its grants go unused (findGuardGrant). Pausing either
+ * also retires every unused approval said in the chief's chat
+ * (TeamEngine.saveMember), and resuming revives none.
  */
 export function activeLead(engine: TeamEngine, threadId: string): Member | null {
   const chief = engine.chief();

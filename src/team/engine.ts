@@ -99,6 +99,13 @@ let effectHoldMs = 30_000;
 export function setEffectHoldForTests(ms: number) {
   effectHoldMs = ms;
 }
+/**
+ * A member not running: paused (a pause requested included), archived, or
+ * its home chat gone. Reaching it retires every unused approval said in the
+ * chief's chat (docs/team/SPEC.md §5.13).
+ */
+const memberStopped = (m: Member) => m.status !== "active" || m.pauseRequested || m.availability === "unavailable";
+
 export class TeamEngine {
   readonly store: TeamStore;
   readonly changed: () => void;
@@ -202,23 +209,40 @@ export class TeamEngine {
     return at;
   }
   saveMember(member: Member, patch: Partial<Member>) {
-    return this.store.put(
-      "member",
-      {
-        ...member,
-        ...patch,
-        pauseRequested:
-          patch.status === "paused"
-            ? true
-            : patch.status === "active"
-              ? false
-              : member.pauseRequested || member.status === "paused",
-        id: member.id,
-        revision: member.revision + 1,
-        updatedAt: this.at(),
-      },
-      member.revision,
-    );
+    return this.store.transaction(() => {
+      const next = this.store.put(
+        "member",
+        {
+          ...member,
+          ...patch,
+          pauseRequested:
+            patch.status === "paused"
+              ? true
+              : patch.status === "active"
+                ? false
+                : member.pauseRequested || member.status === "paused",
+          id: member.id,
+          revision: member.revision + 1,
+          updatedAt: this.at(),
+        },
+        member.revision,
+      );
+      // A member stopping (paused, Pause and revoke included, archived, its
+      // home chat gone) or the chief's home moving stops Team's normal flow:
+      // every unused approval from the owner's words in the chief's chat goes
+      // for good, and words written before now approve nothing (§5.13). On
+      // the change only, so re-saving a member that already stopped retires
+      // nothing newer; resuming revives nothing.
+      const moved = next.kind === "lead" && next.homeThreadId !== member.homeThreadId && member.homeThreadId !== null;
+      if (moved) this.store.retireApprovals("the chief's home chat moved", this.at(), true);
+      else if (!memberStopped(member) && memberStopped(next))
+        this.store.retireApprovals(
+          `${next.kind === "lead" ? "the chief" : next.kind === "project-lead" ? "a project lead" : "a team member"} stopped (paused, archived or gone)`,
+          this.at(),
+          true,
+        );
+      return next;
+    });
   }
   saveRules(rules: string) {
     core(rules, 350);
@@ -1205,14 +1229,15 @@ export class TeamEngine {
   /**
    * Why the chief, and the member acting on its words (the chief itself, or
    * the task's lead), can't act on an approval now, or null: either paused
-   * (Pause and revoke included), archived or gone.
+   * (Pause and revoke included), archived or gone. Each of those retires
+   * every unused approval as it happens (saveMember); this reads it again.
    */
   actorProblem(actorId?: string | null): string | null {
     const chief = this.chief();
-    if (!chief || chief.status !== "active" || chief.pauseRequested) return "the chief is paused, so the owner's approvals in its chat are on hold";
+    if (!chief || memberStopped(chief)) return "the chief is paused or its home chat is gone, so the owner's words in its chat approve nothing now";
     if (actorId) {
       const actor = this.store.list("member").find((m) => m.id === actorId);
-      if (!actor || actor.status !== "active" || actor.pauseRequested) return "the member acting on the owner's approval is paused or not on the team";
+      if (!actor || memberStopped(actor)) return "the member acting on the owner's approval is paused or not on the team";
     }
     return null;
   }
@@ -1222,8 +1247,10 @@ export class TeamEngine {
     const p = this.store.list("approval").find((x) => x.id === id);
     if (!p) return "the owner's approval is gone";
     if (p.status === "used") return "the owner's approval in the chief's chat was already used";
-    if (p.status !== "active") return "the owner's approval in the chief's chat was replaced or withdrawn";
+    if (p.status !== "active") return `the owner's approval in the chief's chat no longer holds: ${p.outcome ?? "it was replaced"}`;
     if (!(Date.parse(p.expiresAt) > this.now().getTime())) return "the owner's approval in the chief's chat expired";
+    const stopped = this.store.stoppedSince(Date.parse(p.consent.words?.writtenAt ?? "") || 0);
+    if (stopped) return `the owner's approval in the chief's chat no longer holds: ${stopped} after they wrote it`;
     return this.actorProblem(actorId);
   }
   /**
@@ -1250,9 +1277,9 @@ export class TeamEngine {
    */
   voidUnusedApprovals(reason: string): number {
     // Whether or not Team is on: retiring only ever narrows.
-    const unused = this.store.list("approval").filter((p) => p.status === "active");
-    for (const p of unused) this.voidApproval(p.id, reason);
-    return unused.length;
+    const retired = this.store.retireApprovals(reason, this.at());
+    if (retired) this.changed();
+    return retired;
   }
   /** Retire an unused approval for good (the owner's words stopped counting before it was used), whether or not Team is on. */
   voidApproval(id: string, reason: string) {

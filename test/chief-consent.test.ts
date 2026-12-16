@@ -368,6 +368,7 @@ test("only the chief's current home chat counts: a lead's chat, an earlier home,
   assert.match(elsewhere.text, /this turn wasn't started by them/);
   // The chief's home moves (a rollover): its earlier home counts for nothing.
   e.engine.home(e.engine.chief()!, "home-chief-2", "proj_personal");
+  await sleep(2);
   e.says(CHIEF, "Ship t_one");
   const oldHome = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" }, CHIEF);
   assert.equal(oldHome.error, true);
@@ -852,29 +853,70 @@ test("auto-ship turned on from the chief's chat and cancelled in its hold needs 
   assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "off");
 });
 
-test("a lead the owner paused, or a paused chief, can't use an approval from the chief's chat; resumed, it can", async (t) => {
+test("a member paused, archived or gone, or the chief's home moved, retires every unused approval; resuming revives none", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
   await e.review("t_one", "t_rev1");
-  e.sandbox.checks = "1";
-  e.says(CHIEF, "Ship t_one");
-  await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
-  e.sandbox.checks = "0";
-  // Pause and revoke, or Pause in Team settings.
-  e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "paused" });
-  await assert.rejects(e.leadShips("t_one"), /this member is paused or not on the team/);
-  assert.equal(approvals(e)[0]?.status, "active", "nothing spent");
-  e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "active" });
-  // Pausing the chief stops every approval said in its chat, too.
-  e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  const lead = () => e.engine.store.get("member", e.lead.id);
+  const record = (id: string) => e.engine.store.get("approval", id);
+  const retired = (id: string, why: string) => assert.deepEqual([record(id).status, record(id).outcome], ["void", why]);
+  const LEAD_STOPPED = "a project lead stopped (paused, archived or gone)";
+  const CHIEF_STOPPED = "the chief stopped (paused, archived or gone)";
+  // The lead paused, then resumed: nothing comes back.
+  const first = await unusedApproval(e);
+  e.engine.saveMember(lead(), { status: "paused" });
+  retired(first.id, LEAD_STOPPED);
+  e.engine.saveMember(lead(), { status: "active" });
+  retired(first.id, LEAD_STOPPED);
+  assert.equal(e.engine.liveApproval("ship", "t_one"), null);
   await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  // The chief paused (Pause and revoke on one of its asks, say), then resumed.
+  await sleep(2);
+  const second = await unusedApproval(e, "Ship t_one, please");
+  e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  retired(second.id, CHIEF_STOPPED);
   e.engine.saveMember(e.engine.chief()!, { status: "active" });
-  assert.equal((await e.leadShips("t_one")).shipped.length, 1);
+  retired(second.id, CHIEF_STOPPED);
+  // The lead's chat archived (or replaced by a newer lead chat), then back.
+  await sleep(2);
+  const third = await unusedApproval(e, "OK, ship t_one");
+  e.engine.saveMember(lead(), { status: "archived", availability: "unavailable" });
+  retired(third.id, LEAD_STOPPED);
+  e.engine.saveMember(lead(), { status: "active", availability: "available" });
+  retired(third.id, LEAD_STOPPED);
+  // The chief's home chat archived or deleted.
+  await sleep(2);
+  const fourth = await unusedApproval(e, "Ship t_one now");
+  e.engine.saveMember(e.engine.chief()!, { availability: "unavailable" });
+  retired(fourth.id, CHIEF_STOPPED);
+  e.engine.saveMember(e.engine.chief()!, { availability: "available" });
+  // A save that stops nothing (new standing instructions, a lead re-synced as it was, the same home) retires nothing.
+  await sleep(2);
+  const fifth = await unusedApproval(e, "Ship t_one");
+  e.engine.saveStanding(e.engine.chief()!, "Keep replies short.");
+  e.engine.saveMember(lead(), { availability: "available" });
+  e.engine.home(e.engine.chief()!, CHIEF, "proj_other");
+  assert.equal(record(fifth.id).status, "active");
+  // A member already stopped, saved again, retires nothing newer: the lead stays paused while the chief approves.
+  e.engine.saveMember(lead(), { status: "paused" });
+  retired(fifth.id, LEAD_STOPPED);
+  await sleep(2);
+  const heard = heardFromOwner({ threadId: CHIEF, messageId: "msg_while_paused", text: "Ship t_one", at: Date.now() });
+  const sixth = e.engine.recordApproval(chiefConsent(heard, { kind: "ship", taskId: "t_one", reviewId: "t_rev1", heads: [{ path: pathOf("t_one"), head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 2 }] }), false, 60_000);
+  e.engine.saveMember(lead(), { status: "paused" });
+  assert.equal(record(sixth.id).status, "active");
+  assert.match(e.engine.approvalProblem(sixth.id, e.lead.id) ?? "", /paused or not on the team/);
+  e.engine.saveMember(lead(), { status: "active" });
+  assert.equal(e.engine.approvalProblem(sixth.id, e.lead.id), null);
+  // The chief's home moving retires it too.
+  e.engine.home(e.engine.chief()!, "home-chief-2", "proj_personal");
+  retired(sixth.id, "the chief's home chat moved");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
 });
 
-// ---------------------------------------------------------------- review t_ffbbafb4
-
-test("pausing the chief while its ship's checks run stops the push, and spends nothing (review repro)", async (t) => {
+test("pausing the chief while its ship's checks run stops the push and retires the approval; resuming brings back neither it nor the words (review repro)", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
   await e.review("t_one", "t_rev1");
@@ -885,71 +927,92 @@ test("pausing the chief while its ship's checks run stops the push, and spends n
   e.says(CHIEF, "Ship t_one");
   const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
   assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
-  assert.match(result!.items[0]!.detail, /the chief is paused, so the owner's approvals in its chat are on hold/);
+  assert.match(result!.items[0]!.detail, /the chief stopped \(paused, archived or gone\) after the owner wrote that, so their words no longer count/);
   assert.equal(e.shipsOf("t_one").length, 0, "nothing pushed");
-  assert.equal(approvals(e)[0]?.status, "active", "nothing spent");
-  // Resumed, the approval works again (here through the lead's boat_ship).
+  assert.deepEqual(approvals(e).map((p) => p.status), ["void"]);
+  assert.match(approvals(e)[0]!.outcome ?? "", /the chief stopped \(paused, archived or gone\)/);
+  // Resumed: no lead can use it, and the same message, still the chief's turn, approves nothing.
   e.engine.saveMember(e.engine.chief()!, { status: "active" });
-  assert.equal((await e.leadShips("t_one")).shipped.length, 1);
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  const again = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(again.error, true);
+  assert.match(again.text, /the chief stopped \(paused, archived or gone\) after the owner wrote that/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  // New words of the owner's do.
+  await sleep(2);
+  e.says(CHIEF, "Ship t_one");
+  assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).result?.items.map((item) => item.outcome), ["shipped"]);
 });
 
-test("pausing the acting lead while its ship's checks run stops the push (review repro)", async (t) => {
+test("pausing the acting lead, or the chief, while a lead's ship checks run stops the push and retires the approval (review repro)", async (t) => {
   const e = await setup(t);
   await e.task("t_one");
   await e.review("t_one", "t_rev1");
-  // An approval left live: the chief's own ship stopped on a failed check.
-  e.sandbox.checks = "1";
-  e.says(CHIEF, "Ship t_one");
-  await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
-  e.sandbox.checks = "0";
+  const first = await unusedApproval(e);
   e.sandbox.onChecks = () => {
     e.sandbox.onChecks = null;
     e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "paused" });
   };
-  await assert.rejects(e.leadShips("t_one"), /the member acting on the owner's approval is paused or not on the team/);
+  await assert.rejects(e.leadShips("t_one"), /a project lead stopped \(paused, archived or gone\)/);
   assert.equal(e.shipsOf("t_one").length, 0, "nothing pushed");
-  assert.equal(approvals(e)[0]?.status, "active", "nothing spent");
-  // And the chief paused meanwhile, for the lead's ship: the same.
+  assert.equal(e.engine.store.get("approval", first.id).status, "void", "retired, not spent");
+  // Resumed, nothing comes back.
   e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "active" });
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  // And the chief paused meanwhile, for the lead's ship: the same.
+  await sleep(2);
+  const second = await unusedApproval(e, "Ship t_one, please");
   e.sandbox.onChecks = () => {
     e.sandbox.onChecks = null;
     e.engine.saveMember(e.engine.chief()!, { status: "paused" });
   };
-  await assert.rejects(e.leadShips("t_one"), /the chief is paused/);
+  await assert.rejects(e.leadShips("t_one"), /the chief stopped \(paused, archived or gone\)/);
   assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(e.engine.store.get("approval", second.id).status, "void");
 });
 
 test("spending an approval is the last word: Team, its status and expiry, and who acts, all read in that one step", async (t) => {
   const e = await setup(t);
+  await sleep(2);
   const heard = heardFromOwner({ threadId: CHIEF, messageId: "msg_spend", text: "Ship t_one", at: Date.now() });
   const approval = e.engine.recordApproval(chiefConsent(heard, { kind: "ship", taskId: "t_one", reviewId: "t_rev1", heads: [{ path: "/w", head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 1 }] }), false, 60_000);
   const refuses = (why: RegExp) => {
     assert.throws(() => e.engine.spendApproval(approval.id, e.lead.id), why);
     assert.equal(e.engine.store.get("approval", approval.id).status, "active", "nothing spent");
   };
+  // Each written straight to the store, as a stale reader might leave it: the spend step reads it
+  // itself. (Through Team, a pause, an archive or Turn off also retires the approval: tests above and below.)
   const member = (id: string) => e.engine.store.get("member", id);
-  e.engine.saveMember(e.engine.chief()!, { status: "paused" });
-  refuses(/The chief is paused/);
-  e.engine.saveMember(e.engine.chief()!, { status: "active" });
-  e.engine.saveMember(member(e.lead.id), { status: "paused" });
+  const put = (id: string, patch: Partial<Member>) => {
+    const m = member(id);
+    e.engine.store.put("member", { ...m, ...patch, revision: m.revision + 1 }, m.revision);
+  };
+  put(e.chief.id, { status: "paused" });
+  refuses(/The chief is paused or its home chat is gone/);
+  put(e.chief.id, { status: "active" });
+  put(e.chief.id, { availability: "unavailable" });
+  refuses(/The chief is paused or its home chat is gone/);
+  put(e.chief.id, { availability: "available" });
+  put(e.lead.id, { status: "paused" });
   refuses(/The member acting on the owner's approval is paused/);
-  e.engine.saveMember(member(e.lead.id), { status: "active" });
+  put(e.lead.id, { status: "active" });
   // A pause requested (Pause and revoke) counts as paused, whatever the status says.
-  e.engine.store.put("member", { ...member(e.lead.id), pauseRequested: true, revision: member(e.lead.id).revision + 1 }, member(e.lead.id).revision);
+  put(e.lead.id, { pauseRequested: true });
   refuses(/paused/);
-  e.engine.store.put("member", { ...member(e.lead.id), pauseRequested: false, revision: member(e.lead.id).revision + 1 }, member(e.lead.id).revision);
+  put(e.lead.id, { pauseRequested: false });
   const record = e.engine.store.get("approval", approval.id);
   e.engine.store.put("approval", { ...record, expiresAt: new Date(Date.now() - 1_000).toISOString(), revision: record.revision + 1 }, record.revision);
   refuses(/expired/);
   const expired = e.engine.store.get("approval", approval.id);
   e.engine.store.put("approval", { ...expired, expiresAt: record.expiresAt, revision: expired.revision + 1 }, expired.revision);
-  e.engine.store.saveSetting("enabled", false);
+  const team = (on: boolean) => e.engine.store.db().prepare("UPDATE team_settings SET body=? WHERE id='enabled'").run(JSON.stringify(on));
+  team(false);
   refuses(/Turn on Team/);
-  e.engine.store.saveSetting("enabled", true);
+  team(true);
   assert.equal(e.engine.spendApproval(approval.id, e.lead.id).status, "used");
   assert.throws(() => e.engine.spendApproval(approval.id, e.lead.id), /already used/);
   // No new approval, and no answer from the owner's words, while the chief is paused.
-  e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  put(e.chief.id, { status: "paused" });
   assert.throws(() => e.engine.recordApproval(chiefConsent(heard, { kind: "ship", taskId: "t_two", reviewId: "t_rev2", heads: [{ path: "/w", head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 1 }] }), false, 60_000), /The chief is paused/);
 });
 
@@ -966,12 +1029,16 @@ test("a pause, or Team turned off, while the plugin reads the chief's chat appro
   assert.equal(paused.error, true);
   assert.match(paused.text, /Team or the chief changed while the plugin read this chat/);
   e.engine.saveMember(e.engine.chief()!, { status: "active" });
+  // New words after the resume (the pause ended what earlier words could approve).
+  await sleep(2);
+  e.says(CHIEF, "Ship t_one");
   e.hooks.onOutline = () => {
     e.hooks.onOutline = null;
     e.engine.store.saveSetting("enabled", false);
   };
   const off = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
   assert.equal(off.error, true);
+  assert.match(off.text, /Team or the chief changed while the plugin read this chat/);
   e.engine.store.saveSetting("enabled", true);
   assert.equal(e.shipsOf("t_one").length, 0);
   assert.equal(approvals(e).length, 0);
@@ -1232,4 +1299,52 @@ test("an owner's message in the chief's chat while Team is off voids every unuse
   assert.equal(e.engine.store.get("approval", second.id).status, "void");
   await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
   assert.equal(e.shipsOf("t_one").length, 0);
+});
+
+test("turning Team off retires every unused approval, by any path, with its reason", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const first = await unusedApproval(e);
+  await e.harness.behavior.callRpc("teamSave", { enabled: false });
+  const record = (id: string) => e.engine.store.get("approval", id);
+  assert.deepEqual([record(first.id).status, record(first.id).outcome], ["void", "Team was turned off"]);
+  const events = e.engine.store.db().prepare("SELECT kind, body FROM team_events WHERE assignment_id=? AND kind='approval-void'").all(first.id) as { kind: string; body: string }[];
+  assert.equal(events.length, 1);
+  assert.match(events[0]!.body, /Team was turned off/);
+  // Any other path that turns it off (a failed setup, say) does the same.
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  await sleep(2);
+  const second = await unusedApproval(e, "Ship t_one, please");
+  e.engine.store.saveSetting("enabled", false);
+  assert.deepEqual([record(second.id).status, record(second.id).outcome], ["void", "Team was turned off"]);
+});
+
+test("turning Team on again revives no approval, and no words written before it was turned off", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const first = await unusedApproval(e);
+  await e.harness.behavior.callRpc("teamSave", { enabled: false });
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  assert.equal(e.engine.enabled(), true);
+  assert.deepEqual([e.engine.store.get("approval", first.id).status, e.engine.store.get("approval", first.id).outcome], ["void", "Team was turned off"]);
+  assert.equal(e.engine.liveApproval("ship", "t_one"), null);
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  // The same message, still the chief's current turn, approves nothing now: not the same task, not another.
+  const replay = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(replay.error, true);
+  assert.match(replay.text, /Team was turned off after the owner wrote that, so their words no longer count/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).filter((p) => p.status === "active").length, 0);
+  // Even an approval recorded from those words some other way doesn't hold: the gate and the spend step read when they were written.
+  const heard = heardFromOwner({ threadId: CHIEF, messageId: "msg_before_off", text: "Ship t_one", at: Date.parse(first.createdAt) });
+  const stale = e.engine.recordApproval(chiefConsent(heard, first.consent.subject), false, 60_000);
+  assert.match(e.engine.approvalProblem(stale.id, e.lead.id) ?? "", /no longer holds: Team was turned off after they wrote it/);
+  assert.throws(() => e.engine.spendApproval(stale.id, e.lead.id), /Team was turned off/);
+  e.engine.voidApproval(stale.id, "test");
+  // New words of the owner's, written after it's on again, decide.
+  await sleep(2);
+  e.says(CHIEF, "Ship t_one");
+  assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).result?.items.map((item) => item.outcome), ["shipped"]);
 });

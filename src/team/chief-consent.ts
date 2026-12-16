@@ -35,7 +35,10 @@
 // with nothing awaited in between. A lead's boat_ship accepts a stored approval
 // that's still unused, at the same head, while it and the chief are active
 // (src/team/consent.ts), until the owner's next message in the chief's chat
-// (fresh words decide: ownerWroteIn) and for 2 hours at most.
+// (fresh words decide: ownerWroteIn, Team on or off), until anything stops
+// Team's flow (Team turned off, a member paused, archived or gone, the chief's
+// home moved: TeamStore.retireApprovals, and words written before that approve
+// nothing after it: stoppedSince), and for 2 hours at most. Nothing revives one.
 // Never covered: anything the command doesn't name, work that changed after
 // it, and money, messages to people, personal uploads, deletions and full
 // access on the Mac unless the command names them explicitly.
@@ -63,7 +66,8 @@ export const DISCARD_HINT = "The owner discards it in the task's lead chat (thei
 /**
  * How long an approval said in the chief's chat stays usable (by a lead, say,
  * after the chief's own ship stopped), bound to its head either way: until
- * the owner writes in the chief's chat again (ownerWroteIn), and 2 hours at most.
+ * the owner writes in the chief's chat again (ownerWroteIn), until anything
+ * stops Team's flow (TeamStore.retireApprovals), and 2 hours at most.
  */
 export const APPROVAL_TTL_MS = 2 * 60 * 60_000;
 
@@ -181,6 +185,9 @@ export async function heardInChiefChat(
   if (input.messageId && input.messageId !== latest.id) return { ok: false, reason: `${input.messageId} isn't the owner's latest message in this chat` };
   const quote = input.quote.trim();
   if (quote.length < 4 || !origin!.input.includes(quote)) return { ok: false, reason: "quote the owner's command verbatim from their latest message in this chat" };
+  // Team turned off, a member paused or gone since they wrote: their words approve nothing now (the gate reads it again).
+  const stopped = engine.store.stoppedSince(origin!.at);
+  if (stopped) return { ok: false, reason: `${stopped} after the owner wrote that, so their words no longer count; ask them to say it again` };
   // What the final gate compares against from here on (src/team/consent-gate.ts): this exact turn, its text, this home, this chief.
   return {
     ok: true,
@@ -260,9 +267,9 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
 
 /**
  * After the chief's own attempt stopped: if the owner's words themselves no
- * longer count (their turn edited, added to or replaced, or the chief's home
- * moved), the approval made from them is retired for good, so no lead can use
- * it later. A pause or Team being off only holds it.
+ * longer count (their turn edited, added to or replaced, the chief's home
+ * moved, or Team's flow stopped since they wrote), the approval made from them
+ * is retired for good, so no lead can use it later. (A stop retires it anyway.)
  */
 function voidIfWordsGone(runtime: Runtime, engine: TeamEngine, ctx: ConsentContext, approvalId: string): void {
   const gone = wordsProblem(runtime, engine, ctx);

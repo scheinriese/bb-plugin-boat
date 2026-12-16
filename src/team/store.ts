@@ -182,11 +182,48 @@ export class TeamStore {
     return row ? JSON.parse(row.body) : fallback;
   }
   saveSetting(id: string, value: unknown) {
-    this.db()
-      .prepare(
-        "INSERT INTO team_settings(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-      )
-      .run(id, JSON.stringify(value));
+    this.transaction(() => {
+      const wasOn = id === "enabled" && this.setting<boolean>("enabled", false) === true;
+      this.db()
+        .prepare(
+          "INSERT INTO team_settings(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        )
+        .run(id, JSON.stringify(value));
+      // Team turned off, by any path: every unused approval from the owner's
+      // words in the chief's chat goes for good (docs/team/SPEC.md §5.13), and
+      // words written before now never approve anything again.
+      if (id === "enabled" && value !== true) this.retireApprovals("Team was turned off", undefined, wasOn);
+    });
+  }
+  /**
+   * Retire every unused approval said in the chief's chat, for good, whether
+   * or not Team is on: whatever stops Team's normal flow (Team turned off, the
+   * chief or a project lead paused or gone, the chief's home moved) or a new
+   * message of the owner's there. Nothing ever revives one. Returns how many.
+   * `stop`: Team's flow stopped, so the owner's words written before `at`
+   * never approve anything again either (`stoppedSince`); a new message of
+   * theirs isn't a stop.
+   */
+  retireApprovals(reason: string, at = new Date().toISOString(), stop = false): number {
+    return this.transaction(() => {
+      if (stop) this.saveSetting("approvalsStopped", { at, reason });
+      let retired = 0;
+      for (const p of this.list("approval")) {
+        if (p.status !== "active") continue;
+        this.event(p.id, "approval-void", "Harbormaster", at, { reason });
+        this.put("approval", { ...p, status: "void", outcome: reason.slice(0, 600), revision: p.revision + 1, updatedAt: at }, p.revision);
+        retired++;
+      }
+      return retired;
+    });
+  }
+  /**
+   * What last stopped Team's flow (retireApprovals with `stop`), when the
+   * owner's words written at `writtenAt` (ms) predate it; otherwise null.
+   */
+  stoppedSince(writtenAt: number): string | null {
+    const stop = this.setting<{ at: string; reason: string } | null>("approvalsStopped", null);
+    return stop && !(writtenAt > Date.parse(stop.at)) ? stop.reason : null;
   }
   event(
     assignmentId: string,
