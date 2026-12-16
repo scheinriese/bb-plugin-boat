@@ -88,6 +88,49 @@ needs one bb feature: a caller label in a plugin's RPC context that tells
 bb's own app from a CLI client. When bb has it, `registerOwnerRpc`
 (src/owner-consent.ts) is the one place that would require it.
 
+### Your words in the chief's chat
+
+With Team on, you can approve work by telling the chief so in its home chat
+("Ship t_ab12cd34", "Ship everything that's reviewed", "Approve k_…",
+"Turn on auto-ship for all projects"), instead of visiting each lead's chat
+or tapping each card (docs/team/SPEC.md §5.13). The rule is the same as
+everywhere else: only your own typed words count, never text an agent wrote.
+The chief passes your words to `team_owner_approve`, and the plugin checks
+them itself (src/team/chief-consent.ts, src/owner-intent.ts):
+
+- It's a turn you started in the chief's current home chat, typed in bb's
+  app: never a relay, another chat's message, another member, an agent's
+  turn, a tool result, or a send bb says came through its CLI, its SDK or a
+  plugin. An earlier home chat, a lead's chat or a task chat doesn't count
+  here.
+- It's your latest message there, the one that started the turn, and you
+  wrote it after the work last changed (its latest turn was reported).
+- The whole message is one command that names what it approves: tasks and
+  asks by their ids, projects by id or name, or "all ready" / "everything
+  that's reviewed". "Ship it" names nothing there. A quotation ("the
+  designer said ship it", a "> " line), a question, a condition, a negation
+  or reported speech refuses, as for auto-ship. One message approves each
+  item once.
+
+Then the plugin keeps a consent record with your message's id and text, and
+acts. A ship ships only the head that a separate review task approved,
+after the plugin runs the checks there, pinned to that commit, exactly as an
+automatic ship does; "everything that's reviewed" covers only work that was
+ready with an approving review at its current head when you wrote. A
+project lead's own `boat_ship` accepts the record, still at that head; a
+relayed "the owner approved it" never does. What shipped shows in Your move
+with **Undo**, the lead's chat is told, and your devices get a notice. An
+ask that spends money, sends messages to people, uploads personal data,
+deletes, or gives full access on your Mac counts only when your command
+says so ("Approve the spend k_…"); throwing work away names each task.
+
+What's left is the same as for auto-ship: bb's CLI can post a message into a
+chat, so your words are only as strong as bb's own record of who sent them,
+and a turn with no origin on record is accepted on its initiator and
+sending chat alone. There's no hold on these ships: like your OK in the
+task's own chat, they're your explicit words; Undo reverts with a new
+commit or a revert pull request.
+
 ### Ships automatically after independent review
 
 A project set to **Ships automatically after independent review**
@@ -166,7 +209,9 @@ and pushes nothing. A ship under your explicit OK in the chat or a Team
 grant is pinned the same way, to the head it was approved at.
 
 Only you turn it on, and only by saying so in your own message in that
-project's orchestrator chat ("Turn on auto-ship"). There's no switch for it
+project's orchestrator chat ("Turn on auto-ship") or, with Team on, in the
+chief's chat naming it or all projects ("Turn on auto-ship for all
+projects"). There's no switch for it
 in settings: bb tells a plugin's settings handler only that "a client"
 called, and its CLI is a client too, so a tap can't be told from an agent
 using the CLI. Delivery shows how to turn it on and can only make delivery
@@ -188,7 +233,8 @@ src/turn-origins.ts):
   a negation ("Don't turn on auto-ship"), a question or a request to
   explain ("Explain how to turn on auto-ship"), "could" or "should", a
   condition or a later time, a quotation, or what someone else said.
-- It's in the project's own orchestrator chat.
+- It's in the project's own orchestrator chat, or the chief's current home
+  chat naming the project or all projects.
 
 It waits 30 seconds with Cancel, and your devices get the notice
 "Auto-ship turned on for <project>", always. The approval covers the
@@ -372,7 +418,9 @@ may use paid extra usage; it is not covered by that delegated confirmation.
   yours (an "owner tap", with a consent record that guards read) only when it
   comes through the plugin's UI handlers, the same channel as the overview's
   Ship and Merge; agent tools can't make one, and a typed reply never makes a
-  grant without your confirm. bb doesn't tell a plugin who is behind a
+  grant without your confirm. Your own words in the chief's chat count too,
+  but only once the plugin has checked them itself (see "Your words in the
+  chief's chat" above); the record keeps your message's id and text. bb doesn't tell a plugin who is behind a
   client, so an agent with `bb` CLI access can reach those handlers as the
   app does: risky actions still need the Confirm step, a ship or merge under
   your approval waits 30 seconds with Cancel and a push notice, and "Wasn't

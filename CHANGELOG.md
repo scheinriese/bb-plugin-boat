@@ -93,6 +93,35 @@
   task whose commits shipped after its last turn shows as done, so Ship clears
   it from the board. The task and its sandbox stay as they are; a new turn
   opens it again.
+- **Approve anything by talking to the chief.** With Team on, your own
+  message in the chief's home chat now approves work, for any project, as
+  your words in a lead's chat or a tap in the tray do: "Ship t_ab12cd34",
+  "Ship everything that's reviewed" (or "… in <project>"), "Approve k_…",
+  "Discard t_…", "Turn on auto-ship for all projects". The chief passes them
+  to the new `team_owner_approve`, and the plugin checks them itself: a turn
+  you started in bb's app (never a relay, another chat, an agent, a tool
+  result or a send through bb's CLI or SDK), in the chief's current home
+  chat, your latest message there, written after the work last changed, and
+  the whole message one command naming what it approves (a task or ask by
+  its id, a project, or "all ready"; "Ship it" names nothing there, and a
+  quotation such as "the designer said ship it" never counts). The plugin then keeps
+  a consent record with your message's id and text, and acts: each ship goes
+  out only at the head an independent review approved, after the checks the
+  plugin runs there, pinned to that commit (a pull request merges at its
+  reviewed head once GitHub's checks pass), and "everything that's
+  reviewed" covers only work that was ready with an approving review at its
+  current head when you wrote. The chief tells you what shipped and what
+  didn't, item by item; Your move shows each ship as "Shipped with your OK"
+  with **Undo**, the lead's chat is told, and your devices get a notice. A
+  lead's `boat_ship` accepts the same record while it still matches the
+  work, and a lead's ship ask for work you already approved there comes back
+  answered with no tap; a relayed "the owner approved" stays data. An ask
+  that spends money, messages people, uploads personal data, deletes or
+  gives full access on your Mac counts only when you say so ("Approve the
+  spend k_…"), and discarding names each task. Auto-ship turned on from the
+  chief's chat keeps its 30-second hold, notice, Cancel and Undo, and each
+  message counts once per project (docs/team/SPEC.md §5.13, SECURITY.md).
+
 - **Team: Your move is one place for everything waiting on you.** Today's Your
   move now lists, besides every open Team ask, Harbormaster's open decisions
   no ask adopted (with an adopted decision's concise title), work ready to

@@ -187,6 +187,13 @@ thread-messaging`). bb's send API takes no idempotency key (§4.8).
 **Grant** `g_…`: `{actionClass, targets, members, expiresAt, usesLeft,
 cardId, evidence, status: active | used | expired | revoked, uses[]}`.
 
+**Owner approval** `oc_…` (§5.13): `{consent (channel chief-chat, with the
+owner's message: chat, bb's message id, their words, when written), batch,
+status: active | used | void, expiresAt, usedAt, outcome}`. What the owner
+approved by saying so in the chief's chat; its consent's subject binds it
+(a ship to the head its approving review recorded, a discard to the task's
+turn). Spent once, right before the action.
+
 **Card**: a card is how an **ask** `k_…` (§5.9, the full field list) is
 drawn. The ask reuses Harbormaster's `Decision` record (question,
 recommendation, options, context, status) with new fields `kind: decision |
@@ -509,6 +516,11 @@ Every message Team relays starts with one plugin-written label:
   agent never makes a grant by itself either: it waits for the owner's
   confirm in bb (§5.11). The code states this rule as `CONSENT` in
   `src/team/instructions.ts`.
+- **The owner's own words in the chief's chat** are the one way words said
+  in one chat approve work done in another (§5.13). The plugin checks them
+  itself (`team_owner_approve`) and keeps an approval record; a member
+  never acts on the words relayed, only on that record, which its guard
+  reads (`CHIEF_CHAT_RULE` in `src/team/instructions.ts`).
 
 ### 5.2 What bot-started turns may do
 
@@ -780,7 +792,7 @@ same record.
 | `scope` | Approvals only: action class, targets, members (one by default), expiry, uses |
 | `state` | `open`; `confirming` (Confirm tier: an option was chosen and the confirm step is open); `verifying` (Do asks: the user did it and Team is checking the effect); `answered`; `expired`; `withdrawn`; `superseded` |
 | `closedReason` | Why Team closed it itself, in plain words its card shows (a retired approval, §5.10); otherwise none and the card says "This ask was replaced." |
-| `answer` | Choice, optional text, time, surface, **provenance** (`owner tap` from bb's UI handler, or `typed reply`; `unverified tap` only on older answers not provably from the app), and the **consent** record that made it take effect (§5.11) |
+| `answer` | Choice, optional text, time, surface, **provenance** (`owner tap` from bb's UI handler, `typed reply`, or `owner words` from the owner's own message in the chief's chat, §5.13; `unverified tap` only on older answers not provably from the app), and the **consent** record that made it take effect (§5.11) |
 | `after` | What the answer can still do: `undoUntil` (only for reversible effects), `revocable` (grant uses left), `heldUntil` (a send held before it goes out), `ranAt` (when the effect happened) |
 | `revision` | Compare-and-swap counter |
 
@@ -1132,7 +1144,7 @@ is kept on the ask (§5.11). That form shows GitHub's facts (number, title,
 base, commits, head); `acceptMergeConfirmation` takes the form's own
 request id and accepts only the consent minted for that request.
 
-**Two accepted paths, nothing else:**
+**Three accepted paths, nothing else:**
 
 1. The owner wrote in the task's orchestrator chat since its latest turn was
    reported there (Harbormaster's existing check). Team relays and `[bb
@@ -1152,6 +1164,13 @@ request id and accepts only the consent minted for that request.
      refused. No agent *tool* can confirm one; an agent with `bb` CLI
      access reaches the same handler as the app (check A, §5.11);
    - and whose use ships exactly the approved head (below).
+3. With Team on, from the task's orchestrator chat: the owner's OK said in
+   the chief's chat (§5.13), a live approval for this task. Its guard is an
+   automatic ship's with their words in place of a policy: the approval is
+   unused and unexpired, the task's latest approving independent review is
+   the one it names, the head and fetched base are the ones that review
+   recorded, the checks the plugin runs at that head pass, and the push is
+   pinned to that head. It's spent with nothing awaited before the push.
 
 **What the owner sees.** A ship scope may name only tasks its member runs
 from its home chat (`team_create_ask` refuses others), so the confirm can
@@ -1217,10 +1236,11 @@ chat, or a live task chat it orchestrates from home (the lead's, when the
 chief asks for it).
 
 **The chief asks for a lead.** When the owner approves in the chief's chat,
-the chief doesn't relay the words. It calls `team_create_ask` with the
-lead's `memberId` (only the chief, only for an active project lead), so the
-ask shows in the lead's strip and its grant is the lead's: the lead's guard
-accepts it, the chief's and other leads' don't. When the owner confirms a
+the chief doesn't relay the words: it calls `team_owner_approve` (§5.13),
+which checks them and acts. When the owner would rather tap, it calls
+`team_create_ask` with the lead's `memberId` (only the chief, only for an
+active project lead), so the ask shows in the lead's strip and its grant is
+the lead's: the lead's guard accepts it, the chief's and other leads' don't. When the owner confirms a
 scoped ask that has no assignment to resume, Team sends the member a
 labelled answer relay so it can retry; the relay is never the consent.
 When a project gets a new lead chat, an ask still waiting for the owner
@@ -1302,6 +1322,14 @@ That channel is now the one source of the owner's consent:
   makes a grant by itself: an answer that would, waits for the owner's
   confirm in bb. Tests call every Team tool with forged consent fields and
   check that only the UI modules call `registerOwnerRpc`.
+- **One more channel, the owner's own words (§5.13).** `team_owner_approve`
+  is an agent tool, and it gets no `OwnerTap` either. It mints a record of
+  the second channel, `chief-chat`, only for a message the plugin itself
+  read from bb and registered (`heardFromOwner`, called only from
+  `src/team/chief-consent.ts`): the owner's own typed turn in the chief's
+  current home chat, whose whole message names the item. Nothing in its
+  input can make one; tests check that only that module registers a
+  message and mints from it.
 
 **Bound and used once.**
 
@@ -1398,8 +1426,9 @@ finish the work, instead of an OK per item. Delivery gains a third mode,
 **Ships automatically after independent review**, next to pull requests and
 shipping after the owner's OK.
 
-**Turning it on: only the owner's words in the project's orchestrator chat.**
-No settings switch can turn it on or resume it. The Plugin SDK gives a UI
+**Turning it on: only the owner's words in the project's orchestrator chat**
+(or, with Team on, in the chief's chat naming the project or all projects,
+§5.13). No settings switch can turn it on or resume it. The Plugin SDK gives a UI
 RPC handler nothing that proves a person tapped it: its context has only
 `experimental_caller` (`plugin` or `client`, and the bb CLI is a `client`
 too), any client can answer a plugin's forms (`threads.interactions.respond`),
@@ -1700,6 +1729,114 @@ sender record, and a turn with no origin is trusted on its initiator and
 sending chat alone. Out of scope for now, and listed in SECURITY.md: a
 separate check sandbox with trusted tooling, and stronger attestation that
 the checks ran as reported.
+
+### 5.13 Owner consent through the chief's chat
+
+**Goal:** the owner approves anything by talking to the chief. "Ship
+everything that's reviewed", "Ship t_ab12cd34", "Approve k_…", "Turn on
+auto-ship for all projects", said in the chief's home chat, approve that
+work, without visiting each lead's chat or tapping each card.
+
+**The invariant is kept, the place moves.** Consent still comes only from
+the owner's own typed turn (or their tap), never from text an agent wrote:
+a relay, a quote, tool output, another member's message or injected
+content. The chief's current home chat becomes a second place where the
+owner's own words count, for any Team project. Words in the task's own
+orchestrator chat count as before (§5.10, §5.12).
+
+**What the plugin checks.** The chief calls `team_owner_approve` with the
+action, what it names and the owner's command verbatim (`quote`; bb's
+`message_id` too, when it has it). `src/team/chief-consent.ts` reads
+everything else itself, never from the tool's input:
+
+- The tool runs in the chief's **current** home chat (not an earlier home,
+  a lead's chat or a task chat), and the chief isn't paused.
+- bb's dispatch record of the turn (`TurnOrigins`, `notOwnersTurn`): the
+  owner started it, typed in bb's app or with no origin on record, from no
+  other chat. An agent's or system turn, a relay, another chat's message,
+  a mixed group, and a send bb says came through its CLI, its SDK or a
+  plugin never count.
+- **Recent:** that turn's message is the chat's latest user message (bb's
+  conversation outline, with its id); a given `message_id` must be it. Only
+  the owner's current turn counts, and the record is cleared when the chat
+  goes idle.
+- **Affirmative for the item** (`chiefAffirmative` in
+  `src/owner-intent.ts`): the same folding and refusals as the orchestrator
+  chat's grammar (§5.12: no quotation, relay label, reported speech,
+  question, condition, modal or negation, so "the designer said ship it" and
+  "> Ship t_…" refuse), then the whole message must be one command that
+  **names** what it approves: tasks and asks by their ids, projects by id
+  or name, or "all ready" / "everything that's reviewed". "It" or "this"
+  names nothing here. A call for anything the command doesn't name is
+  refused.
+- **Not older than the work:** the message was written (the turn's `at`,
+  a queued message's own time) after the task's latest turn was reported.
+  For a batch, the approving review also predates it, and the sandbox's
+  head is still the reviewed one.
+
+Only then does it mint a consent record (`OwnerConsent`, channel
+`chief-chat`, `via: team_owner_approve`, `words: {provenance: "owner words
+in chief chat", threadId, messageId, quote, writtenAt}`). `chiefConsent` in
+`src/owner-consent.ts` mints one only for a message `heardFromOwner`
+registered (§5.11). An approval for work is kept as an **owner approval**
+record (§3.2): its subject binds it, it lasts 24 hours, it's spent once,
+and one message approves each task's action once.
+
+**What it covers.**
+
+| The owner says | The chief calls | What happens |
+| --- | --- | --- |
+| "Ship t_ab12cd34" (several ids too) | `action: ship, targets` | Each task ships (or its pull request merges), bound to the head its latest approving independent review recorded |
+| "Ship everything that's reviewed", "Ship all ready" (optionally "in <project>") | `action: ship, all` (`project`) | Every open task that, at that moment, is ready with an approving review at its current head, in every project or the one named; never one in a project that ships automatically now (the plugin does those) |
+| "Approve k_…", "Answer k_… with <option>" | `action: answer, ask_id` (`option`) | The ask is answered with the owner's words as both tap and confirm (`owner words`); a scoped one gets a grant carrying the record. A ship ask ships its tasks as above, and gets no grant |
+| "Discard t_…" | `action: discard, targets` | The task closes and its unshipped work is thrown away; never for "all" |
+| "Turn on auto-ship for all projects" (or a named project) | `action: auto-ship-on` | As in the orchestrator chat (§5.12): the 30-second hold, the notice, Cancel, Undo, a new message after the last Pause; each message counts once per project |
+| (anything) | `action: auto-ship-off` | Off needs no words: it's stricter |
+
+**A ship or merge under it** is an automatic ship's guard with the owner's
+words in place of a policy (`AutoShip.approvedShip`, `approvedMerge`):
+right before the push, and again after every awaited step, the approval is
+live, the task's latest approving independent review is the one it names,
+the head and fetched base are the ones that review recorded, and the checks
+the plugin runs at that head pass (GitHub's on a pull request's head).
+The push is pinned to that head, and the approval is spent with nothing
+awaited before it. It's the owner's explicit OK, so there's no hold and no
+kill switch, as for an OK in the task's own chat. Each ship or merge is an
+audit entry (`by: chief`), shown in Your move as "Shipped with your OK:
+<title>" with **Undo** for 24 hours. The lead's chat is told what shipped
+(or why not), the owner's devices get one notice, and the tool's result
+lists every item the words resolved to, with what became of it, for the
+chief to tell the owner.
+
+**Leads accept it.** The record is the consent; a relayed "the owner
+approved it in the chief's chat" is data. A lead's `boat_ship` (and
+`bb boat task ship`) accepts a live approval for its task, from the task's
+orchestrator chat, through the same guard (§5.10, path 3). When a lead
+raises a ship ask for work the owner already approved there (the same
+tasks, the approval still at their current head and review), the ask comes
+back answered, with no tap and no grant.
+
+**Never consent:**
+
+- an agent's message, even in the chief's chat;
+- a quotation inside the owner's message ("the designer said ship it");
+- a message older than the work's last change, or not the chat's latest;
+- anything in a chat other than the chief's current home;
+- anything the command doesn't name.
+
+**Named explicitly or not at all.** An ask that spends money (`spend`),
+sends messages to people (`external-send`), submits or uploads personal
+data (`submit-personal`), deletes (`destroy`) or gives full access on the
+Mac (`local-full-access`) counts only when the command says what it is
+("Approve the spend k_…", "Approve the upload k_…"); "Approve k_…"
+refuses. Discarding names each task. A batch covers ships only.
+
+**What's left.** As in §5.12: bb's CLI can post a message into a chat, so
+the owner's words are as strong as bb's own record of who sent them; a turn
+with no origin on record is accepted on its initiator and sending chat
+alone. The chief's turn is the agent's, so it decides when to call the
+tool, but it can't widen what the words name. A batch ships one task after
+another within the chief's turn, with the checks for each.
 
 ## 6. Memory
 
