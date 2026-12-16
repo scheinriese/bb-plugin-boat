@@ -288,11 +288,11 @@ test("re-review repro: an edit git is told to hide (assume-unchanged, skip-workt
 
 test("review round 4 repro: git pointed at a clean copy (core.worktree, config.worktree, GIT_WORK_TREE) never stands in for the checkout the checks run in", () => {
   const SOURCE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') ? 0 : 1)\"" } }), "lib/value.js": "module.exports = false;\n" };
-  /** The pinned commit, a clean copy of its files elsewhere, and the checkout's source edited so the test passes. */
+  /** The pinned commit, a clean clone of it elsewhere, and the checkout's source edited so the test passes. */
   const setup = () => {
     const p = pinnedProject(SOURCE);
-    const clean = mkdtempSync(join(tmpdir(), "boat-clean-"));
-    execFileSync("bash", ["-c", 'git -C "$1" archive HEAD | tar -x -C "$2"', "-", p.worker, clean], { env: ENV });
+    const clean = join(mkdtempSync(join(tmpdir(), "boat-clean-")), "copy");
+    git(p.worker, "clone", "--quiet", p.worker, clean);
     writeFileSync(join(p.worker, "lib/value.js"), "module.exports = true;\n");
     return { ...p, clean };
   };
