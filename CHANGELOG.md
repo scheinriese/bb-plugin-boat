@@ -97,7 +97,7 @@
   message in the chief's home chat now approves work, for any project, as
   your words in a lead's chat or a tap in the tray do: "Ship t_ab12cd34",
   "Ship everything that's reviewed" (or "… in <project>"), "Approve k_…",
-  "Discard t_…", "Turn on auto-ship for all projects". The chief passes them
+  "Turn on auto-ship for all projects". The chief passes them
   to the new `team_owner_approve`, and the plugin checks them itself: a turn
   you started in bb's app (never a relay, another chat, an agent, a tool
   result or a send through bb's CLI or SDK), in the chief's current home
@@ -119,11 +119,11 @@
   answered with no tap; a relayed "the owner approved" stays data. An ask
   that spends money, messages people, uploads personal data, deletes or
   gives full access on your Mac counts only when you say so ("Approve the
-  spend k_…"), and discarding names each task and throws away only the
-  exact work its latest turn left (recorded when the turn ends, read again
-  right before the close; anything added since keeps it). Each message of
-  yours approves each item once, so a held send you Cancel needs new words,
-  and pausing a lead or the chief stops their approvals. Auto-ship turned on from the
+  spend k_…"). Throwing work away is never approved there: you do it in
+  the task's lead chat or with Close on the overview. Each message of
+  yours approves each item once, so a held send you Cancel needs new
+  words, and pausing a lead or the chief stops their approvals, even for a
+  ship whose checks are already running. Auto-ship turned on from the
   chief's chat keeps its 30-second hold, notice, Cancel and Undo, covers the
   projects as they were when you wrote, and each message counts once per
   project (docs/team/SPEC.md §5.13, SECURITY.md).
