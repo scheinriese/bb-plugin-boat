@@ -122,8 +122,9 @@
   spend k_…"). Throwing work away is never approved there: you do it in
   the task's lead chat or with Close on the overview. Each message of
   yours approves each item once, so a held send you Cancel needs new
-  words, and pausing a lead or the chief stops their approvals, even for a
-  ship whose checks are already running. Every approval written from your
+  words. An approval not used yet lasts until your next message in the
+  chief's chat, and 2 hours at most. Pausing a lead or the chief stops
+  their approvals, even for a ship whose checks are already running. Every approval written from your
   words, and the push or merge itself, goes through one final check run
   with nothing in between: an edit to your message, a move of the chief's
   home chat or a pause while the plugin works stops it. Auto-ship turned on from the

@@ -130,8 +130,11 @@ says so ("Approve the spend k_…"). Throwing work away is never approved
 there: the chief's tool refuses it, and you do it in the task's lead chat
 or with Close on the overview. Each message of yours approves each item
 once: if you Cancel a held send it approved, only new words of yours
-approve it again. Pausing a lead, or the chief, stops the approvals they
-would use, even for a ship whose checks are already running. Right before
+approve it again. An approval that hasn't been used yet (say, a ship whose
+checks failed, which its lead may retry) lasts only until your next message
+in the chief's chat, whatever it says, and 2 hours at most: fresh words
+decide. Pausing a lead, or the chief, stops the approvals they would use,
+even for a ship whose checks are already running. Right before
 each approval is recorded, and again right before each push or merge, the
 plugin checks in one step, with nothing in between: your message is
 unchanged (the same turn and text, nothing added to it), it's still in the

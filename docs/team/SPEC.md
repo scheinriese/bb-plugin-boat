@@ -193,7 +193,9 @@ status: active | used | void, expiresAt, usedAt, outcome}`. What the owner
 approved by saying so in the chief's chat; its consent's subject binds it
 (a ship to the head its approving review recorded, a merge to its reviewed
 pull request head, an ask to its id). Spent once, right before the action,
-in the step that checks it last; one message approves each item once.
+in the step that checks it last; one message approves each item once. An
+unused one is voided when the owner writes in the chief's chat again, and
+expires after 2 hours.
 
 **Card**: a card is how an **ask** `k_…` (§5.9, the full field list) is
 drawn. The ask reuses Harbormaster's `Decision` record (question,
@@ -1799,8 +1801,13 @@ Only then does it mint a consent record (`OwnerConsent`, channel
 in chief chat", threadId, messageId, quote, writtenAt}`). `chiefConsent` in
 `src/owner-consent.ts` mints one only for a message `heardFromOwner`
 registered (§5.11). Every consent from the owner's words is kept as an
-**owner approval** record (§3.2): its subject binds it, it lasts 24 hours,
-and it's spent once. **One message approves each item once**, whatever
+**owner approval** record (§3.2): its subject binds it, and it's spent
+once. **Fresh words decide:** an approval lasts until the owner writes in
+the chief's chat again (any new message of theirs, a turn they start or a
+message they add to one: the `message.dispatch` hook voids every unused
+approval, `ownerWroteIn` and `voidUnusedApprovals`; a Team relay, a
+Harbormaster notice, another chat's message or a plugin's send doesn't),
+and 2 hours at most (`APPROVAL_TTL_MS`). **One message approves each item once**, whatever
 became of it since: used, replaced, refused, failed, or cancelled in the
 tray. The records are the ledger (`engine.messageUsed`): an ask by its id,
 any revision or option, and a task's ship or merge. An answer
@@ -1864,7 +1871,8 @@ approved it in the chief's chat" is data. A lead's `boat_ship` (and
 orchestrator chat, through the same guard (§5.10, path 3), while that lead
 and the chief are active: a lead the owner paused (Pause and revoke
 included) uses none, and pausing the chief stops every approval said in
-its chat until it's resumed. When a lead
+its chat until it's resumed. That's within the approval's life: until the
+owner's next message in the chief's chat, and 2 hours at most. When a lead
 raises a ship ask for work the owner already approved there (the same
 tasks, the approval still at their current head and review), the ask comes
 back answered, with no tap and no grant; a ship ask already waiting for
