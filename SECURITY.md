@@ -105,19 +105,26 @@ the approved commit's own package.json (`git cat-file blob
 <commit>:package.json`, with git's replace objects off), read before
 anything runs: `test` always (a commit without one doesn't ship),
 `typecheck` and `build` when it defines them. Before each check, and after
-the last, the sandbox must still be exactly at that commit: the plugin
-hashes every tracked file of the checkout the checks run in itself,
-compares it with the commit and checks each file's exec bit against it, so
-an edit hidden from `git status` (assume-unchanged, skip-worktree, a lying
-fsmonitor, `chmod +x` under `core.fileMode=false`) still fails the ship,
-and nothing untracked may be there, with the checkout's own exclude rules
-and untracked `.gitignore` files refused. Git is pointed at that checkout
-explicitly, with git's environment variables unset, and a `core.worktree`
-that would point it at another copy refuses. Every setting that changes
-what git lists as modified or untracked (`core.ignoreCase`, which would
-hide an untracked `makefile` beside a tracked `Makefile`, among them) is
-pinned to a safe value on each git call, whatever the sandbox's git config
-says.
+the last, the sandbox must still be exactly at that commit, whatever the
+checkout's git config or index says. The plugin builds a fresh index from
+the commit (`git read-tree` into a temporary file, removed on every exit)
+and every git call it makes reads that one, never the checkout's own
+`.git/index`, so no index flag (assume-unchanged, skip-worktree),
+intent-to-add entry (`git add -N`) or index extension of the checkout's
+counts. Against that, the plugin hashes every file of the commit's tree in
+the checkout the checks run in itself and checks each file's exec bit, so
+an edit hidden from `git status` (a lying fsmonitor, `chmod +x` under
+`core.fileMode=false`) still fails the ship; `git status
+--untracked-files=all` must list nothing, so no file that isn't in the
+commit (an untracked `makefile` beside its `Makefile`, a `.npmrc` that
+preloads a script into every `node`) may be there; and the checkout's own
+exclude rules and any `.gitignore` that isn't the commit's refuse. Git is
+pointed at that checkout explicitly, with git's environment variables
+unset, and a `core.worktree` that would point it at another copy refuses.
+Every setting that changes what git lists as modified or untracked
+(`core.ignoreCase`, which would hide an untracked `makefile` beside a
+tracked `Makefile`, among them) is pinned to a safe value on each git
+call, whatever the sandbox's git config says.
 A required check never counts as "none", so a test that edits package.json
 while it runs fails the ship instead of skipping the rest. Repos with
 submodules, or files git converts on checkout (`eol=crlf`, LFS), can't be
@@ -188,8 +195,9 @@ comparison, files the commit's own `.gitignore` ignores (`node_modules`,
 build output), a replaced `git` or `node`, or scripts that pass no matter
 what. The checks also run in the sandbox's login shell (`bash -lc`), so
 whatever the task's agent put in that user's shell profile, `NODE_OPTIONS`
-or npm configuration runs with them; that's the same user, and accepted
-for now. Running the checks in a fresh temporary worktree would dodge a
+or the user's own npm configuration (`~/.npmrc`; a `.npmrc` in the
+checkout that isn't the commit's refuses) runs with them; that's the same
+user, and accepted for now. Running the checks in a fresh temporary worktree would dodge a
 process aimed at the old checkout, but not one running as the same user.
 CI and branch rules on the base branch are the guard against all of that.
 

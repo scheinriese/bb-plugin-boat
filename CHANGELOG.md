@@ -211,10 +211,13 @@
   requests; otherwise the plugin runs `npm test` (and `typecheck` and
   `build` when the approved commit's package.json has them) itself in the
   sandbox at that commit, checking before each one that the checkout is
-  still exactly that commit (every tracked file compared byte for byte and
-  by its exec bit, in the checkout the checks run in, so an edit hidden
-  from git status counts, and nothing untracked, whatever the sandbox's
-  git config says); a test
+  still exactly that commit, whatever the checkout's git config or index
+  says (against a fresh index built from that commit, never the
+  checkout's own: every file of the commit compared byte for byte and by
+  its exec bit in the checkout the checks run in, so an edit hidden from
+  git status counts, and nothing that isn't in the commit, so an untracked
+  `makefile` or `.npmrc` hidden with `git add -N` and an index flag
+  counts too); a test
   that edits package.json to skip the others fails the ship, and a
   review's own report of its checks never counts. After a 30-second
   hold it pushes exactly that commit, never a rebased one; after a rebase,

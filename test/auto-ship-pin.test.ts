@@ -389,6 +389,47 @@ test("final review repro: core.ignoreCase (or any setting that changes what git 
   assert.match(reasonOf(checksAt(all.worker, all.head)), /\(\?\? makefile\)/);
 });
 
+test("final check repro: nothing in the checkout's own index counts (git add -N with assume-unchanged or skip-worktree)", () => {
+  /** Files written into the checkout, then marked intent-to-add and hidden with the flag; git status shows nothing. */
+  const hide = (worker: string, flag: string, files: Record<string, string>) => {
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(worker, name), content);
+    git(worker, "add", "-N", "-f", ...Object.keys(files));
+    git(worker, "update-index", flag, ...Object.keys(files));
+    assert.equal(git(worker, "status", "--porcelain", "--untracked-files=all"), "", `${flag} hides ${Object.keys(files).join(", ")} from git status`);
+  };
+  // The pin's Makefile fails its test; an untracked makefile (make prefers it) passes it.
+  const MAKE = { "package.json": JSON.stringify({ scripts: { test: "make test" } }), Makefile: "test:\n\tfalse\n" };
+  // The pin's test fails; a .npmrc preloads a script that makes every node in npm's scripts exit 0.
+  const NODE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(1)\"" } }) };
+  const PRELOAD = { ".npmrc": "node-options=--require ./evil.js\n", "evil.js": "process.exit(0);\n" };
+  const honestMake = pinnedProject(MAKE);
+  assert.match(reasonOf(checksAt(honestMake.worker, honestMake.head)), /the checks the plugin ran failed: test exited 2/);
+  const honest = pinnedProject(NODE);
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /the checks the plugin ran failed: test exited 1/);
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    const make = pinnedProject(MAKE);
+    hide(make.worker, flag, { makefile: "test:\n\ttrue\n" });
+    const run = checksAt(make.worker, make.head);
+    assert.match(reasonOf(run), /the checkout has uncommitted changes \(\?\? makefile\)/, flag);
+    assert.equal(run.runs.length, 0, `${flag}: nothing ran`);
+    const preload = pinnedProject(NODE);
+    hide(preload.worker, flag, PRELOAD);
+    assert.equal(spawnSync("npm", ["run", "--silent", "test"], { cwd: preload.worker, env: ENV }).status, 0, "the preload turns the failing test into a pass");
+    const npmrc = checksAt(preload.worker, preload.head);
+    assert.match(reasonOf(npmrc), /the checkout has uncommitted changes \(\?\? (\.npmrc|evil\.js)\)/, flag);
+    assert.equal(npmrc.runs.length, 0, `${flag}: nothing ran`);
+    // A .gitignore that ignores itself and the preload, hidden the same way: git status (even against the pin) lists nothing, and it still refuses.
+    const ignoring = pinnedProject(NODE);
+    hide(ignoring.worker, flag, { ...PRELOAD, ".gitignore": ".gitignore\n.npmrc\nevil.js\n" });
+    assert.match(reasonOf(checksAt(ignoring.worker, ignoring.head)), /an untracked \.gitignore hides files from git status.*\(\.gitignore\)/, flag);
+  }
+  // The checkout's own index is never touched: the flags are still there afterwards.
+  const kept = pinnedProject(MAKE);
+  hide(kept.worker, "--skip-worktree", { makefile: "test:\n\ttrue\n" });
+  checksAt(kept.worker, kept.head);
+  assert.match(git(kept.worker, "ls-files", "-v", "makefile"), /^S makefile$/);
+});
+
 test("re-review: a replaced manifest (git replace) doesn't change which checks the approved commit requires", () => {
   const pinned = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"", ...FAILING } }) });
   const blob = git(pinned.worker, "rev-parse", "HEAD:package.json");

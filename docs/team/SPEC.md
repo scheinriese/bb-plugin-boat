@@ -1459,22 +1459,32 @@ orchestrator chat:
   so an untracked `makefile` beside a tracked `Makefile` shows; no
   fsmonitor, untracked cache or stat shortcuts; no excludes or attributes
   file; no line-ending conversion; `core.fileMode` and `core.symlinks` on;
-  `status.showUntrackedFiles=all`; submodules never ignored). A `core.worktree`
+  `status.showUntrackedFiles=all`; submodules never ignored; no split
+  index), and reads a fresh index built from the commit (`GIT_INDEX_FILE`
+  set to a file in the run's own temporary folder, filled by `git read-tree
+  <sha>` at the start of each comparison and removed on every exit, traps
+  included), never the checkout's own `.git/index`: no index flag
+  (`assume-unchanged`, `skip-worktree`), intent-to-add entry (`git add -N`)
+  or index extension of the checkout's is ever consulted, and the
+  checkout's index is left as it was. A `core.worktree`
   (`config.worktree` included) or a top level whose real path isn't the
   checkout's refuses. Before each required check, and after the last, it
   confirms HEAD is still the commit and the checkout is exactly that
-  commit, independently of git's index and the checkout's own git settings
-  (`VERIFY`): it hashes every tracked file of the pinned tree itself,
+  commit, whatever the checkout's git settings or index say (`VERIFY`,
+  run with the fresh index): it hashes every file of the pinned tree itself,
   relative to the checkout (git's blob format; symlinks by their target),
   compares it with `git ls-tree -r <sha>`, and requires each exec bit to
   match the tree's mode (100755 executable, 100644 not, whatever
-  `core.fileMode` says), so an edit hidden with `assume-unchanged` or
-  `skip-worktree`, by an fsmonitor or filter, or a `chmod +x` under
-  `core.fileMode=false`, still counts; `git status --untracked-files=all` must be empty
-  with `core.excludesFile`, `core.fsmonitor` and the untracked cache off;
-  `.git/info/exclude` must have no rules; and no untracked `.gitignore` may
-  hide files. Files the commit's own `.gitignore` ignores (build output,
-  `node_modules`) stay allowed. A file git would convert on checkout
+  `core.fileMode` says), so an edit hidden by an fsmonitor or filter, or a
+  `chmod +x` under `core.fileMode=false`, still counts; `git status
+  --untracked-files=all` against the fresh index must be empty, so no file
+  that isn't in the commit (an untracked `makefile`, a `.npmrc` with
+  `node-options=--require ./x.js`, even marked intent-to-add and hidden
+  with an index flag) may be there; `.git/info/exclude` must have no rules;
+  and `git ls-files --others --ignored` against the fresh index must list
+  no `.gitignore` (one that ignores itself and the files beside it shows
+  here, though `git status` lists nothing). Files the commit's own
+  `.gitignore` ignores (build output, `node_modules`) stay allowed. A file git would convert on checkout
   (`eol=crlf`, LFS) and a submodule refuse. It runs each with `npm run`
   and records the exit code (20 minutes each). `parseChecks` accepts only
   one result per check, none for a check the manifest doesn't define, and
@@ -1482,8 +1492,8 @@ orchestrator chat:
   `build` from package.json while it runs, even if it restores them
   later, refuses the ship. A failure, a missing test script, or a run that
   can't happen (no node, no package.json in the commit, one that can't be
-  read, another HEAD, a dirty tree, a changed or hidden file, an exec
-  error, no end marker) refuses with an "Auto-ship failed" row and notice. The
+  read, another HEAD, a dirty tree, a changed or hidden file, a fresh
+  index that can't be built, an exec error, no end marker) refuses with an "Auto-ship failed" row and notice. The
   review's own CHECKS line is kept for information and never counts.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.

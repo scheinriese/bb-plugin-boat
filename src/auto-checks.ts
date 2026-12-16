@@ -8,11 +8,14 @@
 // pinned commit: every tracked file's bytes hashed and its exec bit compared
 // with the pinned tree, in the checkout the checks run in (VERIFY: git's
 // index flags, fsmonitor, filters, core.fileMode and core.worktree can't
-// hide an edit), nothing untracked (git status, with the checkout's own
-// excludes file and fsmonitor off), and no exclude rule or untracked
-// .gitignore hiding a file. Every git call names the checkout's own git dir
-// and work tree, with git's environment variables unset. A required check is never "none": a check that didn't run,
-// or anything that keeps one from running, refuses the ship.
+// hide an edit), nothing untracked (git status), and no exclude rule or
+// untracked .gitignore hiding a file. Every git call names the checkout's
+// own git dir and work tree, with git's environment variables unset, pins
+// the settings that change what git lists, and reads a fresh index built
+// from the pin, never the checkout's own (no index flag, intent-to-add entry
+// or index extension of the checkout's counts). A required check is never
+// "none": a check that didn't run, or anything that keeps one from running,
+// refuses the ship.
 import { shellQuote } from "./providers/shell.ts";
 
 export const AUTO_CHECKS = ["test", "typecheck", "build"] as const;
@@ -48,7 +51,8 @@ export type ChecksOutcome = { ok: true; runs: CheckRun[] } | { ok: false; reason
  * (ignoreStat, checkStat, trustctime), no excludes or attributes file of the
  * sandbox's, no line-ending conversion, exec bits and symlinks taken as they
  * are, no precomposed Unicode, every untracked file listed, submodules never
- * ignored, and a work tree (not bare, not sparse).
+ * ignored, and a work tree (not bare, not sparse) with its index in one
+ * file (no split index), so the fresh index the run builds is the only one.
  */
 export const PINNED_GIT_CONFIG = [
   "core.ignoreCase=false",
@@ -65,13 +69,15 @@ export const PINNED_GIT_CONFIG = [
   "core.symlinks=true",
   "core.bare=false",
   "core.sparseCheckout=false",
+  "core.splitIndex=false",
   "status.showUntrackedFiles=all",
   "diff.ignoreSubmodules=none",
 ] as const;
 
 /**
- * Run with the pinned commit and the checkout's path as its arguments:
- * exits 0 when the checkout the checks run in is exactly that commit, else
+ * Run with the pinned commit, the checkout's path and the fresh index built
+ * from the pin (git read-tree) as its arguments: exits 0 when the checkout
+ * the checks run in is exactly that commit, else
  * prints a kind (worktree, manifest, changed, submodule, excluded,
  * ignorefile, verify) and a detail on two lines and exits 1. Every git call
  * names the checkout's own .git and work tree, and a core.worktree (or a
@@ -80,7 +86,9 @@ export const PINNED_GIT_CONFIG = [
  * (git's blob format, sha1 or sha256), and compares each exec bit with the
  * tree's mode, so no index flag (assume-unchanged, skip-worktree), fsmonitor
  * answer, filter or core.fileMode in the checkout's own git config can make
- * an edited file look pinned. Files git would convert on checkout
+ * an edited file look pinned; and git reads only the fresh index, so no
+ * index flag, intent-to-add entry or extension in the checkout's own index
+ * hides an untracked file or .gitignore. Files git would convert on checkout
  * (eol=crlf, LFS) count as changed, and submodules aren't supported: both
  * refuse.
  */
@@ -90,10 +98,12 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const say = (kind, detail) => { process.stdout.write(kind + "\n" + String(detail).replace(/\s+/g, " ").slice(0, 300) + "\n"); process.exit(1); };
-const [pin, target] = process.argv.slice(1);
-// Every git call names this checkout's own git dir and work tree: no GIT_* variable or core.worktree moves it.
+const [pin, target, index] = process.argv.slice(1);
+if (!pin || !target || !index) say("verify", "no commit, checkout or index");
+// Every git call names this checkout's own git dir and work tree (no GIT_* variable or core.worktree moves it) and reads the fresh index built from the pin, never the checkout's own.
 const pinned = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
-const git = (...args) => execFileSync("git", ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, ...pinned, ...args], { cwd: target, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+const env = { ...process.env, GIT_INDEX_FILE: index };
+const git = (...args) => execFileSync("git", ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, ...pinned, ...args], { cwd: target, env, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
 const setting = (...args) => { try { return git("config", ...args).toString().trim(); } catch { return ""; } };
 try {
   const root = fs.realpathSync(target);
@@ -155,7 +165,13 @@ command -v node >/dev/null 2>&1 || fail - nonode
 command -v npm >/dev/null 2>&1 || fail - nonpm
 LIMIT=""
 command -v timeout >/dev/null 2>&1 && LIMIT="timeout ${CHECK_LIMIT_SECONDS}"
-LOG=$(mktemp)
+# The run's own folder (the checks' log, the fresh index), removed on every exit.
+TMP=""
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 3' HUP INT TERM
+TMP=$(mktemp -d) || fail - tmp
+LOG="$TMP/log"
+IDX="$TMP/index"
 ${targets
   .map(
     (target, index) => `T=${shellQuote(target.path)}
@@ -163,15 +179,20 @@ cd "$T" || fail ${index} missing
 unset $(git rev-parse --local-env-vars 2>/dev/null)
 export GIT_NO_REPLACE_OBJECTS=1
 PIN=${shellQuote(target.head)}
-# git for this checkout only: its own .git and work tree, whatever the environment or core.worktree say.
-G() { git --git-dir="$T/.git" --work-tree="$T" ${PINNED_GIT_CONFIG.map((setting) => `-c ${setting}`).join(" ")} "$@"; }
+# git for this checkout only: its own .git and work tree, whatever the environment or core.worktree say,
+# and the fresh index built from the pin (never the checkout's own .git/index).
+G() { GIT_INDEX_FILE="$IDX" git --git-dir="$T/.git" --work-tree="$T" ${PINNED_GIT_CONFIG.map((setting) => `-c ${setting}`).join(" ")} "$@"; }
 pinned() {
   [ "$(G rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(G rev-parse HEAD 2>&1)"
-  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" 2>&1); then
+  # A fresh index from the pin: no flag, intent-to-add entry or extension in the checkout's own index counts.
+  rm -f "$IDX" "$IDX.lock"
+  OUT=$(G read-tree "$PIN" 2>&1) || fail ${index} index "$OUT"
+  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" "$IDX" 2>&1); then
     KIND=$(printf '%s\n' "$VERDICT" | head -n 1 | tr -cd 'a-z')
     fail ${index} "\${KIND:-verify}" "$(printf '%s\n' "$VERDICT" | sed -n 2p)"
   fi
   DIRTY=$(G status --porcelain --untracked-files=all 2>&1) || fail ${index} dirty "$DIRTY"
+  rm -f "$IDX"
   [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 }
 [ "$(G rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(G rev-parse HEAD 2>&1)"
@@ -194,7 +215,6 @@ done
 pinned`,
   )
   .join("\n")}
-rm -f "$LOG"
 echo "BOAT_CHECKS_DONE"
 `;
 }
@@ -212,6 +232,8 @@ const ERRORS: Record<string, string> = {
   submodule: "the approved commit has submodules, and the plugin can't verify their files",
   worktree: "its git config points the work tree somewhere else (core.worktree), so git wouldn't be looking at the files the checks run on",
   verify: "the plugin couldn't compare the checkout with the approved commit",
+  index: "the plugin couldn't build a fresh index from the approved commit",
+  tmp: "the sandbox has no temporary folder for the check run",
   nopackage: "the approved commit has no package.json, so the plugin has no test script to run",
   badpackage: "the approved commit's package.json can't be read",
 };
