@@ -68,8 +68,8 @@ they get only their input and their chat (docs/team/SPEC.md §5.11).
 
 What limits it today:
 
-- A ship under a Team grant, and a merge you approve from a Team ask, wait
-  30 seconds before they run. Your tray shows "Shipping in N s" or "Merging
+- A ship under a Team grant, and a merge you approve with a Team ask's own
+  **Merge…**, wait 30 seconds before they run. Your tray shows "Shipping in N s" or "Merging
   in N s" with **Cancel**, and your devices get a push notice, even with
   Notify my devices off. Cancel stops it and spends nothing.
 - Each use ships only the head that was approved: the one Harbormaster read
@@ -77,8 +77,9 @@ What limits it today:
   task's latest approving review recorded.
 - **Wasn't me? Pause and revoke** stops unused grants.
 
-What's still open: the overview's own **Ship** and **Merge** forms have no
-hold, and an agent can act while you don't look at the notice. Closing this
+What's still open: your own **Ship** and **Merge** forms (the overview's,
+Today's Ship and merge rows, which use the same handlers, and the task
+card's) have no hold, and an agent can act while you don't look at the notice. Closing this
 needs one bb feature: a caller label in a plugin's RPC context that tells
 bb's own app from a CLI client. When bb has it, `registerOwnerRpc`
 (src/owner-consent.ts) is the one place that would require it.

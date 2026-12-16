@@ -83,8 +83,11 @@ export function registerMergeRpc(runtime: Runtime): void {
                 engine.acceptMergeConfirmation(approval.id, approval.revision, requestId, consent);
                 approved = true;
               },
-              // 30 seconds with Cancel in the tray and a push notice, like a held send.
-              async hold(facts, signal) {
+              // From the ask's own Merge… (the tray, the strip, Today's ask
+              // row): 30 seconds with Cancel and a push notice, like a held
+              // send. A page's Merge (the overview's, Today's merge row, the
+              // task card) is the owner's own form and has no hold (§5.11).
+              hold: input.teamAsk ? async (facts, signal) => {
                 guard();
                 try {
                   approval = engine.holdEffect(approval.id, approval.revision);
@@ -109,7 +112,7 @@ export function registerMergeRpc(runtime: Runtime): void {
                 } catch {
                   throw new TaskError("Not merged: the owner cancelled it in the tray.", "merge_cancelled");
                 }
-              },
+              } : undefined,
               finished() {
                 const current = engine.store.get("ask", approval.id);
                 if (!approved && current.state === "confirming" && current.revision === approval.revision)

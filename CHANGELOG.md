@@ -167,11 +167,12 @@
   already showed GitHub's facts, now accepts only the consent for its own
   request id.
 - **30 seconds to change your mind.** A ship under a Team grant and a merge
-  approved from a Team ask now wait 30 seconds before they run: the tray
+  approved with a Team ask's own Merge… now wait 30 seconds before they run: the tray
   and the chat's strip show "Shipping in N s" or "Merging in N s" with
   Cancel, and your devices get a push notice, even with Notify my devices
   off. Cancel reopens the ask and nothing runs. SECURITY.md says why: bb's
-  CLI reaches the same handlers as its app.
+  CLI reaches the same handlers as its app. Your own Ship and Merge (the
+  overview's, Today's Ship and merge rows, the task card's) don't wait.
 - **A failed ship says why.** A push that fails after using the approval
   still spends the use, and the receipt now says it failed and why; Today
   lists it under Problems.

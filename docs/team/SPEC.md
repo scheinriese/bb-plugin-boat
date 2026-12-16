@@ -1291,8 +1291,9 @@ attested app surface, or a caller label that tells its app from a CLI client
 reach these handlers, the actions that can't be undone wait out a hold the
 owner can see:
 
-- A ship under a Team grant (§5.10) and a merge approved from a Team ask
-  wait 30 seconds after their last check. They reuse the held send's
+- A ship under a Team grant (§5.10), and a merge approved with a Team
+  ask's own Merge… (the tray, the strip, Today's ask row), wait 30 seconds
+  after their last check. They reuse the held send's
   machinery: `after.heldUntil` on the ask, the tray's and strip's countdown
   ("Shipping in N s", "Merging in N s") and its Cancel (`cancelHeldSend`).
 - Each sends a push notice to the owner's devices through the
@@ -1308,8 +1309,12 @@ owner can see:
 - The waiting lives in the plugin's process: a ship or merge hold left from
   before a reload ends when Team next prepares. A held send's hold outlives
   a reload by design.
-- The overview's own Ship and Merge forms have no hold. SECURITY.md lists
-  that gap.
+- The owner's own Ship and Merge forms have no hold: the overview's, Today's
+  Ship and merge rows and the task card's (one `requestShip` and one
+  `requestMerge` handler, `from: "page"` or `"chat"`, without `teamAsk`).
+  A page's Merge on a pull request with an open Review ask still answers
+  that ask with its consent record and gives it the merge receipt, without
+  the hold. SECURITY.md lists that gap.
 
 ## 6. Memory
 

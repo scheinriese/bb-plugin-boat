@@ -178,7 +178,7 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
   );
 });
 
-for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view", "native-duplicate", "two-asks", "held-cancel"])
+for (const scenario of ["stale-head", "cancel", "not-yet", "wrong-request", "revised", "disabled", "duplicate", "queued", "unverified", "tray", "strip", "today", "board", "confirm-view", "native-duplicate", "two-asks", "held-cancel", "page"])
 test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
   const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import(
     "node:fs"
@@ -320,9 +320,12 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
     }
     return;
   }
+  // The ask's own Merge… names its ask; a page's Merge (the overview, Today's
+  // merge row, the task card) names only the task.
   const mergeFeedback = (await harness.behavior.callRpc("requestMerge", {
     id: task.id,
-    from: "chat",
+    from: scenario === "page" ? "page" : "chat",
+    ...(scenario === "held-cancel" ? { teamAsk: { id: ask.id, revision: ask.revision } } : {}),
   })) as { teamAskId?: string; feedback?: string; threadId: string };
   assert.equal(mergeFeedback.teamAskId, ask.id);
   assert.equal(mergeFeedback.threadId, "worker");
@@ -377,6 +380,21 @@ test(`Team merge uses shared confirmation: ${scenario}`, async (t) => {
     assert.equal(duplicate.requestId, payload.requestId);
     assert.equal(duplicate.duplicate, true);
     assert.equal(harness.inspection.pendingInteractions.length, 1);
+  }
+  if (scenario === "page") {
+    // The owner's own form, like the overview's Ship: no hold and no notice,
+    // and the ask still gets the owner's consent and its receipt.
+    setEffectHoldForTests(2_000);
+    t.after(() => setEffectHoldForTests(25));
+    assert.equal(ask.answer?.surface, "today");
+    assert.equal(ask.answer?.consent?.via, "requestMerge");
+    harness.behavior.submitInteraction(pending.id, { requestId: payload.requestId, choice: "merge", note: "" });
+    await until(() => !!team.engine.store.get("ask", ask.id).after.ranAt);
+    assert.deepEqual(notices, []);
+    const kinds = (team.engine.store.db().prepare("SELECT kind FROM team_events WHERE assignment_id=?").all(ask.id) as { kind: string }[]).map((e) => e.kind);
+    assert.ok(kinds.includes("effect-reported") && !kinds.includes("effect-held"), "merged, never held");
+    assert.equal(env.store.get(task.id)?.status, "done");
+    return;
   }
   if (scenario === "held-cancel") {
     // After the owner's Merge: 30 s with Cancel in the tray and a push notice.
