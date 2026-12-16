@@ -713,6 +713,13 @@ function isPersonalProject(projectId: string | null): boolean {
   return projectId === null || projectId === PERSONAL_PROJECT;
 }
 
+/** What readHeadsAwake found: the heads (null: unread), and whether it had to wake the sandbox. */
+export interface HeadsRead {
+  heads: RepoHead[] | null;
+  stopped: boolean;
+  woke: boolean;
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -5381,6 +5388,35 @@ export class BoatService {
       this.hooks.log.warn(`read heads ${task.id}: ${errorText(error)}`);
       return null;
     }
+  }
+
+  /** One wake-and-read per sandbox at a time (two surfaces can open the same confirm). */
+  private readonly headWakes = new Map<string, Promise<HeadsRead>>();
+  /**
+   * readHeads for the owner's confirm (Team's ship confirm): when the read
+   * fails because the sandbox is stopped, resume it, as a ship would, and read
+   * once more. Never more than one resume per call. `stopped`: it was stopped;
+   * `woke`: the resume went through.
+   */
+  readHeadsAwake(task: Task, signal?: AbortSignal): Promise<HeadsRead> {
+    const key = task.sandboxId ?? task.id;
+    const running = this.headWakes.get(key);
+    if (running) return running;
+    const read = (async (): Promise<HeadsRead> => {
+      const first = await this.readHeads(task, signal);
+      if (first !== null || task.sandboxId === null) return { heads: first, stopped: false, woke: false };
+      const sandbox = await this.sandboxProvider(task).findInfo(task.sandboxId, signal).catch(() => null);
+      if (sandbox === null || ACTIVE_STATES.has(sandbox.state)) return { heads: null, stopped: false, woke: false };
+      try {
+        await this.resumeSandbox(task.sandboxId, signal);
+      } catch (error) {
+        this.hooks.log.warn(`wake ${task.id} to read its heads: ${errorText(error)}`);
+        return { heads: null, stopped: true, woke: false };
+      }
+      return { heads: await this.readHeads(task, signal), stopped: true, woke: true };
+    })().finally(() => this.headWakes.delete(key));
+    this.headWakes.set(key, read);
+    return read;
   }
 
   /**

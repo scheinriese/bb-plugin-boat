@@ -1,16 +1,18 @@
 // A disposable, fictional Team for the tray's ship confirm when the plugin
-// can't read the task's commits at first (a stopped sandbox), then can: the
-// owner taps Approve…, the confirm says why with Try again, and Try again
-// reads them. No live host, cloud account or real ship.
+// can't read the task's commits at first (a sandbox it couldn't wake), then
+// can: the owner taps the ship button, the confirm says why with one Try
+// again button, and Try again reads them. No live host, cloud account or
+// real ship.
 import { TeamEngine } from "../src/team/engine.ts";
 import { memoryStore } from "../test/fakes.ts";
 import { replayDay } from "../test/fixtures/team-day.ts";
 import { tapAnswer, tapConfirm } from "../test/owner-tap.ts";
 import type { ShipWork } from "../contract-team.ts";
+import { shipReadError } from "../src/team/consent.ts";
 
 const TITLE = "Fix the checkout total rounding";
-/** The words src/team/consent.ts readShipWork uses when the sandbox can't be read. */
-const READ_FAILED = `Couldn't read the commits of "${TITLE}" in its sandbox. Resume it, then confirm again`;
+/** The words src/team/consent.ts shipReadError uses when waking the sandbox didn't work. */
+const READ_FAILED = shipReadError(TITLE, { stopped: true, woke: false });
 
 export function shipReadFixture() {
   let now = new Date("2026-11-26T08:00:00Z");
@@ -23,9 +25,11 @@ export function shipReadFixture() {
     title: "Ship the checkout rounding fix to main",
     unblocks: "Shipping the checkout fix",
     secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Push the task's commits to main. It can't be undone.", tier: "confirm" }],
+    // Labelled as src/team/runtime.ts labels a ship ask (src/team/ask-labels.ts).
+    options: [{ id: "approve", label: "Ship to Web app main", effect: "Push the task's commits to main. It can't be undone.", tier: "confirm", recommended: true }],
+    recommendedBecause: "its review approved it and nothing changed since",
     scope: { actionClass: "ship", targets: ["t_checkout"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
-    confirmLabel: "Ship to main",
+    confirmLabel: "Ship to Web app main",
   });
   const work = (): ShipWork[] => [{
     taskId: "t_checkout", title: TITLE, baseBranch: "main", source: "sandbox", readAt: now.toISOString(),

@@ -492,7 +492,8 @@ export function createTeamRuntime(runtime: Runtime) {
       const ask = engine.store.get("ask", input.askId);
       if (ask.revision !== input.revision || ask.state !== "confirming")
         throw new Error("This ask changed; check it again");
-      const shown = await withShipFacts(ask);
+      // Opening the confirm wakes a stopped sandbox to read its commits.
+      const shown = await withShipFacts(ask, { wake: true });
       // Retired instead of read: there's no confirm to open, and its card says why.
       if (shown.state !== "confirming") throw new Error(shown.closedReason ?? "This ask changed; check it again");
       return engine.openConfirm(shown.id, shown.revision);
@@ -505,7 +506,7 @@ export function createTeamRuntime(runtime: Runtime) {
         if (ask.revision !== input.revision) throw new Error("This ask changed; check it again");
         const shown = ask.work?.[0];
         if (!shown) throw new Error("Check the commits this ship covers, then confirm again");
-        const now = await readShipWork(runtime, ask);
+        const now = await readShipWork(runtime, ask, { wake: true });
         if (!sameHeads(shown.repos, now[0]!.repos)) {
           engine.recordWork(ask.id, ask.revision, now);
           throw new Error("The task's commits changed while this confirm was open. Check the new head and confirm again");
@@ -565,11 +566,15 @@ export function createTeamRuntime(runtime: Runtime) {
    * no answer could make usable is retired instead (stale-asks.ts), so its
    * facts are never read and its confirm never opens.
    */
-  async function withShipFacts(ask: Ask): Promise<Ask> {
+  async function withShipFacts(ask: Ask, options: { wake?: boolean } = {}): Promise<Ask> {
     const [retired] = retireStaleAsks(runtime, engine, [ask]);
     if (retired) return retired;
     if (!shipConfirm(ask) || ask.work !== null) return ask;
-    return engine.recordWork(ask.id, ask.revision, await readShipWork(runtime, ask));
+    const work = await readShipWork(runtime, ask, options);
+    // The ask may have moved on while a stopped sandbox woke (Cancel, say).
+    const current = engine.store.get("ask", ask.id);
+    if (current.revision !== ask.revision) return current;
+    return engine.recordWork(ask.id, ask.revision, work);
   }
   /**
    * Where each task of a ship scope lands, as the owner names it: its

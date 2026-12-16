@@ -1,0 +1,224 @@
+// Every ask the owner sees recommends one action, and every button says its
+// outcome: team_create_ask needs exactly one recommended option and a reason;
+// the chief can recommend on an older ask that has none; adopted decisions
+// and pull request reviews carry their own recommendation; a ship ask's
+// buttons say where the work lands. And a ship confirm wakes a stopped
+// sandbox itself instead of sending the owner to resume it.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { makeService } from "./fakes.ts";
+import { strictTeamSpawn } from "./team-spawn.ts";
+import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
+import { tapAnswer } from "./owner-tap.ts";
+import { createTeamRuntime } from "../src/team/runtime.ts";
+import { SHIP_ACTION, shipReadError } from "../src/team/consent.ts";
+import { shipLabels, shipOutcome } from "../src/team/ask-labels.ts";
+import { nativeRecommendation } from "../src/team/native-ask.ts";
+import { mergeLabel } from "../src/team/mirror.ts";
+import { becauseText, type Ask, type Member } from "../contract-team.ts";
+import type { Runtime } from "../src/runtime.ts";
+
+const DAY = 86_400_000;
+
+async function setup(t: { after(fn: () => unknown): void }) {
+  const env = makeService();
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: { "sidebar.threadListProvider": { value: "builtin", revision: 1 } } }));
+  harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })));
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("threads.get", async ({ threadId }) => makeThreadResponse({ id: threadId, projectId: threadId === "home-chief" ? "proj_personal" : "proj_web" }));
+  const runtime = {
+    bb, service: env.service, changed() {},
+    chatApproval: async () => ({ ok: false, reason: "the user hasn't written here" }),
+    notify: async () => {},
+  } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  env.store.addOrchestrator("home-web", { id: "web", name: "Web app" });
+  await harness.behavior.callRpc("teamSave", { enabled: true });
+  const engine = team.engine;
+  const lead = engine.store.list("member").find((m) => m.homeThreadId === "home-web") as Member;
+  const chief = engine.chief()!;
+  const tool = async (name: string, input: unknown, threadId = "home-web") => {
+    const result = (await harness.behavior.callAgentTool(name, input, { threadId })) as { content: { text: string }[]; isError?: boolean };
+    return result.content[0].text;
+  };
+  const rpc = <T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>;
+  return { env, team, engine, lead, chief, tool, rpc };
+}
+
+const option = (id: string, label: string, recommended?: boolean) => ({
+  id, label, effect: label, tier: "contained" as const, ...(recommended === undefined ? {} : { recommended }),
+});
+const ask = (memberId: string, options: unknown[], extra: Record<string, unknown> = {}) => ({
+  memberId, verb: "Decide", title: "Pick a pricing page layout", unblocks: "Building the pricing page", secondary: "Not now",
+  options, ...extra,
+});
+
+test("team_create_ask needs exactly one recommended option and a reason, and the card keeps the reason", async (t) => {
+  const e = await setup(t);
+  // recommended is required on every option, and the reason too.
+  await assert.rejects(e.tool("team_create_ask", ask(e.lead.id, [option("a", "Use three cards"), option("b", "Use a table")])), /options\.0\.recommended/);
+  await assert.rejects(
+    e.tool("team_create_ask", ask(e.lead.id, [option("a", "Use three cards", true), option("b", "Use a table", false)])),
+    /recommendedBecause/,
+    "no recommendedBecause",
+  );
+  for (const flags of [[false, false], [true, true]])
+    assert.match(
+      await e.tool("team_create_ask", ask(e.lead.id, [option("a", "Use three cards", flags[0]), option("b", "Use a table", flags[1])], { recommendedBecause: "it reads best on a phone" })),
+      /Mark exactly one option recommended: true/,
+    );
+  assert.equal(e.engine.store.list("ask").filter((a) => a.memberId === e.lead.id).length, 0, "nothing was raised");
+  const created = JSON.parse(
+    await e.tool("team_create_ask", ask(e.lead.id, [option("a", "Use three cards", true), option("b", "Use a table", false)], { recommendedBecause: "Because The cards read best on a phone." })),
+  ) as { ask: Ask };
+  assert.deepEqual(created.ask.options.map((o) => o.recommended), [true, false]);
+  assert.equal(created.ask.recommendedBecause, "the cards read best on a phone", "the words after because, as the card reads them");
+  assert.equal(created.ask.chiefRecommends, null);
+});
+
+test("a ship ask's buttons say where the work lands; older open ones are relabelled once", async (t) => {
+  const e = await setup(t);
+  answerHeads(e.env, () => HEAD_A);
+  const task = await insertShipTask(e.env, "t_sticky", "home-web", "Sticky header");
+  e.env.store.update(task.id, { boatProject: "web" });
+  const created = JSON.parse(
+    await e.tool("team_create_ask", {
+      memberId: e.lead.id, verb: "Approve", title: "Ship the sticky header", unblocks: "Shipping it", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }],
+      recommendedBecause: "its review approved it",
+      scope: { actionClass: SHIP_ACTION, targets: ["t_sticky"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+    }),
+  ) as { ask: Ask };
+  assert.equal(created.ask.options.find((o) => o.id === "approve")?.label, "Ship to Web app main");
+  assert.equal(created.ask.confirmLabel, "Ship to Web app main", "never Apply this action");
+  assert.equal(created.ask.options.find((o) => o.id === "secondary")?.label, "Deny", "the other options keep their words");
+
+  // Asks raised before: "Ship", confirmed with "Apply this action". An open
+  // one is relabelled when Team prepares; one mid-confirm is left alone.
+  const older = (title: string) =>
+    e.engine.createAsk({
+      memberId: e.lead.id, verb: "Approve", title, unblocks: "Shipping it", secondary: "Deny",
+      options: [{ id: "approve", label: "Ship", effect: "Push to main.", tier: "confirm" }],
+      scope: { actionClass: SHIP_ACTION, targets: ["t_sticky"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+    });
+  const open = older("Ship the sticky header again");
+  const busy = older("Ship the sticky header once more");
+  assert.equal(open.confirmLabel, "Apply this action");
+  const confirming = tapAnswer(e.engine, { askId: busy.id, revision: busy.revision, option: "approve", text: "", surface: "tray" }).ask;
+  await e.team.prepare();
+  const relabelled = e.engine.store.get("ask", open.id);
+  assert.equal(relabelled.options[0].label, "Ship to Web app main");
+  assert.equal(relabelled.confirmLabel, "Ship to Web app main");
+  assert.equal(relabelled.revision, open.revision + 1);
+  assert.equal(relabelled.state, "open");
+  assert.deepEqual(e.engine.store.get("ask", busy.id), confirming, "a confirm in progress is never rewritten");
+  // Once is enough: the next prepare changes nothing.
+  await e.team.prepare();
+  assert.equal(e.engine.store.get("ask", open.id).revision, relabelled.revision);
+});
+
+test("ship outcomes: one task, several in one place, several places; long names never cut the schema", () => {
+  assert.equal(shipOutcome([{ project: "Web app", baseBranch: "main" }]), "Ship to Web app main");
+  assert.equal(shipOutcome([{ project: null, baseBranch: "master" }]), "Ship to master");
+  assert.equal(shipOutcome([{ project: null, baseBranch: null }]), "Ship to its base branch");
+  assert.equal(shipOutcome([{ project: "Web app", baseBranch: "main" }, { project: "Web app", baseBranch: "main" }]), "Ship 2 tasks to Web app main");
+  assert.equal(shipOutcome([{ project: "Web app", baseBranch: "main" }, { project: "Docs", baseBranch: "main" }]), "Ship 2 tasks to their base branches");
+  assert.ok(shipOutcome([{ project: "x".repeat(200), baseBranch: "main" }]).length <= 100);
+  const base = {
+    scope: { actionClass: SHIP_ACTION, targets: ["t_1"], members: ["m"], expiresAt: "", uses: 1 },
+    options: [
+      { id: "a", label: "Approve", effect: "", tier: "confirm" as const, recommended: true, action: "answer" as const },
+      { id: "b", label: "Approve later", effect: "", tier: "confirm" as const, recommended: false, action: "answer" as const },
+    ],
+    confirmLabel: "Apply this action",
+  };
+  assert.equal(shipLabels(base, [{ project: "Web app", baseBranch: "main" }]), null, "two approving options keep their own words");
+  assert.equal(shipLabels({ ...base, scope: { ...base.scope, actionClass: "external-send" } }, [{ project: "Web app", baseBranch: "main" }]), null);
+  assert.equal(shipLabels({ ...base, options: [base.options[0]] }, []), null, "unknown tasks: no label");
+});
+
+test("the chief recommends on an ask whose asker recommended nothing; the card shows it, nothing is answered", async (t) => {
+  const e = await setup(t);
+  // An older ask, raised before every ask had to recommend one option.
+  const older = e.engine.createAsk(ask(e.lead.id, [option("a", "Use three cards"), option("b", "Use a table")]));
+  // Only the chief.
+  assert.match(await e.tool("team_recommend", { askId: older.id, option: "a", because: "it reads best" }, "home-web"), /Only the chief/);
+  assert.match(await e.tool("team_recommend", { askId: older.id, option: "c", because: "it reads best" }, "home-chief"), /Name one of this ask's options/);
+  const recorded = JSON.parse(await e.tool("team_recommend", { askId: older.id, option: "Use a table", because: "Because the prices compare side by side." }, "home-chief")) as { ask: Pick<Ask, "id" | "chiefRecommends"> };
+  assert.deepEqual(
+    { option: recorded.ask.chiefRecommends?.option, because: recorded.ask.chiefRecommends?.because, by: recorded.ask.chiefRecommends?.memberId },
+    { option: "b", because: "the prices compare side by side", by: e.chief.id },
+  );
+  const after = e.engine.store.get("ask", older.id);
+  assert.equal(after.state, "open", "a recommendation never answers");
+  assert.equal(after.answer, null);
+  // An ask whose asker recommends: that recommendation stands.
+  const own = e.engine.createAsk(ask(e.lead.id, [option("a", "Use three cards", true), option("b", "Use a table", false)], { recommendedBecause: "it reads best" }));
+  assert.match(await e.tool("team_recommend", { askId: own.id, option: "b", because: "it compares" }, "home-chief"), /already recommends Use three cards/);
+  // Not open any more: nothing changes.
+  const answered = tapAnswer(e.engine, { askId: own.id, revision: own.revision, option: "a", text: "", surface: "tray" }).ask;
+  assert.match(await e.tool("team_recommend", { askId: answered.id, option: "b", because: "it compares" }, "home-chief"), /isn't open any more/);
+});
+
+test("adopted decisions take the orchestrator's recommendation and its reason; a review's Merge waits for an approving review", () => {
+  assert.deepEqual(nativeRecommendation({ options: ["Ship it", "Let it go"], recommendation: "Ship it: the review passed." }), { index: 0, because: "the review passed" });
+  assert.deepEqual(nativeRecommendation({ options: ["Ship it", "Let it go"], recommendation: "Let it go — The work moved to another task" }), { index: 1, because: "the work moved to another task" });
+  assert.deepEqual(nativeRecommendation({ options: ["Ship it", "Let it go"], recommendation: "Ship it" }), { index: 0, because: "" });
+  assert.deepEqual(
+    nativeRecommendation({ options: ["Ship it", "Let it go"], optionDetails: [{ label: "Ship it" }, { label: "Let it go", recommended: true }], recommendation: "Close it out" }),
+    { index: 1, because: "" },
+  );
+  assert.equal(nativeRecommendation({ options: ["Ship it", "Let it go"], recommendation: "Wake its preview first" }), null);
+  // No options of its own: the recommendation is the one option.
+  assert.deepEqual(nativeRecommendation({ options: [], recommendation: "Restart the API" }), { index: 0, because: "" });
+  assert.equal(nativeRecommendation({ options: [], recommendation: "" }), null);
+  assert.equal(becauseText("Because It's ready."), "it's ready");
+  assert.equal(becauseText("Iris's sandbox has WebKit"), "Iris's sandbox has WebKit", "names keep their capital");
+  assert.equal(mergeLabel("https://github.com/acme/web/pull/126", "main"), "Merge PR #126 into main");
+  assert.equal(mergeLabel(null, null), "Merge the pull request into its base branch");
+});
+
+test("a ship confirm wakes a stopped sandbox and reads its commits; only if that fails does it say so, plainly", async (t) => {
+  const e = await setup(t);
+  const task = await insertShipTask(e.env, "t_sticky", "home-web", "Sticky header");
+  const sandbox = e.env.boat.addSandbox(task.sandboxId!, "default", "stopped");
+  // The sandbox answers once it runs, never while stopped.
+  answerHeads(e.env, () => (sandbox.state === "stopped" ? null : HEAD_A));
+  const raise = async () =>
+    (JSON.parse(
+      await e.tool("team_create_ask", {
+        memberId: e.lead.id, verb: "Approve", title: "Ship the sticky header", unblocks: "Shipping it", secondary: "Deny",
+        options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }],
+        recommendedBecause: "its review approved it",
+        scope: { actionClass: SHIP_ACTION, targets: ["t_sticky"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+      }),
+    ) as { ask: Ask }).ask;
+  const first = await raise();
+  // The tap itself doesn't wait for a wake; the confirm, as it opens, does.
+  const answered = await e.rpc<{ ask: Ask; message: string }>("answerAsk", { askId: first.id, revision: first.revision, option: "approve", surface: "tray" });
+  assert.equal(answered.ask.state, "confirming");
+  assert.equal(e.env.boat.calls.filter((c) => c.startsWith("resume")).length, 0);
+  const opened = await e.rpc<{ ask: Ask; confirmToken: string }>("openAskConfirm", { askId: first.id, revision: answered.ask.revision });
+  assert.equal(e.env.boat.calls.filter((c) => c.startsWith(`resume ${task.sandboxId}`)).length, 1, "woken once");
+  assert.equal(opened.ask.work?.[0]?.repos[0]?.head, HEAD_A, "and read");
+  await e.rpc("confirmAsk", { askId: first.id, revision: opened.ask.revision, confirmToken: opened.confirmToken });
+  assert.equal(e.engine.store.list("grant").length, 1);
+
+  // A sandbox that won't wake: one resume, then the plain reason, and no homework.
+  sandbox.state = "stopped";
+  e.env.boat.resumeError = () => new Error("boat refused the resume");
+  const second = await raise();
+  const tapped = await e.rpc<{ ask: Ask }>("answerAsk", { askId: second.id, revision: second.revision, option: "approve", surface: "tray" });
+  const before = e.env.boat.calls.filter((c) => c.startsWith("resume")).length;
+  await assert.rejects(
+    e.rpc("openAskConfirm", { askId: second.id, revision: tapped.ask.revision }),
+    (error: Error) => error.message === shipReadError("Sticky header", { stopped: true, woke: false }),
+  );
+  assert.equal(e.env.boat.calls.filter((c) => c.startsWith("resume")).length, before + 1, "one try, not a loop");
+  assert.doesNotMatch(shipReadError("Sticky header", { stopped: true, woke: false }), /Resume it/);
+  assert.equal(e.engine.store.get("ask", second.id).state, "confirming", "still the confirm the owner tapped into");
+});

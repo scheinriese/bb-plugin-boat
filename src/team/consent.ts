@@ -69,11 +69,24 @@ export function headChange(approved: readonly RepoHead[], now: readonly RepoHead
 }
 
 /**
+ * Why a confirm can't show a task's commits, in plain words and with nothing
+ * for the owner to fix by hand: Harbormaster already woke a stopped sandbox
+ * (or tried to), so the one thing left is to try again.
+ */
+export function shipReadError(title: string, read: { stopped: boolean; woke: boolean }): string {
+  if (read.stopped && !read.woke) return `Couldn't wake the sandbox of "${title}" to read its commits. Try again in a few minutes.`;
+  if (read.woke) return `Couldn't read the commits of "${title}" in its sandbox, even after waking it. Try again in a minute.`;
+  return `Couldn't read the commits of "${title}" in its sandbox. Try again in a minute.`;
+}
+
+/**
  * A ship ask's facts for its confirm, read by the plugin: the task's title and
  * base from Harbormaster, and its head from the sandbox (one task, one use) or
  * from its latest approving review (a standing grant). Never the agent's text.
+ * `wake`: the confirm is opening or confirming, so a stopped sandbox is
+ * resumed and read once more instead of sending the owner to resume it.
  */
-export async function readShipWork(runtime: Pick<Runtime, "service">, ask: Ask): Promise<ShipWork[]> {
+export async function readShipWork(runtime: Pick<Runtime, "service">, ask: Ask, options: { wake?: boolean } = {}): Promise<ShipWork[]> {
   const scope = ask.scope!;
   const readAt = new Date().toISOString();
   const work: ShipWork[] = [];
@@ -82,8 +95,11 @@ export async function readShipWork(runtime: Pick<Runtime, "service">, ask: Ask):
     if (!task) throw new Error(`Harbormaster has no task ${target}, so this ask can't be confirmed`);
     const baseBranch = task.baseBranch ?? "its base";
     if (perItem(scope)) {
-      const heads = await runtime.service.readHeads(task);
-      if (!heads) throw new Error(`Couldn't read the commits of "${task.title}" in its sandbox. Resume it, then confirm again`);
+      const read = options.wake
+        ? await runtime.service.readHeadsAwake(task)
+        : { heads: await runtime.service.readHeads(task), stopped: false, woke: false };
+      const heads = read.heads;
+      if (!heads) throw new Error(shipReadError(task.title, read));
       work.push({ taskId: task.id, title: task.title, baseBranch, repos: heads, source: "sandbox", readAt });
     } else {
       const reviewed = reviewedHeads(runtime.service.store, task.id);
