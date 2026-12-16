@@ -31,7 +31,23 @@ const HEAD_B = "b".repeat(40);
 const BASE = "c".repeat(40);
 const CHIEF = "home-chief";
 const LEAD = "home-web";
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Wait until the wall clock has moved on by `ms`. A timer alone isn't enough:
+ * Node runs timers on the event loop's own clock, which can be behind after
+ * synchronous work, and these tests order a review, a stop or a reported turn
+ * before the owner's message by their millisecond timestamps.
+ */
+const sleep = async (ms: number) => {
+  const until = Date.now() + ms;
+  // At most a few rounds: a test that mocks Date freezes the clock.
+  for (let round = 0; round < 50 && Date.now() < until; round++)
+    await new Promise((resolve) => setTimeout(resolve, Math.max(1, until - Date.now())));
+};
+/** An auto-ship hold long enough to see its "starting" state on a busy machine; 40 ms again after. */
+function longHold(t: { after(fn: () => unknown): void }) {
+  setAutoHoldForTests(60_000);
+  t.after(() => setAutoHoldForTests(40));
+}
 
 async function setup(t: { after(fn: () => unknown): void }) {
   const db = new DatabaseSync(":memory:");
@@ -381,6 +397,7 @@ test("only the chief's current home chat counts: a lead's chat, an earlier home,
 });
 
 test("auto-ship turns on from the chief's chat for all projects or a named one, with the hold, once per message", async (t) => {
+  longHold(t);
   const e = await setup(t);
   // An agent's turn, or words that don't say which projects, turn nothing on.
   e.says(CHIEF, "Turn on auto-ship for all projects", { initiator: "agent" });
@@ -839,6 +856,7 @@ test("one message approves a ship once, even when it didn't ship; the lead can s
 });
 
 test("auto-ship turned on from the chief's chat and cancelled in its hold needs new words", async (t) => {
+  longHold(t);
   const e = await setup(t);
   const words = "Turn on auto-ship for Web app";
   e.says(CHIEF, words);
@@ -1185,7 +1203,7 @@ test("a merge's last word is the final gate, right before the merge request: an 
     if (n === start + 2) edited(e, "Do not merge t_pr1");
   };
   const { result } = await e.approve({ action: "ship", targets: ["t_pr1"], quote: "Merge t_pr1" });
-  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"], JSON.stringify(result?.items));
   assert.match(result!.items[0]!.detail, /the owner's turn changed/);
   assert.deepEqual(e.pr.merges, [], "nothing merged");
   assert.equal(approvals(e)[0]?.status, "void");
