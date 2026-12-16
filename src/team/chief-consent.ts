@@ -34,7 +34,8 @@
 // merge under it, goes through the one final gate (src/team/consent-gate.ts),
 // with nothing awaited in between. A lead's boat_ship accepts a stored approval
 // that's still unused, at the same head, while it and the chief are active
-// (src/team/consent.ts).
+// (src/team/consent.ts), until the owner's next message in the chief's chat
+// (fresh words decide: ownerWroteIn) and for 2 hours at most.
 // Never covered: anything the command doesn't name, work that changed after
 // it, and money, messages to people, personal uploads, deletions and full
 // access on the Mac unless the command names them explicitly.
@@ -59,8 +60,37 @@ export const OWNER_APPROVE_TOOL = "team_owner_approve";
 export const DISCARD_REFUSAL = "Not discarded: throwing work away isn't approved in the chief's chat.";
 export const DISCARD_HINT = "The owner discards it in the task's lead chat (their own words there) or with Close on the overview; tell them so.";
 
-/** How long an approval said in the chief's chat stays usable by a lead (it's bound to its head either way). */
-export const APPROVAL_TTL_MS = 24 * 60 * 60_000;
+/**
+ * How long an approval said in the chief's chat stays usable (by a lead, say,
+ * after the chief's own ship stopped), bound to its head either way: until
+ * the owner writes in the chief's chat again (ownerWroteIn), and 2 hours at most.
+ */
+export const APPROVAL_TTL_MS = 2 * 60 * 60_000;
+
+/** Why approvals from earlier words go when the owner writes in the chief's chat again. */
+export const NEW_OWNER_WORDS = "the owner wrote in the chief's chat again, and fresh words decide";
+
+/**
+ * Does this dispatch carry a new message of the owner's (user-written, from
+ * no other chat, not a plugin's): a turn they start or a message they add to
+ * a running one, typed in bb's app or not (voiding is the stricter side)? A
+ * Team relay or a Harbormaster notice never is.
+ */
+export function ownerWroteIn(context: {
+  initiator: string;
+  senderThreadId: string | null;
+  origin?: string | null;
+  originPluginId?: string | null;
+  input: { text: string };
+  queuedMessages?: readonly { initiator?: string | null; senderThreadId?: string | null; origin?: string | null; originPluginId?: string | null }[];
+}): boolean {
+  const text = context.input.text ?? "";
+  if (/^\s*\[(boat|bb message)/.test(text) || text.replace(/\[team ·[\s\S]*?\[\/team\]/g, "").trim() === "") return false;
+  const owners = (row: { initiator?: string | null; senderThreadId?: string | null; origin?: string | null; originPluginId?: string | null }) =>
+    row.initiator === "user" && (row.senderThreadId ?? null) === null && row.origin !== "plugin" && !row.originPluginId;
+  const rows = context.queuedMessages ?? [];
+  return rows.length > 0 ? rows.some(owners) : owners(context);
+}
 
 /** What the chief passes: the action, what it names, and the owner's words. Never anything that proves consent. */
 export interface OwnerApproveInput {

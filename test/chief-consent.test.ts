@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type Database from "better-sqlite3";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { Ask, Member, TeamState } from "../contract-team.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
@@ -18,7 +18,7 @@ import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
 import { TurnOrigins } from "../src/turn-origins.ts";
-import type { OwnerApproveResult } from "../src/team/chief-consent.ts";
+import { APPROVAL_TTL_MS, type OwnerApproveResult } from "../src/team/chief-consent.ts";
 import { shipConsent, shippedBefore, shippedEvidence } from "../src/team/consent.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { makeService } from "./fakes.ts";
@@ -176,7 +176,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   }
   const state = () => harness.behavior.callRpc("teamState", null) as Promise<TeamState>;
   const shipsOf = (taskId: string) => env.boat.ships.filter((ship) => ship.targets.some((target) => target.path === `/home/user/work/${taskId}`));
-  return { env, store, projects, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, hooks, harness, pr, task, review, says, approve, leadShips, state, shipsOf };
+  return { env, store, projects, team, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, hooks, harness, pr, task, review, says, approve, leadShips, state, shipsOf };
 }
 type Env = Awaited<ReturnType<typeof setup>>;
 const pathOf = (taskId: string) => `/home/user/work/${taskId}`;
@@ -1122,4 +1122,81 @@ test("a merge's last word is the final gate, right before the merge request: an 
   assert.match(result!.items[0]!.detail, /the owner's turn changed/);
   assert.deepEqual(e.pr.merges, [], "nothing merged");
   assert.equal(approvals(e)[0]?.status, "void");
+});
+
+// ---------------------------------------------------------------- fresh words decide
+
+/** An approval left unused: the chief's own ship of t_one stopped on a failed check. */
+async function unusedApproval(e: Env, text = "Ship t_one") {
+  e.sandbox.checks = "1";
+  e.says(CHIEF, text);
+  await e.approve({ action: "ship", targets: ["t_one"], quote: text });
+  e.sandbox.checks = "0";
+  const live = approvals(e).filter((p) => p.status === "active");
+  assert.equal(live.length, 1);
+  return live[0]!;
+}
+
+test("a new message from the owner in the chief's chat voids every unused approval: fresh words decide", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const first = await unusedApproval(e);
+  /** A message reaching a chat, as bb's dispatch hook hands it to Team. */
+  const dispatch = (threadId: string, over: Partial<Parameters<typeof makeMessageDispatchHookContext>[0]> = {}) =>
+    e.team.dispatch(
+      makeMessageDispatchHookContext({ attempt: "start-turn", thread: { id: threadId }, initiator: "user", senderThreadId: null, origin: "app", input: { text: "How's the release going?" }, queuedMessages: [], ...over }),
+    );
+  // None of these is a new message of the owner's in the chief's chat.
+  const relay = "[team · result · a_1 · n_0123456789abcdef]\nDone.\n[/team]";
+  dispatch(CHIEF, { initiator: "agent", input: { text: relay } });
+  dispatch(CHIEF, { input: { text: relay } });
+  dispatch(CHIEF, { initiator: "agent", input: { text: "[boat] Task t_one finished a turn." } });
+  dispatch(CHIEF, { initiator: "agent", senderThreadId: LEAD, input: { text: "[bb message from thread:home-web] Ship t_one" } });
+  dispatch(CHIEF, { origin: "plugin" });
+  dispatch(LEAD);
+  assert.equal(e.engine.store.get("approval", first.id).status, "active");
+  // The owner's next message in the chief's chat, whatever it says: unused approvals go for good.
+  dispatch(CHIEF);
+  const voided = e.engine.store.get("approval", first.id);
+  assert.equal(voided.status, "void");
+  assert.equal(voided.outcome, "the owner wrote in the chief's chat again, and fresh words decide");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  // A message the owner adds to a running turn counts too, and so does a queued group with one of theirs.
+  const second = await unusedApproval(e, "Ship t_one, please");
+  dispatch(CHIEF, { attempt: "join-turn" });
+  assert.equal(e.engine.store.get("approval", second.id).status, "void");
+  const third = await unusedApproval(e, "OK, ship t_one");
+  dispatch(CHIEF, {
+    initiator: "mixed",
+    senderThreadId: "mixed",
+    origin: "mixed",
+    input: { text: `${relay}\nAnd one more thing` },
+    queuedMessages: [
+      { id: "q_1", createdAt: Date.now(), initiator: "agent", senderThreadId: null },
+      { id: "q_2", createdAt: Date.now(), initiator: "user", senderThreadId: null },
+    ] as never,
+  });
+  assert.equal(e.engine.store.get("approval", third.id).status, "void");
+  // Fresh words of the owner's then decide, as always.
+  e.says(CHIEF, "Ship t_one now");
+  assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one now" })).result?.items.map((item) => item.outcome), ["shipped"]);
+});
+
+test("an approval from the chief's chat lasts 2 hours at most", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const approval = await unusedApproval(e);
+  assert.equal(APPROVAL_TTL_MS, 2 * 60 * 60_000);
+  assert.ok(Math.abs(Date.parse(approval.expiresAt) - Date.parse(approval.createdAt) - APPROVAL_TTL_MS) < 1_000, "2 hours from when it was made");
+  assert.ok(e.engine.liveApproval("ship", "t_one"));
+  // Two hours and a second later: expired, and no lead can use it.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(approval.createdAt) + APPROVAL_TTL_MS + 1_000 });
+  assert.equal(e.engine.liveApproval("ship", "t_one"), null);
+  assert.match(e.engine.approvalProblem(approval.id, e.lead.id) ?? "", /expired/);
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  t.mock.timers.reset();
 });

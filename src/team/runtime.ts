@@ -28,7 +28,7 @@ import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { staleRecommendations } from "./review-recommendation.ts";
 import { sameHeads } from "../review-heads.ts";
-import { approvalsCovering, approvalsHold, OWNER_APPROVE_TOOL, ownerApprove } from "./chief-consent.ts";
+import { approvalsCovering, approvalsHold, NEW_OWNER_WORDS, OWNER_APPROVE_TOOL, ownerApprove, ownerWroteIn } from "./chief-consent.ts";
 import { TaskError } from "../service.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
@@ -863,6 +863,9 @@ export function createTeamRuntime(runtime: Runtime) {
     | { action: "wait"; reason: string }
     | { action: "reject"; message: string } {
     if (!engine.enabled()) return { action: "proceed" };
+    // A new message from the owner in the chief's home, starting a turn or added to one:
+    // fresh words decide, so every unused approval from earlier words goes (§5.13).
+    if (engine.chief()?.homeThreadId === context.thread.id && ownerWroteIn(context)) engine.voidUnusedApprovals(NEW_OWNER_WORDS);
     const member = recipientMember(context.thread.id);
     if (context.attempt === "start-turn") {
       turnOrigins.set(context.thread.id, {

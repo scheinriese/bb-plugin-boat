@@ -1243,6 +1243,17 @@ export class TeamEngine {
       return this.store.put("approval", { ...p, status: "used", usedAt: at, revision: p.revision + 1, updatedAt: at }, p.revision);
     });
   }
+  /**
+   * A new message from the owner in the chief's chat: fresh words decide, so
+   * every approval from earlier words that's still unused goes for good.
+   * Returns how many.
+   */
+  voidUnusedApprovals(reason: string): number {
+    if (!this.enabled()) return 0;
+    const unused = this.store.list("approval").filter((p) => p.status === "active");
+    for (const p of unused) this.voidApproval(p.id, reason);
+    return unused.length;
+  }
   /** Retire an unused approval for good (the owner's words stopped counting before it was used). */
   voidApproval(id: string, reason: string) {
     if (!this.enabled()) return;
