@@ -1184,6 +1184,15 @@ title, base, commit count and head (`ask.work`, read by the plugin when the
 confirm opens; Confirm stays disabled until it's there). The grant keeps
 those facts (`grant.work`).
 
+**A ship ask is a ship ask, whatever else it names.** Every surface and
+the server route an ask by its kind (`isMergeAsk` and `isShipScopeAsk` in
+`contract-team.ts`), never by whether it has a `taskId`. A ship ask that
+also names its task in `taskId` still opens this confirm, holds and ships.
+Only a pull request's Review ask opens the Merge form, and `requestMerge`
+refuses a ship ask. `team_create_ask` refuses any other ask whose `taskId`
+names a task with no pull request, so `taskId` outside a ship scope always
+means a pull request to merge.
+
 **Bound to a head, per use.** Right before the push, inside the sandbox
 claim, the plugin reads the sandbox's HEAD for every repo the ship lands
 (`readHeads`, read-only) and compares it with the approved head. A mismatch,

@@ -403,6 +403,15 @@
   When the plugin can't read the task's commits (a stopped sandbox), the
   confirm shows why in place of "Reading the task's commits…", once, with
   **Try again** and **Cancel**, instead of looking unanswered again.
+- **A ship ask that names its task ships again.** When a lead's ship ask also
+  named its task, the tray, the strip, Your move and the ask's page opened
+  the Merge confirmation instead. For a task with no pull request, the
+  button greyed out, the card said "This task has no pull request to merge.",
+  and nothing shipped. Every surface and the server now go by what kind of
+  ask it is. A ship ask opens the ship confirm, with the commits
+  Harbormaster read and the 30-second hold, then ships and records the
+  ship. Only a pull request's Review ask opens Merge. `team_create_ask`
+  refuses any other ask that names a task with no pull request.
 - **Approved ships push the approved commit.** A ship under your explicit
   OK in an auto project, or under a Team grant, pushes exactly the head it
   was approved at, without rebasing it; if the base moved past it, nothing
