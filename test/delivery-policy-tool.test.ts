@@ -122,7 +122,7 @@ test("relays, other chats, agents, missing or mismatched quotes and the wrong pr
   // A Team relay label as the latest message, even in a user turn.
   const label = `[team · answer relay · a_1]\n${ASK}\n[/team]`;
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: label });
-  await refused("home-web", QUOTE, /relayed message, not the owner's own/);
+  await refused("home-web", QUOTE, /carries a relayed message/);
   // The owner's turn, but the quote is missing, made up, or not the command.
   e.turn("home-web", { initiator: "user", senderThreadId: null, input: ASK });
   await refused("home-web", undefined, /Quote the owner's command verbatim/);

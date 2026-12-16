@@ -83,7 +83,8 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 function refusal(message: string, text: string): string | null {
   const lower = text.toLowerCase();
-  if (RELAY.test(lower)) return "it's a relayed message, not the owner's own";
+  // Whose message it is comes from bb's record of the turn; this is about what it says.
+  if (RELAY.test(lower)) return "it carries a relayed message (a Team, Harbormaster or bb label), and only a command in the owner's own words counts";
   if (QUOTED.test(message) || QUOTED.test(text)) return "it quotes something (quote marks, code or a \"> \" line), so it isn't plainly the owner's own command";
   if (NEGATION.test(lower)) return "it says not to, or to stop";
   if (QUESTION.test(lower) || EXPLAIN.test(lower)) return "it asks a question or for an explanation rather than giving the command";

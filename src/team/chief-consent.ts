@@ -74,26 +74,29 @@ export const APPROVAL_TTL_MS = 2 * 60 * 60_000;
 /** Why approvals from earlier words go when the owner writes in the chief's chat again. */
 export const NEW_OWNER_WORDS = "the owner wrote in the chief's chat again, and fresh words decide";
 
-/**
- * Does this dispatch carry a new message of the owner's (user-written, from
- * no other chat, not a plugin's): a turn they start or a message they add to
- * a running one, typed in bb's app or not (voiding is the stricter side)? A
- * Team relay or a Harbormaster notice never is.
- */
-export function ownerWroteIn(context: {
-  initiator: string;
-  senderThreadId: string | null;
+/** Who sent a message, as bb's dispatch hook records it (the dispatch, or one queued row of it). */
+interface MessageProvenance {
+  initiator?: string | null;
+  senderThreadId?: string | null;
   origin?: string | null;
   originPluginId?: string | null;
-  input: { text: string };
-  queuedMessages?: readonly { initiator?: string | null; senderThreadId?: string | null; origin?: string | null; originPluginId?: string | null }[];
-}): boolean {
-  const text = context.input.text ?? "";
-  if (/^\s*\[(boat|bb message)/.test(text) || text.replace(/\[team ·[\s\S]*?\[\/team\]/g, "").trim() === "") return false;
-  const owners = (row: { initiator?: string | null; senderThreadId?: string | null; origin?: string | null; originPluginId?: string | null }) =>
-    row.initiator === "user" && (row.senderThreadId ?? null) === null && row.origin !== "plugin" && !row.originPluginId;
+}
+
+/** bb marks it as the owner's: user-written, from no other chat, not sent by a plugin. */
+const ownerAuthored = (row: MessageProvenance) =>
+  row.initiator === "user" && (row.senderThreadId ?? null) === null && row.origin !== "plugin" && !row.originPluginId;
+
+/**
+ * Does this dispatch carry a new message of the owner's: a turn they start or
+ * a message they add to a running one, typed in bb's app or not (voiding is
+ * the stricter side)? Provenance decides, never the text: a message bb marks
+ * as theirs counts whatever it says (a pasted "[boat]" notice, a quoted
+ * relay, nothing at all), and a plugin's, an agent's or another chat's never
+ * does. In a queued group, any one of theirs counts.
+ */
+export function ownerWroteIn(context: MessageProvenance & { queuedMessages?: readonly MessageProvenance[] }): boolean {
   const rows = context.queuedMessages ?? [];
-  return rows.length > 0 ? rows.some(owners) : owners(context);
+  return rows.length > 0 ? rows.some(ownerAuthored) : ownerAuthored(context);
 }
 
 /** What the chief passes: the action, what it names, and the owner's words. Never anything that proves consent. */
@@ -139,7 +142,6 @@ export interface OwnerApproveResult {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** bb shortens a long message's outline preview with an ellipsis; a short one ending in "…" is taken as written. */
 const SHORTENED_PREVIEW = 40;
-const fromPlugin = (text: string) => /^\[(boat|team|bb message)/.test(text);
 
 /**
  * The owner's own message in the chief's current home chat, as bb recorded
@@ -180,7 +182,9 @@ export async function heardInChiefChat(
   const shortened = seen !== preview && seen.length >= SHORTENED_PREVIEW;
   const typed = origin!.input.trim();
   const same = shortened ? typed.startsWith(seen) : normalizeIntent(typed) === normalizeIntent(preview);
-  if (now !== origin || !latest?.id || seen === "" || fromPlugin(seen) || !same || origin!.joined)
+  // Whose message it is comes from bb's dispatch record above, never from its text; this
+  // only ties that turn to the chat's latest message (the same text, nothing joined since).
+  if (now !== origin || !latest?.id || seen === "" || !same || origin!.joined)
     return { ok: false, reason: "the owner's words must be their latest message in this chat, the one that started this turn, with nothing added to the turn since, and this turn's message isn't it; ask them to say it again" };
   if (input.messageId && input.messageId !== latest.id) return { ok: false, reason: `${input.messageId} isn't the owner's latest message in this chat` };
   const quote = input.quote.trim();
