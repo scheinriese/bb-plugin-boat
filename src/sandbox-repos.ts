@@ -229,7 +229,9 @@ conflict() {
 ${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
 DIRTY=$(git status --porcelain)
 [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
-OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"`)}
+OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"${target.expect ? `
+[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"
+[ "$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}`)}
 ${each((target, index) => `cd ${shellQuote(target.path)}
 AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..HEAD)
 if [ "$AHEAD_${index}" != "0" ]; then
@@ -492,6 +494,7 @@ export async function ship(provider: RepoProvider, id: string, targets: ShipTarg
       fetch: `fetching the base branch failed (${detail.at(-1) ?? "is the sandbox's GitHub login still valid?"})`,
       conflict: conflictReason(target?.baseBranch ?? "base branch", conflict ?? parseConflictDetail([]), shippedBy),
       push: `the push was refused (${detail.at(-1) ?? "the base moved on, or the GitHub login can't push there"})`,
+      moved: `its commits or the base aren't the ones the approving review recorded (${detail.at(-1) ?? "changed"}); nothing was pushed`,
     };
     const partial = parsed.shipped.length > 0 ? ` Already shipped: ${parsed.shipped.map((entry) => `${entry.path} → ${entry.baseBranch}`).join(", ")}.` : "";
     throw Object.assign(wordsOf(provider).error(`Couldn't ship ${where}: ${why[reason] ?? reason}.${partial}`, { code: `ship_${reason}` }), {

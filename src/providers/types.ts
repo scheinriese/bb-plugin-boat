@@ -321,6 +321,11 @@ export interface GithubLogin {
 export interface ShipTarget {
   path: string;
   baseBranch: string;
+  /**
+   * Auto delivery's pin: ship only if HEAD and the fetched base are exactly
+   * these (what the approving review recorded); otherwise stop before any push.
+   */
+  expect?: { head: string; base: string };
 }
 
 export interface ShipResult {

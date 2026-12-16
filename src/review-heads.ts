@@ -6,12 +6,16 @@ import { shellQuote } from "./providers/shell.ts";
 
 export interface HeadTarget { path: string; baseBranch: string }
 
-/** Read-only: HEAD, the fetched base, the branch and the commit count. */
-export function headsScript(targets: readonly HeadTarget[]): string {
+/**
+ * Read-only in the checkout: HEAD, the base as last fetched, the branch and
+ * the commit count. `fetch` first brings origin/<base> up to date (auto
+ * delivery compares the base GitHub has now, src/auto-ship.ts).
+ */
+export function headsScript(targets: readonly HeadTarget[], options: { fetch?: boolean } = {}): string {
   return `set -eu\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_OPTIONAL_LOCKS=0\n${targets.map((target, index) => {
     const base = shellQuote(`origin/${target.baseBranch}`);
     return `cd ${shellQuote(target.path)}
-HEAD_SHA=$(git rev-parse --verify HEAD)
+${options.fetch ? `git fetch --quiet origin ${shellQuote(target.baseBranch)}\n` : ""}HEAD_SHA=$(git rev-parse --verify HEAD)
 BASE_SHA=$(git rev-parse --verify ${base})
 BRANCH=$(git symbolic-ref --short HEAD)
 COUNT=$(git rev-list --count "$BASE_SHA..$HEAD_SHA")
@@ -28,6 +32,11 @@ export function parseHeads(stdout: string, targets: readonly HeadTarget[]): Repo
     heads.push({ path: target.path, head: match[1]!, base: match[2]!, branch: match[3]!, commits: Number(match[4]) });
   }
   return heads.length > 0 ? heads : null;
+}
+
+/** Same commits on the same branches and the same base, for auto delivery's strict rule. */
+export function sameHeadsAndBase(a: readonly RepoHead[], b: readonly RepoHead[]): boolean {
+  return sameHeads(a, b) && a.every((repo) => b.some((other) => other.path === repo.path && other.base === repo.base));
 }
 
 /** Same commits on the same branches. The base may move: the ship rebases onto the latest base. */

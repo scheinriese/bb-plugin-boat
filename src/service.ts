@@ -13,6 +13,7 @@ import type { MacLease, MacWorkOutcome } from "./mac-leases.ts";
 import { reviewerSchema, type Reviewer } from "../contract-review.ts";
 import { resolveReviewer, reviewGeneration, nativeReviewSourceSchema, type NativeReviewSource } from "./review-policy.ts";
 import { getPullRequest, pullRequestNumber } from "./github.ts";
+import { parseChecks } from "./briefs.ts";
 // The plugin's core: sandboxes, tasks, dispatch, and the completion sweep.
 // CLI commands, agent tools, RPC (UI) and the background monitor are thin
 // layers over this class.
@@ -229,6 +230,12 @@ export interface ServiceHooks {
    * push if any project ships it after approval (null: no project has it).
    */
   repoDelivery?(repo: string, baseBranch: string): "pr" | "push" | null;
+  /**
+   * Whether this pull request task's project ships automatically (the
+   * owner's auto policy, src/auto-ship.ts): its reviews record the pull
+   * request's head from GitHub when they start and settle.
+   */
+  autoDelivery?(task: Task): boolean;
   /** The branches your projects protect for this repo: their base branches and their own protected ones (any project). */
   repoBaseBranches?(repo: string): string[];
   /**
@@ -783,10 +790,18 @@ export class BoatService {
       let changed = false;
       if (this.store.latestEvent(task.id, "review-published")?.text !== publication) {
         const parent = this.store.get(task.parentTaskId);
+        // What an approving review recorded, for auto delivery (src/auto-ship.ts)
+        // and Team's standing ship grants: the head it saw (the plugin reads
+        // it, never the agent) and the checks its CHECKS line says it ran.
         if (publicationVerdict === "approve" && parent?.delivery === "push") {
           const reviewed = await this.reviewedHeads(task, parent);
           if (this.hooks.lifecycle.aborted) return;
-          this.store.addEvent(parent.id, "review-head", JSON.stringify({ reviewId: task.id, ...reviewed }));
+          this.store.addEvent(parent.id, "review-head", JSON.stringify({ reviewId: task.id, ...reviewed, checks: parseChecks(task.result ?? "") }));
+        }
+        if (publicationVerdict === "approve" && parent?.delivery === "pr" && parent.repo !== null && parent.prUrl !== null && this.store.latestEvent(task.id, "review-pr-start") !== null) {
+          const reviewed = await this.reviewedPullRequest(task, parent);
+          if (this.hooks.lifecycle.aborted) return;
+          this.store.addEvent(parent.id, "review-head", JSON.stringify({ reviewId: task.id, heads: null, ...reviewed, checks: parseChecks(task.result ?? "") }));
         }
         this.store.addEvent(task.parentTaskId, "review", `Review ${task.id}: ${publicationVerdict}`);
         // A passive timeline append is not available in this SDK. The Task tab
@@ -2220,6 +2235,8 @@ export class BoatService {
       if (input.macRecovery) { await input.macRecovery.validate(signal); stillWanted(); }
       // The head this review is about to read (push work: the implementer's own checkout).
       if (input.role === "review" && sharesParentCheckout && parent.delivery === "push") { await this.recordReviewStartHeads(id, parent); stillWanted(); }
+      // A pull request's head when its review starts, read from GitHub.
+      if (input.role === "review" && parent?.delivery === "pr" && parent.repo !== null && parent.prUrl !== null && this.hooks.autoDelivery?.(parent) === true) { await this.recordReviewStartPullRequest(id, parent); stillWanted(); }
       // 3. Dispatch the agent.
       const prompt = composeInitialPrompt({
         runner: task.runner,
@@ -5352,11 +5369,11 @@ export class BoatService {
    * Each repo's head in the task's sandbox, read by the plugin; null when it
    * has no sandbox or checkout, or the read fails. Read-only (headsScript).
    */
-  async readHeads(task: Task, signal?: AbortSignal): Promise<RepoHead[] | null> {
+  async readHeads(task: Task, signal?: AbortSignal, options: { fetch?: boolean } = {}): Promise<RepoHead[] | null> {
     const targets = this.shipTargets(task);
     if (task.sandboxId === null || targets.length === 0) return null;
     try {
-      const result = await this.sandboxProvider(task).exec(task.sandboxId, headsScript(targets), { timeoutMs: 30_000, signal });
+      const result = await this.sandboxProvider(task).exec(task.sandboxId, headsScript(targets, options), { timeoutMs: options.fetch ? 90_000 : 30_000, signal });
       return result.exitCode === 0 ? parseHeads(result.stdout, targets) : null;
     } catch (error) {
       this.hooks.log.warn(`read heads ${task.id}: ${errorText(error)}`);
@@ -5374,6 +5391,24 @@ export class BoatService {
   private async recordReviewStartHeads(reviewId: string, parent: Task): Promise<void> {
     const heads = await this.readHeads(parent, this.hooks.lifecycle);
     if (heads !== null) this.store.addEvent(reviewId, "review-head-start", JSON.stringify(heads));
+  }
+  /** A pull request's head and base when its review starts (auto delivery merges only that head). */
+  private async recordReviewStartPullRequest(reviewId: string, parent: Task): Promise<void> {
+    const facts = await getPullRequest(parent.repo!, parent.prUrl!, this.hooks.lifecycle).catch((error: unknown) => {
+      this.hooks.log.warn(`read pull request head ${parent.id}: ${errorText(error)}`);
+      return null;
+    });
+    if (facts !== null) this.store.addEvent(reviewId, "review-pr-start", JSON.stringify({ url: facts.url, head: facts.head, base: facts.base, baseBranch: facts.baseBranch }));
+  }
+  private async reviewedPullRequest(review: Task, parent: Task): Promise<{ pr: { url: string; head: string; base: string; baseBranch: string } | null; reason: string | null }> {
+    const start = this.store.latestEvent(review.id, "review-pr-start");
+    if (start === null) return { pr: null, reason: "its pull request head wasn't read when the review started" };
+    const now = await getPullRequest(parent.repo!, parent.prUrl!, this.hooks.lifecycle).catch(() => null);
+    if (now === null) return { pr: null, reason: "its pull request head couldn't be read when the review finished" };
+    const before = JSON.parse(start.text) as { url: string; head: string; base: string; baseBranch: string };
+    return before.head === now.head && before.url === now.url
+      ? { pr: { url: now.url, head: now.head, base: before.base, baseBranch: now.baseBranch }, reason: null }
+      : { pr: null, reason: "its pull request changed while the review ran" };
   }
   private async reviewedHeads(review: Task, parent: Task): Promise<{ heads: RepoHead[] | null; reason: string | null }> {
     const start = this.store.latestEvent(review.id, "review-head-start");
@@ -5429,7 +5464,7 @@ export class BoatService {
    * it (the caller checks that): the worker itself can't push in these
    * projects.
    */
-  async shipTask(idOrPrefix: string, options: { keepOpen?: boolean; approval: string; signal?: AbortSignal; beforeShip?: (task: Task, targets: { path: string; baseBranch: string }[]) => Promise<void> }): Promise<{ task: Task; shipped: ShipResult["shipped"]; sandbox: "deleted" | "kept" | "gone" | "none" }> {
+  async shipTask(idOrPrefix: string, options: { keepOpen?: boolean; approval: string; signal?: AbortSignal; beforeShip?: (task: Task, targets: { path: string; baseBranch: string }[]) => Promise<void | { pin?: RepoHead[] }> }): Promise<{ task: Task; shipped: ShipResult["shipped"]; sandbox: "deleted" | "kept" | "gone" | "none" }> {
     const task = await this.refreshChatTask(idOrPrefix);
     this.assertNotMoving(task.id);
     if (task.delivery !== "push") {
@@ -5459,10 +5494,19 @@ export class BoatService {
       await this.assertGithubLogin(task, { signal: options.signal, forShip: true });
       // Recheck a concrete approval while this sandbox is claimed, immediately
       // before any irreversible push. A rejected guard leaves the work intact.
-      await options.beforeShip?.(this.store.get(task.id) ?? task, this.shipTargets(task));
+      const checked = await options.beforeShip?.(this.store.get(task.id) ?? task, this.shipTargets(task));
+      // A pinned ship (auto delivery) pushes exactly the reviewed head onto
+      // exactly the reviewed base, or nothing.
+      const pin = checked ? checked.pin : undefined;
+      const targets = this.shipTargets(task).map((target) => {
+        if (pin === undefined) return target;
+        const head = pin.find((repo) => repo.path === target.path);
+        if (!head) throw new TaskError(`Not shipped: ${target.path} has no reviewed head.`, "approval_stale");
+        return { ...target, expect: { head: head.head, base: head.base } };
+      });
       try {
         // Base commits another task of this plugin shipped are named with it.
-        result = await this.repos.ship(this.sandboxProvider(task), task.sandboxId, this.shipTargets(task), options.signal, (sha) => this.store.shippedBy(sha, task.id));
+        result = await this.repos.ship(this.sandboxProvider(task), task.sandboxId, targets, options.signal, (sha) => this.store.shippedBy(sha, task.id));
       } catch (error) {
         // Repos that landed before a later one failed are recorded as shipped.
         const partial = (error as { shipped?: ShipResult["shipped"] }).shipped ?? [];

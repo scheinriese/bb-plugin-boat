@@ -114,6 +114,8 @@ BLOCKING ISSUES:
 NON-BLOCKING:
 - <nits and suggestions> (or "none")
 TESTS: <what you ran and the result>
+CHECKS: typecheck=<pass|fail|none> tests=<pass|fail|none> build=<pass|fail|none>
+Run the repo's typecheck, tests and build yourself on the commits you reviewed; none only when the repo has no such command.
 === END REVIEW ===`;
 
 function workspaceLines(workspace: WorkspaceInfo): string[] {
@@ -447,6 +449,24 @@ export function extractPrUrl(text: string): string | null {
 export interface ParsedReport {
   status: string | null;
   verdict: string | null;
+}
+
+/** What a review's CHECKS line says it ran on the commits it reviewed. */
+export interface ReviewChecks {
+  typecheck: "pass" | "fail" | "none" | null;
+  tests: "pass" | "fail" | "none" | null;
+  build: "pass" | "fail" | "none" | null;
+}
+
+/** The last CHECKS line of a review (null when there is none); a missing or unknown value is null. */
+export function parseChecks(text: string): ReviewChecks | null {
+  const line = [...text.matchAll(/^\s*CHECKS:\s*(.+)$/gim)].at(-1)?.[1];
+  if (line === undefined) return null;
+  const value = (name: string) => {
+    const found = new RegExp(`\\b${name}=(pass|fail|none)\\b`, "i").exec(line)?.[1]?.toLowerCase();
+    return (found ?? null) as ReviewChecks["tests"];
+  };
+  return { typecheck: value("typecheck"), tests: value("tests"), build: value("build") };
 }
 
 export function parseReport(text: string): ParsedReport {
