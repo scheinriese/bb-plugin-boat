@@ -286,7 +286,7 @@ export class TeamEngine {
       assignments: this.store.list("assignment"),
     });
   }
-  state(workbench = false, yourMove?: YourMoveItem[]): TeamState {
+  state(workbench = false, yourMove?: YourMoveItem[], finishedAsks: string[] = []): TeamState {
     this.expireConfirmations();
     return {
       enabledAt: this.store.setting<string | null>("enabledAt", null),
@@ -305,6 +305,7 @@ export class TeamEngine {
         .flatMap((a) => (a.legacyDecisionId ? [a.legacyDecisionId] : [])),
       workbench,
       yourMove: yourMove ?? this.yourMove(),
+      finishedAsks,
     };
   }
   /** `yourMove`: the rows Today draws, so the chief's tile counts exactly those. */

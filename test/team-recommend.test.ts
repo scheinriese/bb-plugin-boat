@@ -25,8 +25,10 @@ import {
   optionLabel,
   type Ask,
   type Member,
+  type TeamState,
 } from "../contract-team.ts";
-import { confirmButtonLabel } from "../web/team-asks-logic.ts";
+import { askWorkDone, confirmButtonLabel, stripModel, trayModel } from "../web/team-asks-logic.ts";
+import { finishedAsks, taskWorkDone } from "../src/team/finished-asks.ts";
 import type { Runtime } from "../src/runtime.ts";
 
 const DAY = 86_400_000;
@@ -341,4 +343,68 @@ test("two tasks on one sandbox: one wake, and each confirm shows its own task's 
   assert.equal(footerOpened.ask.work?.[0]?.taskId, "t_footer");
   assert.equal(footerOpened.ask.work?.[0]?.repos[0]?.head, HEAD_B, "the footer's own commits, never the header's");
   assert.equal(footerOpened.ask.work?.[0]?.repos[0]?.path, "/home/user/work/web-footer");
+});
+
+test("a ship ask for a task from before Team leaves the tray once the task ships, with no board entry to go by", async (t) => {
+  const e = await setup(t);
+  // Ready before Team was turned on: the mirror keeps it off the board (historical), so no projection exists.
+  const task = await insertShipTask(e.env, "t_autoship_fix", "home-web", "Fix the auto-ship check");
+  e.env.store.update(task.id, { readyAt: new Date(Date.now() - 3_600_000).toISOString() });
+  await e.team.prepare();
+  const ask = (JSON.parse(
+    await e.tool("team_create_ask", {
+      memberId: e.lead.id, verb: "Approve", title: "Ship the auto-ship check fix to main", unblocks: "Shipping it", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }],
+      recommendedBecause: "its review approved it",
+      scope: { actionClass: SHIP_ACTION, targets: [task.id], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+    }),
+  ) as { ask: Ask }).ask;
+  const read = () => e.rpc<TeamState>("teamState", null);
+  let state = await read();
+  assert.ok(!state.assignments.some((a) => a.taskIds.includes(task.id)), "no board entry for a task from before Team");
+  assert.deepEqual(state.finishedAsks, []);
+  assert.ok(trayModel(state, Date.now())!.rows.some((a) => a.id === ask.id), "waiting while it hasn't shipped");
+  assert.ok(state.yourMove.some((row) => row.askId === ask.id));
+  // It ships (outside this ask, as the reviewer saw this morning).
+  e.env.store.addEvent(task.id, "shipped", "Shipped 4f2c9a1 to main");
+  state = await read();
+  assert.deepEqual(state.finishedAsks, [ask.id], "finished, from the task's own record");
+  assert.equal(askWorkDone(ask, state), true);
+  assert.ok(!(trayModel(state, Date.now())?.rows ?? []).some((a) => a.id === ask.id), "gone from the tray");
+  assert.equal(stripModel(state, ask.threadId!, Date.now()), null, "and from the strip");
+  assert.ok(!state.yourMove.some((row) => row.askId === ask.id), "and from Your move, so the tile doesn't count it");
+  assert.equal(e.engine.store.get("ask", ask.id).state, "open", "hidden, not closed: retiring it stays with Team's own passes");
+});
+
+test("finished work is read from the task: closed, merged, or shipped since its last turn or since the ask", () => {
+  const asked = "2026-12-16T09:00:00.000Z";
+  const idle = { status: "idle" as const, finishedAt: "2026-12-16T08:00:00.000Z", shippedAt: null, mergedAt: null };
+  assert.equal(taskWorkDone(null, asked), false, "an unknown task is left to the ask's own checks");
+  assert.equal(taskWorkDone(idle, asked), false);
+  assert.equal(taskWorkDone({ ...idle, status: "done" }, asked), true);
+  assert.equal(taskWorkDone({ ...idle, status: "cancelled" }, asked), true);
+  assert.equal(taskWorkDone({ ...idle, mergedAt: "2026-12-16T08:30:00.000Z" }, asked), true, "its pull request merged");
+  assert.equal(taskWorkDone({ ...idle, shippedAt: "2026-12-16T08:30:00.000Z" }, asked), true, "shipped since its last turn");
+  assert.equal(taskWorkDone({ ...idle, shippedAt: "2026-12-16T07:30:00.000Z" }, asked), false, "shipped before its last turn: new work waits");
+  assert.equal(
+    taskWorkDone({ ...idle, status: "running", finishedAt: "2026-12-16T09:30:00.000Z", shippedAt: "2026-12-16T09:10:00.000Z" }, asked),
+    true,
+    "shipped after the ask was raised: the commits it asked about went out, even with a new turn running",
+  );
+  assert.equal(
+    taskWorkDone({ ...idle, status: "running", shippedAt: "2026-12-16T08:30:00.000Z" }, asked),
+    false,
+    "a turn running now may be making new commits",
+  );
+  // An ask counts as finished only when every task it names is.
+  const ask = (targets: string[], extra: Partial<Ask> = {}) =>
+    ({ id: `k_${targets.join("_")}`, state: "open", taskId: null, createdAt: asked, after: { ranAt: null },
+      scope: { actionClass: SHIP_ACTION, targets, members: ["m"], expiresAt: asked, uses: 1 }, ...extra }) as unknown as Ask;
+  const facts = (id: string) => (id === "t_shipped" ? { ...idle, shippedAt: "2026-12-16T09:05:00.000Z" } : id === "t_open" ? idle : null);
+  assert.deepEqual(
+    finishedAsks([ask(["t_shipped"]), ask(["t_shipped", "t_open"]), ask(["t_open"]), ask(["t_shipped"], { id: "k_closed", state: "superseded" } as Partial<Ask>)], facts),
+    ["k_t_shipped"],
+  );
+  // A merge ask names its task directly.
+  assert.deepEqual(finishedAsks([ask([], { id: "k_merge", taskId: "t_shipped", scope: null })], facts), ["k_merge"]);
 });

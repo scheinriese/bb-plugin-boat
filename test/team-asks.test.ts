@@ -25,6 +25,7 @@ import {
   unblocksText,
 } from "../web/team-asks-logic.ts";
 import { nativeAskText, nativeOption } from "../src/team/native-ask.ts";
+import { finishedAsks, type TaskWorkFacts } from "../src/team/finished-asks.ts";
 
 const temporary = mkdtempSync(join(process.cwd(), ".team-asks-"));
 after(() => rmSync(temporary, { recursive: true, force: true }));
@@ -762,7 +763,7 @@ function calmTeam() {
     options: [{ id: "approve", label: "Ship", effect: "Push the task's commits to main.", tier: "confirm" }],
     scope: scope("t_autoship"),
   });
-  // Its board entry: the task shipped, so the entry is done (src/team/mirror.ts).
+  // Team assignments for the tasks (an ask that unblocks a finished one is done too).
   const entry = (id: string, task: string, status: "closed" | "running") =>
     engine.store.put("assignment", {
       id, rootId: id, parentId: null, depth: 0, origin: { kind: "user", id: "user", source: "Harbormaster task" },
@@ -781,7 +782,18 @@ function calmTeam() {
       { id: "table", label: "One comparison table", effect: "Table", tier: "contained" },
     ],
   });
-  return { engine, chief, lead, ship, shipped, layout, state: () => engine.state() };
+  // What Harbormaster's own task records say (src/team/finished-asks.ts):
+  // the auto-ship check fix shipped at 08:50, after its last turn.
+  const facts = (id: string): TaskWorkFacts | null =>
+    id === "t_autoship"
+      ? { status: "idle", finishedAt: "2026-11-26T08:40:00Z", shippedAt: "2026-11-26T08:50:00Z", mergedAt: null }
+      : id === "t_checkout"
+        ? { status: "idle", finishedAt: "2026-11-26T08:40:00Z", shippedAt: null, mergedAt: null }
+        : null;
+  return {
+    engine, chief, lead, ship, shipped, layout,
+    state: () => engine.state(false, undefined, finishedAsks(engine.store.list("ask"), facts)),
+  };
 }
 
 test("the recommended option is the one primary button, with Recommended: … because … on the card; nothing is cut", () => {
@@ -817,7 +829,9 @@ test("the recommended option is the one primary button, with Recommended: … be
 test("asks whose work is already done leave the tray and the strip; the rest stay, and the count says so", () => {
   const t = calmTeam();
   const state = t.state();
-  assert.equal(askWorkDone(t.shipped, state), true, "its task shipped: its entry is done");
+  assert.deepEqual(state.finishedAsks, [t.shipped.id], "from the task's own record");
+  assert.equal(askWorkDone(t.shipped, state), true, "its task shipped");
+  assert.equal(askWorkDone(t.shipped, { ...state, finishedAsks: [] }), false, "a board entry alone never decides it");
   assert.equal(askWorkDone(t.ship, state), false, "still running");
   assert.equal(askWorkDone(t.layout, state), false, "no task, no assignment");
   const model = trayModel(state, at("09:00"))!;

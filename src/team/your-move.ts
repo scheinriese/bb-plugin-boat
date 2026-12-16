@@ -97,6 +97,8 @@ export interface YourMoveSources {
   blockers?: YourMoveBlocker[];
   projects?: YourMoveProject[];
   autoShips?: YourMoveAutoShip[];
+  /** Asks whose work is already done (src/team/finished-asks.ts): no row. */
+  finishedAsks?: readonly string[];
 }
 
 const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
@@ -251,7 +253,8 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     projectId: null,
   };
 
-  const live = sources.asks.filter((a) => LIVE.has(a.state));
+  const finished = new Set(sources.finishedAsks ?? []);
+  const live = sources.asks.filter((a) => LIVE.has(a.state) && !finished.has(a.id));
   for (const ask of live) {
     const asker = memberById.get(ask.memberId);
     const lead = leadForAsk(ask, asker);

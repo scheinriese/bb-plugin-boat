@@ -118,28 +118,24 @@ export function nextLineText(next: NextLine) {
 }
 
 /**
- * An ask whose work is already done: a task it would ship or merge shipped,
- * merged or closed, or the assignment it unblocks finished (done, cancelled
- * or expired; one that ended partial or blocked may still need the answer).
- * Team retires such
- * asks on its side; until it has, the tray and the strip leave them out, so
- * nothing finished still asks for attention. Read from the board's own
- * entries (src/team/mirror.ts closes a task's entry once it shipped). A held
- * ship, merge or send keeps its row: its Cancel must stay reachable.
+ * An ask whose work is already done: every task it would ship or merge was
+ * closed, merged or shipped, as the server reads Harbormaster's own task
+ * records (`finishedAsks`, src/team/finished-asks.ts; tasks from before Team
+ * have no board entry to go by), or the Team assignment it unblocks finished
+ * (done, cancelled or expired; one that ended partial or blocked may still
+ * need the answer). Team retires such asks on its side; until it has, the
+ * tray and the strip leave them out, so nothing finished still asks for
+ * attention. A held ship, merge or send keeps its row: its Cancel must stay
+ * reachable.
  */
-export function askWorkDone(ask: Ask, state: Pick<TeamState, "assignments" | "grants">): boolean {
+export function askWorkDone(
+  ask: Ask,
+  state: Pick<TeamState, "assignments" | "grants"> & { finishedAsks?: readonly string[] },
+): boolean {
   if (isHeldSend(ask, state.grants)) return false;
-  const closed = (a: { status: string } | undefined) => a?.status === "closed";
+  if (state.finishedAsks?.includes(ask.id)) return true;
   const unblocks = ask.assignmentId ? state.assignments.find((a) => a.id === ask.assignmentId) : undefined;
-  if (closed(unblocks) && ["done", "cancelled", "expired"].includes(unblocks?.outcome ?? "")) return true;
-  const tasks = ask.taskId ? [ask.taskId] : ask.scope?.actionClass === "ship" ? ask.scope.targets : [];
-  return (
-    tasks.length > 0 &&
-    tasks.every((task) => {
-      const entries = state.assignments.filter((a) => a.taskIds.includes(task));
-      return entries.length > 0 && entries.every(closed);
-    })
-  );
+  return unblocks?.status === "closed" && ["done", "cancelled", "expired"].includes(unblocks.outcome ?? "");
 }
 
 /** Who recommends what on an ask, and why. */

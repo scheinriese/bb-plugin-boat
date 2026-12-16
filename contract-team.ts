@@ -413,6 +413,12 @@ export const teamStateSchema = z.object({
   workbench: z.boolean(),
   /** Everything waiting on the owner, grouped by lead and newest first (§5.9). */
   yourMove: z.array(yourMoveItemSchema).max(2000).default([]),
+  /**
+   * Asks whose work is already done, from Harbormaster's own task records
+   * (closed, merged, or shipped since: src/team/finished-asks.ts). The tray
+   * and the strip leave them out, as Your move does.
+   */
+  finishedAsks: z.array(z.string()).max(2000).default([]),
 });
 export type TeamState = z.infer<typeof teamStateSchema>;
 export const TEAM_SIDEBAR_LIMITS = {

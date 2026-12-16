@@ -20,6 +20,7 @@ import {
   type YourMoveTask,
 } from "./your-move.ts";
 import { autoProjectFor } from "../auto-ship.ts";
+import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 
 /** How long an automatic ship stays in Your move (with Undo) or a failed one waits there. */
 export const AUTO_SHIP_SHOWN_MS = 24 * 60 * 60_000;
@@ -143,9 +144,11 @@ export function readYourMoveSources(
     };
   });
   const blockers = setupBlockers(runtime.setup?.last?.() ?? null);
+  const asks = engine.store.list("ask");
   return {
     members: engine.store.list("member"),
-    asks: engine.store.list("ask"),
+    asks,
+    finishedAsks: finishedAsks(asks, (id) => taskWorkFacts(service.store, id)),
     assignments: engine.store.list("assignment"),
     decisions,
     tasks: rows,

@@ -25,6 +25,7 @@ import { registerOwnerRpc } from "../owner-consent.ts";
 import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
 import { retireStaleAsks } from "./stale-asks.ts";
 import { shipLabels, type ShipTarget } from "./ask-labels.ts";
+import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { sameHeads } from "../review-heads.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
@@ -392,6 +393,8 @@ export function createTeamRuntime(runtime: Runtime) {
       const state = engine.state(
         workbench,
         engine.enabled() ? readYourMove() : undefined,
+        // From the tasks themselves, also those from before Team (no board entry).
+        finishedAsks(engine.store.list("ask"), (id) => taskWorkFacts(service.store, id)),
       );
       // Then check the sign-ins again, in the background (at most once a minute).
       if (engine.enabled()) void refreshSetup();
