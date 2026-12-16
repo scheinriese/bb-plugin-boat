@@ -224,19 +224,23 @@ export function createTeamRuntime(runtime: Runtime) {
       // After the lead sync: an approval no answer could make usable (an
       // older repo-wide ship ask, an expired scope, a scope whose members are
       // all paused or gone) closes with its reason instead of waiting on you.
+      const waiting = engine.store.waitingScopedAsks();
+      const retired = new Set<string>();
       try {
-        const waiting = engine.store.waitingScopedAsks();
-        const retired = new Set(retireStaleAsks(runtime, engine, waiting).map((ask) => ask.id));
-        // Open ship asks raised before the plugin wrote their labels ("Ship",
-        // confirmed with "Apply this action") say the outcome instead, once.
-        for (const ask of waiting)
-          if (!retired.has(ask.id) && ask.state === "open") {
-            const labels = shipLabels(ask, shipTargets(ask.scope?.targets ?? []));
-            if (labels) engine.putAsk(ask, labels);
-          }
+        for (const ask of retireStaleAsks(runtime, engine, waiting)) retired.add(ask.id);
       } catch (error) {
         mirror.problem("ask", "retire", error);
       }
+      // Open ship asks raised before the plugin wrote their labels ("Ship",
+      // confirmed with "Apply this action") say the outcome instead, once.
+      for (const ask of waiting)
+        if (!retired.has(ask.id) && ask.state === "open")
+          try {
+            const labels = shipLabels(ask, shipTargets(ask.scope?.targets ?? []));
+            if (labels) engine.putAsk(ask, labels);
+          } catch (error) {
+            mirror.problem("ask label", ask.id, error);
+          }
       try {
         engine.attachAskThreads();
       } catch (error) {

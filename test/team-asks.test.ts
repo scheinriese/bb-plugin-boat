@@ -827,9 +827,12 @@ test("asks whose work is already done leave the tray and the strip; the rest sta
   assert.doesNotMatch(tray, /auto-ship check fix/);
   assert.match(tray, /2 things could use you/);
   assert.doesNotMatch(render.renderStrip(state, "home-web", at("09:00")), /auto-ship check fix/);
-  // An ask for an assignment that closed is done too.
+  // An ask for an assignment that finished is done too; one that ended
+  // partial or blocked may still need the answer.
   const closed = { ...t.layout, assignmentId: "a_nativeautoship" };
   assert.equal(askWorkDone(closed, state), true);
+  const partial = { ...state, assignments: state.assignments.map((a) => (a.id === "a_nativeautoship" ? { ...a, outcome: "partial" as const } : a)) };
+  assert.equal(askWorkDone(closed, partial), false);
   // A held ship keeps its row (its Cancel), whatever the board says.
   const held = { ...t.shipped, state: "answered" as const, after: { ...t.shipped.after, heldUntil: "2026-11-26T09:00:30Z" } };
   assert.equal(askWorkDone(held, { ...state, grants: [] }), false);

@@ -111,7 +111,9 @@ export function nextLineText(next: NextLine) {
 
 /**
  * An ask whose work is already done: a task it would ship or merge shipped,
- * merged or closed, or the assignment it unblocks closed. Team retires such
+ * merged or closed, or the assignment it unblocks finished (done, cancelled
+ * or expired; one that ended partial or blocked may still need the answer).
+ * Team retires such
  * asks on its side; until it has, the tray and the strip leave them out, so
  * nothing finished still asks for attention. Read from the board's own
  * entries (src/team/mirror.ts closes a task's entry once it shipped). A held
@@ -120,7 +122,8 @@ export function nextLineText(next: NextLine) {
 export function askWorkDone(ask: Ask, state: Pick<TeamState, "assignments" | "grants">): boolean {
   if (isHeldSend(ask, state.grants)) return false;
   const closed = (a: { status: string } | undefined) => a?.status === "closed";
-  if (ask.assignmentId && closed(state.assignments.find((a) => a.id === ask.assignmentId))) return true;
+  const unblocks = ask.assignmentId ? state.assignments.find((a) => a.id === ask.assignmentId) : undefined;
+  if (closed(unblocks) && ["done", "cancelled", "expired"].includes(unblocks?.outcome ?? "")) return true;
   const tasks = ask.taskId ? [ask.taskId] : ask.scope?.actionClass === "ship" ? ask.scope.targets : [];
   return (
     tasks.length > 0 &&
