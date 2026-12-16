@@ -862,10 +862,15 @@ export function createTeamRuntime(runtime: Runtime) {
     | { action: "proceed" }
     | { action: "wait"; reason: string }
     | { action: "reject"; message: string } {
-    if (!engine.enabled()) return { action: "proceed" };
     // A new message from the owner in the chief's home, starting a turn or added to one:
     // fresh words decide, so every unused approval from earlier words goes (§5.13).
-    if (engine.chief()?.homeThreadId === context.thread.id && ownerWroteIn(context)) engine.voidUnusedApprovals(NEW_OWNER_WORDS);
+    // First, whether or not Team is on: retiring never waits for anything.
+    try {
+      if (engine.chief()?.homeThreadId === context.thread.id && ownerWroteIn(context)) engine.voidUnusedApprovals(NEW_OWNER_WORDS);
+    } catch (error) {
+      bb.log.warn(`Team couldn't retire approvals after the owner's message: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!engine.enabled()) return { action: "proceed" };
     const member = recipientMember(context.thread.id);
     if (context.attempt === "start-turn") {
       turnOrigins.set(context.thread.id, {

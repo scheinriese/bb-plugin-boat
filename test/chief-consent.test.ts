@@ -1200,3 +1200,36 @@ test("an approval from the chief's chat lasts 2 hours at most", async (t) => {
   assert.equal(e.shipsOf("t_one").length, 0);
   t.mock.timers.reset();
 });
+
+// ---------------------------------------------------------------- review t_cec6afdb: whatever stops Team's flow retires approvals
+
+test("an owner's message in the chief's chat while Team is off voids every unused approval too (review repro)", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  /** The owner's message reaching the chief's chat, as bb's dispatch hook hands it to Team. */
+  const ownerWrites = (text: string) =>
+    e.team.dispatch(makeMessageDispatchHookContext({ attempt: "start-turn", thread: { id: CHIEF }, initiator: "user", senderThreadId: null, origin: "app", input: { text }, queuedMessages: [] }));
+  // The reviewer's sequence: an unused approval, Team off, the owner writes, Team on, the lead ships.
+  const first = await unusedApproval(e);
+  await e.harness.behavior.callRpc("teamSave", { enabled: false });
+  assert.equal(ownerWrites("Hold on, not yet").action, "proceed");
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  assert.equal(e.engine.store.get("approval", first.id).status, "void");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  // The message alone voids it while Team is off: here Team is off without the store's own retire
+  // (written straight to its row), and the hook still runs before Team's early return.
+  await sleep(2);
+  const second = await unusedApproval(e, "Ship t_one, please");
+  const team = (on: boolean) => e.engine.store.db().prepare("UPDATE team_settings SET body=? WHERE id='enabled'").run(JSON.stringify(on));
+  team(false);
+  assert.equal(e.engine.store.get("approval", second.id).status, "active");
+  assert.equal(ownerWrites("Hold on, not yet").action, "proceed", "with Team off the message goes out as usual");
+  const voided = e.engine.store.get("approval", second.id);
+  assert.deepEqual([voided.status, voided.outcome], ["void", "the owner wrote in the chief's chat again, and fresh words decide"]);
+  team(true);
+  assert.equal(e.engine.store.get("approval", second.id).status, "void");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+});

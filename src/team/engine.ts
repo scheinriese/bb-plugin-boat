@@ -1249,14 +1249,13 @@ export class TeamEngine {
    * Returns how many.
    */
   voidUnusedApprovals(reason: string): number {
-    if (!this.enabled()) return 0;
+    // Whether or not Team is on: retiring only ever narrows.
     const unused = this.store.list("approval").filter((p) => p.status === "active");
     for (const p of unused) this.voidApproval(p.id, reason);
     return unused.length;
   }
-  /** Retire an unused approval for good (the owner's words stopped counting before it was used). */
+  /** Retire an unused approval for good (the owner's words stopped counting before it was used), whether or not Team is on. */
   voidApproval(id: string, reason: string) {
-    if (!this.enabled()) return;
     this.store.transaction(() => {
       const p = this.store.list("approval").find((x) => x.id === id);
       if (p?.status === "active") {
