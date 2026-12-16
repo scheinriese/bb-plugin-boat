@@ -211,8 +211,9 @@
   requests; otherwise the plugin runs `npm test` (and `typecheck` and
   `build` when the approved commit's package.json has them) itself in the
   sandbox at that commit, checking before each one that the checkout is
-  still exactly that commit (every tracked file compared byte for byte, so
-  an edit hidden from git status counts, and nothing untracked); a test
+  still exactly that commit (every tracked file compared byte for byte and
+  by its exec bit, in the checkout the checks run in, so an edit hidden
+  from git status counts, and nothing untracked); a test
   that edits package.json to skip the others fails the ship, and a
   review's own report of its checks never counts. After a 30-second
   hold it pushes exactly that commit, never a rebased one; after a rebase,
@@ -230,8 +231,8 @@
   those projects Your move asks nothing else about shipping, a ship by hand
   needs your own message to be the command to ship it ("Ship it", or
   "Ship <task id>" once other work was reported since; "Explain how the
-  ship button works" doesn't count, and a branch you name must be the
-  task's own), and `boat_protocol`
+  ship button works" doesn't count, a task's title is never read as its
+  name, and a branch you name must be the task's own, spelled exactly), and `boat_protocol`
   tells the orchestrator to ship after an approving review. The project
   editor's "How work lands" is now "Delivery".
 - **Approved ships push the approved commit.** A ship under your explicit

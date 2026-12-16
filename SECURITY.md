@@ -106,10 +106,14 @@ the approved commit's own package.json (`git cat-file blob
 anything runs: `test` always (a commit without one doesn't ship),
 `typecheck` and `build` when it defines them. Before each check, and after
 the last, the sandbox must still be exactly at that commit: the plugin
-hashes every tracked file itself and compares it with the commit, so an
-edit hidden from `git status` (assume-unchanged, skip-worktree, a lying
-fsmonitor) still fails the ship, and nothing untracked may be there, with
-the checkout's own exclude rules and untracked `.gitignore` files refused.
+hashes every tracked file of the checkout the checks run in itself,
+compares it with the commit and checks each file's exec bit against it, so
+an edit hidden from `git status` (assume-unchanged, skip-worktree, a lying
+fsmonitor, `chmod +x` under `core.fileMode=false`) still fails the ship,
+and nothing untracked may be there, with the checkout's own exclude rules
+and untracked `.gitignore` files refused. Git is pointed at that checkout
+explicitly, with git's environment variables unset, and a `core.worktree`
+that would point it at another copy refuses.
 A required check never counts as "none", so a test that edits package.json
 while it runs fails the ship instead of skipping the rest. Repos with
 submodules, or files git converts on checkout (`eol=crlf`, LFS), can't be
@@ -156,8 +160,9 @@ The same rules hold for an explicit OK to ship one item in the chat of a
 project that ships automatically: your message that started the turn must
 be the command to ship it ("Ship it", "Ship t_abc123 to main"). "Ship it"
 covers only the task whose report is the last one in the chat; after other
-work was reported, you name the task by its id (a title isn't enough). A
-branch you name must be the one the task ships to. A task of that project
+work was reported, you name the task by its id (a title is never read as
+its name). A branch you name must be the one the task ships to, spelled
+exactly (git branch names are case-sensitive). A task of that project
 that auto-ship doesn't cover (another base branch or repo) needs the same
 command.
 
@@ -177,7 +182,10 @@ have left a background process (even a detached one) that changes the
 checkout during a check and puts it back before the plugin's next
 comparison, files the commit's own `.gitignore` ignores (`node_modules`,
 build output), a replaced `git` or `node`, or scripts that pass no matter
-what. Running the checks in a fresh temporary worktree would dodge a
+what. The checks also run in the sandbox's login shell (`bash -lc`), so
+whatever the task's agent put in that user's shell profile, `NODE_OPTIONS`
+or npm configuration runs with them; that's the same user, and accepted
+for now. Running the checks in a fresh temporary worktree would dodge a
 process aimed at the old checkout, but not one running as the same user.
 CI and branch rules on the base branch are the guard against all of that.
 

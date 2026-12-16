@@ -582,7 +582,8 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     `typecheck` and `build` when the approved commit's package.json has
     them) itself in the sandbox at that commit, and stops if the checkout
     isn't exactly that commit before any of them (every tracked file is
-    compared byte for byte, so an edit hidden from git status counts). After a rebase or new commits, a new approving
+    compared byte for byte and by its exec bit, so an edit hidden from git
+    status counts). After a rebase or new commits, a new approving
     review is enough. Each ship waits 30 seconds first, then pushes
     exactly the reviewed commit.
   - It never goes past branch protection or required reviews, never

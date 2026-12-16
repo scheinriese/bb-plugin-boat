@@ -1448,13 +1448,22 @@ orchestrator chat:
   the file on disk), with `GIT_NO_REPLACE_OBJECTS=1` so a `git replace` in
   the sandbox can't swap it: `test` always, `typecheck` and `build` when
   that manifest defines them; it prints them (`BOAT_CHECK_REQUIRED`).
-  Before each required check, and after the last, it confirms HEAD is
-  still the commit and the checkout is exactly that commit, independently
-  of git's index and the checkout's own git settings (`VERIFY`): it hashes
-  every tracked file of the pinned tree itself (git's blob format; symlinks
-  by their target) and compares it with `git ls-tree -r <sha>`, so an edit
-  hidden with `assume-unchanged` or `skip-worktree`, or by an fsmonitor or
-  filter, still counts; `git status --untracked-files=all` must be empty
+  Every git call names the checkout's own git dir and work tree
+  (`--git-dir=<path>/.git --work-tree=<path>`), after git's local
+  environment variables are unset (`git rev-parse --local-env-vars`:
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`…),
+  so git always describes the files the checks run on; a `core.worktree`
+  (`config.worktree` included) or a top level whose real path isn't the
+  checkout's refuses. Before each required check, and after the last, it
+  confirms HEAD is still the commit and the checkout is exactly that
+  commit, independently of git's index and the checkout's own git settings
+  (`VERIFY`): it hashes every tracked file of the pinned tree itself,
+  relative to the checkout (git's blob format; symlinks by their target),
+  compares it with `git ls-tree -r <sha>`, and requires each exec bit to
+  match the tree's mode (100755 executable, 100644 not, whatever
+  `core.fileMode` says), so an edit hidden with `assume-unchanged` or
+  `skip-worktree`, by an fsmonitor or filter, or a `chmod +x` under
+  `core.fileMode=false`, still counts; `git status --untracked-files=all` must be empty
   with `core.excludesFile`, `core.fsmonitor` and the untracked cache off;
   `.git/info/exclude` must have no rules; and no untracked `.gitignore` may
   hide files. Files the commit's own `.gitignore` ignores (build output,
@@ -1523,17 +1532,18 @@ didn't start the turn refuses ("ask them to say it again"). That whole
 input must be the command to ship this item (`affirmative(…, "ship",
 item)`), with the same normalization and refusals: an optional opener and
 "please" or "go ahead and", then ship, push, merge or land, an optional
-object (it, this, that one, the task, the task's id or title), an optional
-target, "now", "please", "thanks". A target must be where the task ships:
-its own base branch when all its repos share one ("Ship it to release"
-for a task on release; "to main" refuses it), or "the base". "Explain how
+object (it, this, that one, the task, or the task's id; never its title,
+which could read as part of the command: a task titled "To main" would
+swallow "to main"), an optional target, "now", "please", "thanks". A
+target must be where the task ships, compared case and all as git compares
+refs: its own base branch when all its repos share one ("Ship it to
+release" for a task on release; "to main" refuses it), or "the base". "Explain how
 the ship button works", "What does the new button do?" and "Don't ship
 it" refuse. "Ship it" covers the task only when its report is the sole
 one in question (`soleReport` in `src/runtime.ts`: not a batch report,
 and no other `[boat]` message after it except watchdog notices);
-otherwise the command must name the task's id ("Ship t_abc123"): "it",
-"this" or a title doesn't say which (`namesId`), so an older task titled
-"Ship" isn't named by "Ship it". The same holds for a task of an auto
+otherwise the command must name the task's id ("Ship t_abc123"): "it" or
+"this" doesn't say which (`namesId`). The same holds for a task of an auto
 project that its policy doesn't cover (another base branch or repo): it
 needs that explicit OK too, never just any message. That OK is
 bound to the heads the plugin read when it checked, and the push is pinned
@@ -1558,7 +1568,10 @@ undo is an `auto_ship_log` entry: task, head, base, review task, checks
 (name and exit code), policy and time. A ship across repos that lands in
 some and fails in the next logs each landed repo as shipped (with Undo),
 then the failure: `shipTask` keeps what landed on its error and the ship
-guard's `failed` gets it (`shippedBefore`). Your move shows each ship or merge
+guard's `failed` gets it (`shippedBefore`). Your move shows a failure
+until a ship or merge of the same task is logged after it, by log order,
+never by timestamp (`readAutoShips`), so the landed repos logged just
+before it don't hide it. Your move shows each ship or merge
 for 24 hours as "Shipped automatically: <title>" with **Undo** and
 **Auto-ship settings**, and each failure as "Auto-ship failed: <title>"
 (also a push notice). Undo is a UI handler (subject `{kind: "undo",
