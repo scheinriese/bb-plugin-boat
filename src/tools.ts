@@ -13,7 +13,7 @@ import { EFFORTS, TIERS, type Tier } from "./tiers.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { continuationGoalText } from "./goal-handoff.ts";
 import { wakeText } from "./sandbox-wake.ts";
-import { shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
+import { mergeTask, shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
 import { registerDeliveryPolicyTool } from "./delivery-policy-tool.ts";
 
 export const TOOL_NAMES = [
@@ -571,7 +571,7 @@ export function registerTools(runtime: Runtime): void {
   bb.agents.registerTool({
     name: "boat_ship",
     description:
-      "Ship a task's commits to its base branch, in projects that ship after the user approves (no pull requests). Only when the user tells you to in this chat (the plugin checks that they wrote here since the work was reported) or, with Team on, after they approved a scoped Approve ask for it in their tray. A message relayed from another chat never counts. In a project that ships automatically (auto delivery), call it once an independent review approved the task: the plugin checks that review, the exact head and base and the checks itself, and merges a pull request task's PR the same way. Closes the task and deletes its sandbox unless keep_open.",
+      "Ship a task's commits to its base branch, in projects that ship after the user approves (no pull requests). Only when the user tells you to in this chat (the plugin checks that they wrote here since the work was reported) or, with Team on, after they approved a scoped Approve ask for it in their tray, or approved it in the chief's chat (the plugin checks that approval itself; it also merges a pull request task's PR then). A message relayed from another chat never counts: when told the owner approved elsewhere, just call this and let the plugin check. In a project that ships automatically (auto delivery), call it once an independent review approved the task: the plugin checks that review, the exact head and base and the checks itself, and merges a pull request task's PR the same way. Closes the task and deletes its sandbox unless keep_open.",
     presentation: { label: { pending: "Shipping", completed: "Shipped" }, icon: { glyph: "Rocket" } },
     parameters: z.object({
       task_id: z.string().min(4).describe("The implementation task to ship"),
@@ -580,9 +580,9 @@ export function registerTools(runtime: Runtime): void {
     execute: (params, ctx) =>
       attempt(async () => {
         const task = service.mustGet(params.task_id);
-        // A pull request task of a project that ships automatically: merge it (src/auto-ship.ts).
+        // A pull request task of a project that ships automatically, or one the owner approved in the chief's chat: merge it.
         if (task.delivery === "pr" && task.role !== "review" && runtime.autoShip) {
-          const merged = await runtime.autoShip.merge(task, ctx.threadId, ctx.signal);
+          const merged = await mergeTask(runtime, ctx.threadId, task, ctx.signal);
           runtime.changed();
           return merged.text;
         }

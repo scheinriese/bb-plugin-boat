@@ -147,7 +147,7 @@ test("no agent tool can make the owner's consent: every Team tool, with forged f
   assert.equal(e.grantOf(contained.id), undefined);
 });
 
-test("only UI RPC modules mint consent; agent tool modules can't reach it", () => {
+test("only UI RPC modules and the chief-chat check mint consent; agent tool modules can't reach it", () => {
   const files = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? files(join(dir, d.name)) : d.name.endsWith(".ts") ? [join(dir, d.name)] : []));
   const source = files("src").map((path) => ({ path, text: readFileSync(path, "utf8") }));
@@ -155,10 +155,14 @@ test("only UI RPC modules mint consent; agent tool modules can't reach it", () =
   assert.deepEqual(minting, [join("src", "merge.ts"), join("src", "rpc.ts"), join("src", "team", "runtime.ts")]);
   for (const f of source.filter((f) => f.text.includes("bb.agents.registerTool")))
     if (f.path !== join("src", "team", "runtime.ts")) assert.doesNotMatch(f.text, /owner-consent/, `${f.path} registers tools`);
-  // In Team's runtime the tools' handlers get (input, threadId), never an OwnerTap.
+  // In Team's runtime the tools' handlers get (input, threadId, signal), never an OwnerTap.
   const team = source.find((f) => f.path === join("src", "team", "runtime.ts"))!.text;
-  assert.match(team, /const result = await run\(value, ctx\.threadId\);/);
+  assert.match(team, /const result = await run\(value, ctx\.threadId, ctx\.signal\);/);
   assert.doesNotMatch(team.slice(team.indexOf("function tool<")), /owner\.consent\(/);
+  // The second channel (§5.13): only the chief-chat check registers the owner's message and mints from it.
+  const callers = (pattern: RegExp) => source.filter((f) => pattern.test(f.text) && f.path !== join("src", "owner-consent.ts")).map((f) => f.path).sort();
+  assert.deepEqual(callers(/heardFromOwner\(/), [join("src", "team", "chief-consent.ts")]);
+  assert.deepEqual(callers(/chiefConsent\(/), [join("src", "team", "chief-consent.ts")]);
 });
 
 test("a replayed or stale tap is refused", async (t) => {

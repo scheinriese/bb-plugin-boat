@@ -658,7 +658,7 @@ test("Undo is the owner's tap: a revert commit on the base, fast-forward only, e
   assert.deepEqual(e.autoShip.log.list({ kinds: ["undone"] }).length, 2);
 });
 
-test("structural: only the owner's words in the orchestrator chat turn auto on, and no UI handler does", () => {
+test("structural: only the owner's words in the orchestrator chat or the chief's chat turn auto on, and no UI handler does", () => {
   const files = (dir: string): string[] =>
     readdirSync(new URL(`../${dir}/`, import.meta.url), { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory() ? files(`${dir}/${entry.name}`) : entry.name.endsWith(".ts") || entry.name.endsWith(".tsx") ? [`${dir}/${entry.name}`] : []);
@@ -666,8 +666,9 @@ test("structural: only the owner's words in the orchestrator chat turn auto on, 
   const callers = (pattern: RegExp) => sources.filter((source) => pattern.test(source.text)).map((source) => source.path).sort();
   // The store's policy write: only the auto-ship module.
   assert.deepEqual(callers(/\.setAutoPolicy\(/), ["src/auto-ship.ts"]);
-  // Turning on: the chat tool (the owner's own words), nothing else; no settings path, no resume method.
-  assert.deepEqual(callers(/\.enableFromChat\(/), ["src/delivery-policy-tool.ts"]);
+  // Turning on: the chat tools (the owner's own words, in the orchestrator chat or the chief's), nothing else; no settings path, no resume method.
+  assert.deepEqual(callers(/\.enableFromChat\(/), ["src/delivery-policy-tool.ts", "src/team/chief-consent.ts"]);
+  assert.deepEqual(callers(/\.chiefWords\(/), ["src/team/chief-consent.ts"]);
   assert.deepEqual(callers(/enableFromSettings|\.resumeAll\(|enableAutoShip|resumeAutoShip|resumeAllAutoShips/), []);
   // The only owner handler auto-ship registers is Undo, and no consent subject names a policy.
   const rpcSource = sources.find((source) => source.path === "src/auto-ship-rpc.ts")!.text;

@@ -1,12 +1,28 @@
-// Owner consent for Harbormaster's owner-only guards (boat_ship) when Team is on.
-// Two paths count, and nothing else: the owner's own words in the task's
-// orchestrator chat since the work was reported (runtime.chatApproval), or a
-// Team grant the owner confirmed in the tray. Another member's message, a
-// relayed or quoted "the owner said …", and an agent's answer to its own ask
-// are never consent: none of them can create a confirmed grant. The grant
+// Owner consent for Harbormaster's owner-only guards (boat_ship, and merging
+// a task's pull request) when Team is on. Consent comes
+// only from the owner: their own typed turn or their tap, never from text an
+// agent wrote. Three places count, and nothing else:
+//
+// - the owner's own words in the task's orchestrator chat since the work was
+//   reported (runtime.chatApproval; in an auto project, their explicit
+//   command to ship it, explicitChatOk);
+// - the owner's own words in the chief's current home chat
+//   (docs/team/SPEC.md §5.13): team_owner_approve checks bb's record of
+//   their turn and that the whole message names the item, then stores an
+//   approval bound to the head an independent review approved; the guard
+//   accepts it while it's unused and that head is still the work
+//   (src/team/chief-consent.ts, AutoShip.approvedShip);
+// - a Team grant the owner confirmed in the tray, or approved by naming its
+//   ask in the chief's chat.
+//
+// Another member's message, a relayed or quoted "the owner said …", a tool
+// result and an agent's answer to its own ask are never consent: none of
+// them can make a consent record, an approval or a confirmed grant. Each
 // carries the owner's consent record (contract-consent.ts), which only the
-// tray's UI handler makes; team_grant_use reads the same record.
-import type { Ask, Grant, Member, RepoHead, ShipWork } from "../../contract-team.ts";
+// tray's UI handlers and team_owner_approve's check make; team_grant_use and
+// the guards read the same record.
+import type { Ask, Grant, Member, OwnerApproval, RepoHead, ShipWork } from "../../contract-team.ts";
+import type { ApprovedWork } from "../auto-ship.ts";
 import type { ShipPin } from "../providers/types.ts";
 import { affirmative } from "../owner-intent.ts";
 import { notOwnersTurn } from "../turn-origins.ts";
@@ -31,6 +47,51 @@ const WAITING = ["answered", "verifying"];
  * approving independent review recorded.
  */
 export const perItem = (scope: { targets: readonly string[]; uses: number }) => scope.targets.length === 1 && scope.uses === 1;
+
+/** An approval said in the chief's chat, as the ship and merge guards use it (AutoShip.approvedShip / approvedMerge). */
+export function approvedWork(engine: TeamEngine, approval: OwnerApproval): ApprovedWork {
+  const subject = approval.consent.subject;
+  if (subject.kind !== "ship" && subject.kind !== "merge") throw new Error("This approval isn't for a ship or merge");
+  return {
+    id: approval.id,
+    subject,
+    problem: () => engine.approvalProblem(approval.id),
+    spend: () => void engine.spendApproval(approval.id),
+    settle: (outcome) => engine.settleApproval(approval.id, outcome),
+  };
+}
+
+/**
+ * The owner's OK said in the chief's chat for this task (§5.13), checked
+ * from the task's orchestrator chat with Team on: its guard (the approving
+ * review at the bound head, the checks, a pinned push, spent once), or null
+ * when there's no live approval for it.
+ */
+function chiefApproved(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): ShipConsent | null {
+  const engine = runtime.team?.engine;
+  if (!engine?.enabled() || !runtime.autoShip || !threadId || threadId !== task.orchestratorThreadId) return null;
+  const approval = engine.liveApproval("ship", task.id);
+  return approval ? runtime.autoShip.approvedShip(task, approvedWork(engine, approval), signal) : null;
+}
+
+/** A refusal's reason, with why the owner's approval in the chief's chat didn't cover it (when there was one). */
+const withChief = (reason: string, chief: ShipConsent | null) => (chief && !chief.ok ? `${reason}, and the owner's OK in the chief's chat no longer covers it (${chief.reason})` : reason);
+
+/**
+ * boat_ship and `bb boat task ship` on a pull request task: in a project that
+ * ships automatically, auto-ship's merge (src/auto-ship.ts); otherwise, with
+ * the owner's OK said in the chief's chat for it (Team on, from the task's
+ * orchestrator chat), that approval's merge; else auto-ship's refusal.
+ */
+export async function mergeTask(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<{ text: string; outcome: "merged" | "queued" }> {
+  const auto = runtime.autoShip!;
+  const engine = runtime.team?.engine;
+  if (auto.target(task, threadId).kind !== "auto" && engine?.enabled() && threadId && threadId === task.orchestratorThreadId) {
+    const approval = engine.liveApproval("merge", task.id);
+    if (approval) return auto.approvedMerge(task, approvedWork(engine, approval), signal);
+  }
+  return auto.merge(task, threadId, signal);
+}
 
 /** The head the task's latest approving review recorded (BoatService.settleReview), or why there's none. */
 export function reviewedHeads(store: Pick<TaskStore, "latestEvent">, taskId: string): { ok: true; reviewId: string; heads: RepoHead[] } | { ok: false; reason: string } {
@@ -256,7 +317,9 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
   if (target?.kind === "none" && task.boatProject && runtime.projects.get(task.boatProject)?.delivery === "auto") {
     const chat = await explicitChatOk(runtime, threadId, task);
     if (chat.ok) return headBoundChat(runtime, task, signal);
-    return grantConsent(runtime, threadId, task, signal, chat.reason);
+    const chief = chiefApproved(runtime, threadId, task, signal);
+    if (chief?.ok) return chief;
+    return grantConsent(runtime, threadId, task, signal, withChief(chat.reason, chief));
   }
   if (target && target.kind !== "none") {
     const auto = target.kind === "auto" ? runtime.autoShip!.shipConsent(task, threadId, signal) : null;
@@ -264,12 +327,16 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
     const refusal = auto && !auto.ok ? auto : { reason: target.kind === "refused" ? target.reason : "auto-ship refused it", hint: target.kind === "refused" ? target.hint : null };
     const chat = await explicitChatOk(runtime, threadId, task);
     if (chat.ok) return headBoundChat(runtime, task, signal);
-    const grant = grantConsent(runtime, threadId, task, signal, `${refusal.reason}, and ${chat.reason}`);
+    const chief = chiefApproved(runtime, threadId, task, signal);
+    if (chief?.ok) return chief;
+    const grant = grantConsent(runtime, threadId, task, signal, `${refusal.reason}, and ${withChief(chat.reason, chief)}`);
     return grant.ok ? grant : { ok: false, reason: grant.reason, hint: refusal.hint ?? grant.hint };
   }
   const chat = await runtime.chatApproval(threadId, task);
   if (chat.ok) return { ok: true, approval: "by the user in chat" };
-  return grantConsent(runtime, threadId, task, signal, chat.reason);
+  const chief = chiefApproved(runtime, threadId, task, signal);
+  if (chief?.ok) return chief;
+  return grantConsent(runtime, threadId, task, signal, withChief(chat.reason, chief));
 }
 
 /**
@@ -331,7 +398,7 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
   let spent = false;
   return {
     ok: true,
-    approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, confirmed in the tray: ${grant.consent!.id})`,
+    approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
       const recheck = () => {

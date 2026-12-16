@@ -31,7 +31,7 @@ import { quotaLine } from "./quota.ts";
 import { AGENT_NAME, effectiveRelay, onlyAgent, otherAgent, relayNote } from "./relay.ts";
 import { SIZE_SPECS } from "./memory.ts";
 import { wakeText } from "./sandbox-wake.ts";
-import { shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
+import { mergeTask, shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { doctorText, testTaskInput, type SetupStatus } from "./providers/boat/setup.ts";
 import { ALL_SETTINGS, ORCHESTRATOR_EFFORTS, parseSettingText, type SettingKey } from "./settings.ts";
@@ -1032,9 +1032,9 @@ export function buildCli(runtime: Runtime) {
         async run({ positionals, options }, ctx) {
           return guard(async () => {
             const task = service.mustGet(positionals.id);
-            // A pull request task of a project that ships automatically: merge it (src/auto-ship.ts).
+            // A pull request task of a project that ships automatically, or one the owner approved in the chief's chat: merge it.
             if (task.delivery === "pr" && task.role !== "review" && runtime.autoShip) {
-              const merged = await runtime.autoShip.merge(task, ctx.threadId, ctx.signal);
+              const merged = await mergeTask(runtime, ctx.threadId, task, ctx.signal);
               runtime.changed();
               return out(merged, options.json, () => merged.text);
             }

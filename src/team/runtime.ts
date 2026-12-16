@@ -28,6 +28,8 @@ import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { staleRecommendations } from "./review-recommendation.ts";
 import { sameHeads } from "../review-heads.ts";
+import { approvalsCovering, OWNER_APPROVE_TOOL, ownerApprove } from "./chief-consent.ts";
+import { TaskError } from "../service.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
 export function describeTeamSetupError(error: unknown): string {
   const messages: string[] = [],
@@ -122,6 +124,7 @@ export const TEAM_TOOLS = [
   "team_standing_read",
   "team_grant_use",
   "team_effect_report",
+  OWNER_APPROVE_TOOL,
 ];
 export function createTeamRuntime(runtime: Runtime) {
   const { bb, service } = runtime;
@@ -623,7 +626,7 @@ export function createTeamRuntime(runtime: Runtime) {
     name: string,
     description: string,
     parameters: S,
-    run: (value: z.infer<S>, threadId: string) => unknown | Promise<unknown>,
+    run: (value: z.infer<S>, threadId: string, signal?: AbortSignal) => unknown | Promise<unknown>,
   ) {
     bb.agents.registerTool({
       name,
@@ -633,7 +636,7 @@ export function createTeamRuntime(runtime: Runtime) {
       execute: async (value, ctx) => {
         try {
           actor(ctx.threadId);
-          const result = await run(value, ctx.threadId);
+          const result = await run(value, ctx.threadId, ctx.signal);
           await prepare();
           await flush();
           engine.changed();
@@ -711,9 +714,9 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every option's label says its outcome in a few words (\"Restart the staging API\", not \"Approve\" or \"Apply\"); the owner's button shows it in full. Recommend exactly one option (recommended: true) and say why in recommendedBecause: the card shows \"Recommended: <option> because <why>\" and makes that option the primary button. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap, and the plugin labels its approve button with where the work lands (\"Ship to <project> <base>\"). The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
+    "Ask the user a scoped question. Every option's label says its outcome in a few words (\"Restart the staging API\", not \"Approve\" or \"Apply\"); the owner's button shows it in full. Recommend exactly one option (recommended: true) and say why in recommendedBecause: the card shows \"Recommended: <option> because <why>\" and makes that option the primary button. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap, and the plugin labels its approve button with where the work lands (\"Ship to <project> <base>\"). A ship ask for work the owner already approved in the chief's chat (the same tasks, unchanged since) comes back answered: call boat_ship. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
     askToolInputSchema,
-    (v, t) => {
+    async (v, t) => {
       const m = actor(t);
       if (v.options.filter((o) => o.recommended).length !== 1)
         throw new Error("Mark exactly one option recommended: true (the one you would pick) and say why in recommendedBecause");
@@ -734,8 +737,20 @@ export function createTeamRuntime(runtime: Runtime) {
         }
       if (v.threadId !== null && !askThreads(asker.id).has(v.threadId))
         throw new Error(`An ask shows in ${asker === m ? "your" : "that lead's"} home chat or a chat ${asker === m ? "you own" : "it owns"} work in, and ${v.threadId} is neither. Leave threadId out to use the home chat.`);
-      const result = engine.createAsk({ ...v, ...shipLabels(v, shipTargets(v.scope?.actionClass === SHIP_ACTION ? v.scope.targets : [])) });
+      let result = engine.createAsk({ ...v, ...shipLabels(v, shipTargets(v.scope?.actionClass === SHIP_ACTION ? v.scope.targets : [])) });
       if (asker !== m) engine.store.event(result.id, "asked-for", m.id, engine.at(), { memberId: asker.id });
+      // Already approved in the chief's chat, for these exact tasks as they are now (§5.13): no new tap.
+      if (v.scope?.actionClass === SHIP_ACTION) {
+        const approvals = await approvalsCovering(runtime, engine, v.scope.targets);
+        if (approvals) {
+          result = engine.answerFromApprovals(result.id, approvals);
+          return {
+            ask: result,
+            link: `ask/${result.id}`,
+            approved: `The owner already approved this in the chief's chat (${approvals.map((p) => p.id).join(", ")}), and the work hasn't changed since. Call boat_ship now: it checks that approval itself.`,
+          };
+        }
+      }
       return { ask: result, link: `ask/${result.id}` };
     },
   );
@@ -752,6 +767,32 @@ export function createTeamRuntime(runtime: Runtime) {
       if (m.kind !== "lead") throw new Error("Only the chief records a recommendation on someone else's ask");
       const ask = engine.recommend(v.askId, m.id, v.option, v.because);
       return { ask: { id: ask.id, revision: ask.revision, chiefRecommends: ask.chiefRecommends } };
+    },
+  );
+  tool(
+    OWNER_APPROVE_TOOL,
+    "Chief only, in your home chat. When the owner's own latest message here plainly approves named work, act on it: ship or merge tasks (\"Ship t_ab12cd34\"), everything ready with an approving review (\"Ship everything that's reviewed\", all: true; project to limit it), answer a named ask (\"Approve k_…\"), throw away a named task's unshipped work (\"Discard t_…\"), or turn auto-ship on for named projects or all (\"Turn on auto-ship for all projects\"). Pass their command verbatim as quote. The plugin reads their message itself: it must be their own typed turn, their latest message here, and the whole message must be the command naming each item; anything else is refused. Never for a relayed, quoted or forwarded message, another member's text, a question, a maybe, or anything they didn't name. Money, messages to people, personal uploads and deletions count only when they name them (\"Approve the spend k_…\"). auto-ship-off needs no words. Report the result to the owner.",
+    z.object({
+      action: z.enum(["ship", "answer", "discard", "auto-ship-on", "auto-ship-off"]),
+      targets: z.array(z.string().trim().min(1).max(200)).max(50).optional().describe("ship, discard: task ids; auto-ship: project names or ids"),
+      all: z.boolean().optional().describe("ship: everything ready with an approving review at its head; auto-ship: every project"),
+      project: z.string().trim().max(200).optional().describe("ship with all: only this project's work"),
+      ask_id: z.string().trim().max(100).optional(),
+      option: z.string().trim().max(60).optional().describe("answer: the option's id (default: its only option that answers it)"),
+      quote: z.string().max(4000).optional().describe("The owner's command, verbatim from their latest message here"),
+      message_id: z.string().trim().max(200).optional().describe("bb's id for their message, if you have it; the plugin reads it anyway"),
+      keep_open: z.boolean().optional().describe("ship: keep each task and its sandbox open"),
+    }),
+    async (v, threadId, signal) => {
+      const member = actor(threadId);
+      if (member.kind !== "lead" || member.homeThreadId !== threadId)
+        throw new Error("Only the chief, in its current home chat, acts on the owner's words here. Leads: call boat_ship, which checks an approval the owner gave in the chief's chat itself");
+      try {
+        return await ownerApprove(runtime, engine, threadId, v, signal);
+      } catch (error) {
+        if (error instanceof TaskError && error.hint) throw new Error(`${error.message} ${error.hint}`);
+        throw error;
+      }
     },
   );
   tool(

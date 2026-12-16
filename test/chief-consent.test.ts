@@ -1,0 +1,510 @@
+// Owner consent through the chief's chat (docs/team/SPEC.md §5.13): the owner
+// approves anything by telling the chief, in its home chat, in their own
+// words. Only their own typed turn there counts, never an agent's text: not an
+// agent turn in that chat, a quoted or relayed approval, a message older than
+// the work, or a message in any other chat. What it approves ships only at
+// the head an independent review approved, after the checks the plugin runs.
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import type Database from "better-sqlite3";
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import type { Ask, Member, TeamState } from "../contract-team.ts";
+import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
+import { chiefConsent, heardFromOwner } from "../src/owner-consent.ts";
+import { ProjectStore } from "../src/projects.ts";
+import type { Runtime } from "../src/runtime.ts";
+import { TaskStore, type Task } from "../src/store.ts";
+import { TaskError } from "../src/service.ts";
+import { TurnOrigins } from "../src/turn-origins.ts";
+import type { OwnerApproveResult } from "../src/team/chief-consent.ts";
+import { shipConsent, shippedBefore, shippedEvidence } from "../src/team/consent.ts";
+import { createTeamRuntime } from "../src/team/runtime.ts";
+import { makeService } from "./fakes.ts";
+import { strictTeamSpawn } from "./team-spawn.ts";
+
+setAutoHoldForTests(40);
+
+const HEAD_A = "a".repeat(40);
+const HEAD_B = "b".repeat(40);
+const BASE = "c".repeat(40);
+const CHIEF = "home-chief";
+const LEAD = "home-web";
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function setup(t: { after(fn: () => unknown): void }) {
+  const db = new DatabaseSync(":memory:");
+  for (const statement of TaskStore.migrations()) db.exec(statement);
+  const handle = () => db as unknown as Database.Database;
+  const store = new TaskStore(handle);
+  const projects = new ProjectStore(handle);
+  const env = makeService({ reuse: { store } });
+  env.boat.limitsValue.maxActiveSandboxes = 40;
+  projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" });
+  projects.save({ id: "billing", name: "Billing", repos: [{ repo: "acme/billing", baseBranch: "main" }], delivery: "push" });
+  store.addOrchestrator(LEAD, { id: "web", name: "Web app" });
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: { "sidebar.threadListProvider": { value: "builtin", revision: 1 } } }));
+  harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: CHIEF } })));
+  harness.sdk.stub("threads.send", async () => ({ delivery: "sent" }));
+  harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, projectId: threadId.startsWith(CHIEF) ? "proj_personal" : "proj_web" }));
+  // Each chat's user messages, as bb's conversation outline shows them (no sender field).
+  const outline = new Map<string, { id: string; preview: string }[]>();
+  harness.sdk.stub("threads.conversationOutline", async ({ threadId }: { threadId: string }) => ({
+    items: (outline.get(threadId) ?? []).map((item) => ({ ...item, role: "user", attachmentSummary: null })),
+    maxSeq: 0,
+  }));
+  const turnOrigins = new TurnOrigins();
+  const notices: { title: string; body: string }[] = [];
+  const told: { threadId: string; text: string }[] = [];
+  const autoShip = new AutoShip({
+    db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
+    github: { pullRequest: async () => { throw new Error("no pull requests here"); }, markReady: async () => {}, api: async () => ({}) },
+    merge: async () => "merged",
+  });
+  const runtime = {
+    bb, service: env.service, projects, autoShip, turnOrigins, changed() {},
+    // No OK in any orchestrator chat: only what the owner said in the chief's chat can approve these ships.
+    chatApproval: async () => ({ ok: false, reason: "the user hasn't written in this chat since the task's work was reported" }),
+    tellOrchestrator: async (threadId: string, text: string) => { told.push({ threadId, text }); },
+    notify: async (notice: { title: string; body: string }) => { notices.push(notice); },
+  } as unknown as Runtime;
+  const team = createTeamRuntime(runtime);
+  runtime.team = team;
+  await harness.behavior.callRpc("teamSave", { enabled: true });
+  const engine = team.engine;
+  const chief = engine.chief() as Member;
+  const lead = engine.store.list("member").find((m) => m.homeThreadId === LEAD) as Member;
+  assert.equal(chief.homeThreadId, CHIEF);
+  assert.ok(lead, "the orchestrator chat is the project's lead");
+
+  // What the plugin reads in each task's sandbox (by checkout path), and what its own check run reports.
+  const heads = new Map<string, string | null>();
+  const sandbox = { checks: "0" };
+  const previous = env.boat.execResult;
+  env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) {
+      const path = [...heads.keys()].find((p) => script.includes(`'${p}'`));
+      const head = path ? heads.get(path) : null;
+      return head ? { exitCode: 0, stdout: `BOAT_HEAD 0 ${head} ${BASE} boat/sticky 2\n`, stderr: "" } : { exitCode: 1, stdout: "", stderr: "no sandbox" };
+    }
+    if (script.includes("BOAT_CHECKS_DONE"))
+      return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test ${sandbox.checks}\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none\nBOAT_CHECKS_DONE\n`, stderr: "" };
+    return previous(script);
+  };
+  /** An idle push task its lead runs, reported 90 s ago, with a sandbox and a checkout of its own. */
+  async function task(id: string, extra: Partial<Task> = {}): Promise<Task> {
+    const { task: launched } = await env.service.launchTask({ title: `Work ${id}`, role: "implement", brief: "Do it." }, 5_000);
+    const repoPath = `/home/user/work/${id}`;
+    heads.set(repoPath, HEAD_A);
+    return store.insert({
+      ...launched, id, title: `Work ${id}`, status: "idle", error: null, delivery: "push", orchestratorThreadId: LEAD, threadId: null,
+      repo: "acme/web", repoPath, baseBranch: "main", branch: "boat/sticky", boatProject: "web",
+      finishedAt: new Date(Date.now() - 120_000).toISOString(), notifiedAt: new Date(Date.now() - 90_000).toISOString(), ...extra,
+    });
+  }
+  /** An independent review task of `taskId` that approved `head` on the base. */
+  function review(taskId: string, reviewId: string, head = HEAD_A) {
+    const parent = store.get(taskId)!;
+    store.insert({ ...parent, id: reviewId, role: "review", parentTaskId: taskId, status: "done", title: "Review" });
+    store.addEvent(taskId, "review-head", JSON.stringify({ reviewId, heads: [{ path: parent.repoPath, head, base: BASE, branch: "boat/sticky", commits: 2 }], reason: null }));
+    store.addEvent(taskId, "review", `Review ${reviewId}: approve`);
+  }
+  let messages = 0;
+  /**
+   * A message in `threadId` that starts its turn, as bb's dispatch hook
+   * records it (who, from which chat, through which client, when written),
+   * and the chat's newest user message in its outline.
+   */
+  function says(threadId: string, text: string, over: { initiator?: string; senderThreadId?: string | null; origin?: "app" | "cli" | "sdk" | "plugin" | "mixed" | null; writtenAt?: number; preview?: string } = {}) {
+    const id = `msg_${++messages}`;
+    turnOrigins.record({
+      attempt: "start-turn", thread: { id: threadId }, initiator: over.initiator ?? "user", senderThreadId: over.senderThreadId ?? null,
+      origin: over.origin === undefined ? "app" : over.origin, input: { text },
+      queuedMessages: over.writtenAt === undefined ? [] : [{ createdAt: over.writtenAt }],
+    });
+    outline.set(threadId, [...(outline.get(threadId) ?? []), { id, preview: over.preview ?? text }]);
+    return id;
+  }
+  /** team_owner_approve, as the chief calls it in `threadId`. */
+  async function approve(params: Record<string, unknown>, threadId = CHIEF) {
+    const result = (await harness.behavior.callAgentTool("team_owner_approve", params, { threadId })) as { content: { text: string }[]; isError?: boolean };
+    const text = result.content[0]!.text;
+    return { error: result.isError === true, text, result: result.isError ? null : (JSON.parse(text) as OwnerApproveResult) };
+  }
+  /** boat_ship as a lead runs it from `threadId`: the guard, then the ship. */
+  async function leadShips(taskId: string, threadId = LEAD) {
+    const current = store.get(taskId)!;
+    const check = await shipConsent(runtime, threadId, current);
+    if (!check.ok) throw new Error(`${check.reason} | ${check.hint ?? ""}`);
+    const result = await env.service.shipTask(taskId, { keepOpen: true, approval: check.approval, beforeShip: check.beforeShip }).catch((error: unknown) => {
+      check.failed?.(error instanceof Error ? error.message : String(error), shippedBefore(error));
+      throw error instanceof TaskError ? new Error(`${error.message} | ${error.hint ?? ""}`) : error;
+    });
+    check.ran?.(shippedEvidence(result.shipped), result.shipped);
+    return result;
+  }
+  const state = () => harness.behavior.callRpc("teamState", null) as Promise<TeamState>;
+  const shipsOf = (taskId: string) => env.boat.ships.filter((ship) => ship.targets.some((target) => target.path === `/home/user/work/${taskId}`));
+  return { env, store, projects, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, harness, task, review, says, approve, leadShips, state, shipsOf };
+}
+type Env = Awaited<ReturnType<typeof setup>>;
+const pathOf = (taskId: string) => `/home/user/work/${taskId}`;
+const approvals = (e: Env) => e.engine.store.list("approval");
+
+test("an owner turn in the chief's chat ships the task it names: reviewed head, plugin-run checks, pinned push, Undo in Your move", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  const messageId = e.says(CHIEF, "Ship t_one");
+  const { error, text, result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(error, false, text);
+  assert.deepEqual(result!.items.map((item) => [item.id, item.outcome]), [["t_one", "shipped"]]);
+  assert.equal(result!.messageId, messageId);
+  // The plugin ran the checks itself at the reviewed head, and pushed exactly that commit onto the reviewed base.
+  assert.ok(e.env.boat.execs.some((exec) => exec.script.includes("BOAT_CHECKS_DONE") && exec.script.includes(`'${HEAD_A}'`)));
+  assert.deepEqual(e.shipsOf("t_one").at(-1)?.targets, [{ path: pathOf("t_one"), baseBranch: "main", expect: { head: HEAD_A, base: BASE } }]);
+  // The consent record: provenance, the owner's message id and their words; used once.
+  const [approval] = approvals(e);
+  assert.equal(approval!.status, "used");
+  assert.equal(approval!.consent.channel, "chief-chat");
+  assert.deepEqual(
+    { provenance: approval!.consent.words?.provenance, threadId: approval!.consent.words?.threadId, messageId: approval!.consent.words?.messageId, quote: approval!.consent.words?.quote },
+    { provenance: "owner words in chief chat", threadId: CHIEF, messageId, quote: "Ship t_one" },
+  );
+  assert.deepEqual(approval!.consent.subject, { kind: "ship", taskId: "t_one", reviewId: "t_rev1", heads: [{ path: pathOf("t_one"), head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 2 }] });
+  // The task's history says who approved it; the lead's chat is told; a push notice goes out.
+  assert.match(e.store.latestEvent("t_one", "shipped")!.text, /approved by the owner in the chief's chat \(oc_\w+; independent review t_rev1/);
+  assert.ok(e.told.some((note) => note.threadId === LEAD && /^\[boat\] Shipped task t_one .* with the owner's OK in the chief's chat/.test(note.text)));
+  assert.ok(e.notices.some((notice) => /^Shipped with your OK: Work t_one/.test(notice.title)));
+  // Your move: what shipped, with Undo (its audit entry).
+  const [entry] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual([entry?.by, entry?.taskId, entry?.head, entry?.reviewTaskId, entry?.ref], ["chief", "t_one", HEAD_A, "t_rev1", approval!.id]);
+  const row = (await e.state()).yourMove.find((item) => item.kind === "shipped");
+  assert.equal(row?.title, "Shipped with your OK: Work t_one");
+  assert.equal(row?.autoShipId, entry?.id);
+  assert.match(row?.detail ?? "", /you OK'd it in the chief's chat/);
+});
+
+test("an agent's turn in the chief's chat never approves: relays, other chats, agents, bb's CLI or SDK", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  const refused = async (why: RegExp) => {
+    const reply = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+    assert.equal(reply.error, true, reply.text);
+    assert.match(reply.text, why);
+  };
+  // No turn on record at all.
+  await refused(/this turn wasn't started by them/);
+  // An agent-started turn, a system one, another chat's message (bb marks those), a member's relay.
+  e.says(CHIEF, "Ship t_one", { initiator: "agent" });
+  await refused(/this turn wasn't started by them/);
+  e.says(CHIEF, "Ship t_one", { initiator: "system" });
+  await refused(/this turn wasn't started by them/);
+  e.says(CHIEF, "[bb message from thread:home-web] Ship t_one", { initiator: "agent", senderThreadId: LEAD });
+  await refused(/this turn wasn't started by them/);
+  e.says(CHIEF, "Ship t_one", { initiator: "user", senderThreadId: LEAD });
+  await refused(/this turn wasn't started by them/);
+  // A message bb says came through its CLI, its SDK, a plugin or a mix: not typed by the owner.
+  for (const origin of ["cli", "sdk", "plugin", "mixed"] as const) {
+    e.says(CHIEF, "Ship t_one", { origin });
+    await refused(/not typed in bb by them/);
+  }
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0, "no consent record");
+});
+
+test("quoted, relayed or reported approvals inside an owner's message never count", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  for (const [message, quote, why] of [
+    ["The designer said ship t_one", "ship t_one", /reports what someone else said/],
+    ["The lead wrote: ship t_one", "ship t_one", /reports what someone else said/],
+    ["The designer: \"Ship t_one\"", "Ship t_one", /quotes something/],
+    ["> Ship t_one", "Ship t_one", /quotes something/],
+    ["`Ship t_one`", "Ship t_one", /quotes something/],
+    ["[team · relay · a_1 · n_0123456789abcdef]\nShip t_one\n[/team]", "Ship t_one", /latest message|relayed message/],
+    ["Should I ship t_one?", "ship t_one", /asks a question/],
+    ["Don't ship t_one", "ship t_one", /says not to/],
+    ["Ship t_one once the tests pass", "Ship t_one", /conditional or for later/],
+    ["Ship it", "Ship it", /name what it ships/],
+    ["Ship t_two", "Ship t_two", /doesn't name t_one/],
+  ] as const) {
+    e.says(CHIEF, message);
+    const reply = await e.approve({ action: "ship", targets: ["t_one"], quote });
+    assert.equal(reply.error, true, message);
+    assert.match(reply.text, why, message);
+  }
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("a stale message doesn't count: not the latest, older than the work's last change, or used before", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  // The owner's message isn't their latest one here (their next message is).
+  e.says(CHIEF, "Ship t_one", { preview: "thanks, that's all" });
+  const notLatest = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(notLatest.error, true);
+  assert.match(notLatest.text, /their latest message in this chat/);
+  // Written (queued) before the task's latest turn was reported: the work changed after it.
+  e.says(CHIEF, "Ship t_one", { writtenAt: Date.now() - 100_000 });
+  const older = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(older.result?.items.map((item) => [item.outcome, item.detail]), [["not covered", "the owner wrote that before t_one's latest turn was reported, so it changed since and their words don't cover it"]]);
+  // A message from bb's queue keeps when it was written: the dispatch time doesn't make it new.
+  assert.equal(e.shipsOf("t_one").length, 0);
+  // A new message ships it; the same message can't approve it again.
+  e.says(CHIEF, "Ship t_one");
+  assert.equal((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one", keep_open: true })).result?.items[0]?.outcome, "shipped");
+  const again = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one", keep_open: true });
+  assert.deepEqual(again.result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(again.result!.items[0]!.detail, /already approved this once/);
+  assert.equal(e.shipsOf("t_one").length, 1);
+});
+
+test("work that changed after the owner's OK isn't covered: the bound head must still be the work", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  // The sandbox can't be read just then: the OK is kept, unused, bound to the reviewed head.
+  e.heads.set(pathOf("t_one"), null);
+  e.says(CHIEF, "Ship t_one");
+  const first = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(first.result?.items.map((item) => item.outcome), ["not done"]);
+  assert.equal(approvals(e)[0]?.status, "active");
+  // A new commit lands: the lead's boat_ship refuses under that OK, and spends nothing.
+  e.heads.set(pathOf("t_one"), HEAD_B);
+  await assert.rejects(e.leadShips("t_one"), /aren't the ones review t_rev1 approved \(approved aaaaaaa, now bbbbbbb\)/);
+  assert.equal(approvals(e)[0]?.status, "active");
+  // A newer review replaces the one the OK named: refused before anything runs.
+  e.review("t_one", "t_rev2", HEAD_B);
+  await assert.rejects(e.leadShips("t_one"), /a newer review \(t_rev2\) replaced t_rev1/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+});
+
+test("a batch covers only the tasks that were ready with an approving review at their current head", async (t) => {
+  const e = await setup(t);
+  await e.task("t_aaa1");
+  e.review("t_aaa1", "t_rev_a");
+  await e.task("t_bbb2");
+  e.review("t_bbb2", "t_rev_b");
+  e.heads.set(pathOf("t_bbb2"), HEAD_B); // a commit after its review
+  await e.task("t_ccc3"); // never reviewed
+  await e.task("t_ddd4");
+  await e.task("t_eee5", { boatProject: "billing", repo: "acme/billing" }); // another project
+  e.review("t_eee5", "t_rev_e");
+  e.says(CHIEF, "Ship everything that's reviewed in Web app");
+  await sleep(5);
+  e.review("t_ddd4", "t_rev_d"); // reviewed after the owner spoke
+  const { error, text, result } = await e.approve({ action: "ship", all: true, project: "Web app", quote: "Ship everything that's reviewed in Web app" });
+  assert.equal(error, false, text);
+  // The resolved list, shown back in the chief's chat.
+  assert.deepEqual(result!.items.map((item) => [item.id, item.outcome]), [["t_aaa1", "shipped"], ["t_bbb2", "not covered"], ["t_ccc3", "not covered"], ["t_ddd4", "not covered"]]);
+  const why = Object.fromEntries(result!.items.map((item) => [item.id, item.detail]));
+  assert.match(why.t_bbb2!, /changed since review t_rev_b approved them/);
+  assert.match(why.t_ccc3!, /hasn't approved it/);
+  assert.match(why.t_ddd4!, /came after the owner's message/);
+  assert.match(result!.text, /Work t_aaa1 \(t_aaa1\): shipped/);
+  assert.deepEqual([e.shipsOf("t_aaa1").length, e.shipsOf("t_bbb2").length, e.shipsOf("t_ccc3").length, e.shipsOf("t_ddd4").length, e.shipsOf("t_eee5").length], [1, 0, 0, 0, 0]);
+  assert.deepEqual(approvals(e).map((p) => [p.consent.subject.kind === "ship" ? p.consent.subject.taskId : "", p.batch, p.status]), [["t_aaa1", true, "used"]]);
+  // Your move shows what shipped, with Undo, and nothing else from it.
+  const shipped = (await e.state()).yourMove.filter((item) => item.kind === "shipped");
+  assert.deepEqual(shipped.map((item) => item.title), ["Shipped with your OK: Work t_aaa1"]);
+  // The words decide the scope: everywhere when they say so, never another project's work under a project's words.
+  e.says(CHIEF, "Ship all ready work for Billing");
+  const wrong = await e.approve({ action: "ship", all: true, quote: "Ship all ready work for Billing" });
+  assert.equal(wrong.error, true);
+  assert.match(wrong.text, /covers only Billing's ready work/);
+});
+
+test("only the chief's current home chat counts: a lead's chat, an earlier home, or another chat's message doesn't", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  // The owner's own words in the lead's chat, passed to the tool there: not the chief's chat.
+  e.says(LEAD, "Ship t_one");
+  const fromLead = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" }, LEAD);
+  assert.equal(fromLead.error, true);
+  assert.match(fromLead.text, /Only the chief, in its current home chat/);
+  // The chief acting in its home on words the owner said elsewhere: its turn isn't theirs.
+  e.turnOrigins.clear(CHIEF);
+  const elsewhere = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(elsewhere.error, true);
+  assert.match(elsewhere.text, /this turn wasn't started by them/);
+  // The chief's home moves (a rollover): its earlier home counts for nothing.
+  e.engine.home(e.engine.chief()!, "home-chief-2", "proj_personal");
+  e.says(CHIEF, "Ship t_one");
+  const oldHome = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" }, CHIEF);
+  assert.equal(oldHome.error, true);
+  assert.match(oldHome.text, /not an active team member|current home chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+  // In the new home, the owner's own words count.
+  e.says("home-chief-2", "Ship t_one");
+  assert.equal((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" }, "home-chief-2")).result?.items[0]?.outcome, "shipped");
+});
+
+test("auto-ship turns on from the chief's chat for all projects or a named one, with the hold, once per message", async (t) => {
+  const e = await setup(t);
+  // An agent's turn, or words that don't say which projects, turn nothing on.
+  e.says(CHIEF, "Turn on auto-ship for all projects", { initiator: "agent" });
+  assert.equal((await e.approve({ action: "auto-ship-on", all: true, quote: "Turn on auto-ship for all projects" })).error, true);
+  e.says(CHIEF, "Turn on auto-ship");
+  const vague = await e.approve({ action: "auto-ship-on", all: true, quote: "Turn on auto-ship" });
+  assert.deepEqual(vague.result?.items.map((item) => item.outcome), ["not done", "not done"]);
+  assert.match(vague.result!.items[0]!.detail, /say which projects/);
+  assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "off");
+  // The owner's own words, for all projects.
+  const messageId = e.says(CHIEF, "Turn on auto-ship for all projects");
+  const on = await e.approve({ action: "auto-ship-on", all: true, quote: "Turn on auto-ship for all projects" });
+  assert.equal(on.error, false, on.text);
+  assert.deepEqual(on.result!.items.map((item) => [item.id, item.outcome]), [["web", "auto-ship on"], ["billing", "auto-ship on"]]);
+  for (const id of ["web", "billing"]) {
+    const project = e.projects.get(id)!;
+    assert.equal(e.autoShip.stateOf(project), "starting", "the 30-second hold first");
+    assert.deepEqual([project.autoShip?.source, project.autoShip?.threadId, project.autoShip?.ref, project.autoShip?.quote], ["chief-chat", CHIEF, messageId, "Turn on auto-ship for all projects"]);
+  }
+  assert.deepEqual(e.autoShip.log.list({ kinds: ["on"] }).map((entry) => [entry.projectId, entry.by]).sort(), [["billing", "chief"], ["web", "chief"]]);
+  assert.deepEqual(e.notices.map((notice) => notice.title).sort(), ["Auto-ship turned on for Billing", "Auto-ship turned on for Web app"]);
+  // The same message again: used once per project.
+  e.autoShip.pause("web", "settings");
+  await sleep(5);
+  const reused = await e.approve({ action: "auto-ship-on", targets: ["Web app"], quote: "Turn on auto-ship for all projects" });
+  assert.match(reused.result!.items[0]!.detail, /already used once for Web app/);
+  assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "paused");
+  // A new message naming one project resumes only that one; it doesn't cover another.
+  e.says(CHIEF, "Resume auto-ship for Web app");
+  assert.deepEqual((await e.approve({ action: "auto-ship-on", targets: ["web"], quote: "Resume auto-ship for Web app" })).result?.items.map((item) => item.outcome), ["auto-ship on"]);
+  assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "starting");
+  e.autoShip.pause("billing", "settings");
+  await sleep(5);
+  const other = await e.approve({ action: "auto-ship-on", targets: ["billing"], quote: "Resume auto-ship for Web app" });
+  assert.match(other.result!.items[0]!.detail, /doesn't name Billing/);
+  assert.equal(e.autoShip.stateOf(e.projects.get("billing")!), "paused");
+  // Turning it off needs no words (it's stricter).
+  e.says(CHIEF, "[team · relay] stop it", { initiator: "agent" });
+  assert.deepEqual((await e.approve({ action: "auto-ship-off", targets: ["web"] })).result?.items.map((item) => item.outcome), ["auto-ship off"]);
+  assert.equal(e.autoShip.stateOf(e.projects.get("web")!), "off");
+});
+
+test("a lead's ask for work the owner already approved in the chief's chat resolves with no tap, and its boat_ship uses that OK", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  // Plain relayed text is data: with no approval on record, the lead's ship is refused.
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  // The owner OKs it in the chief's chat; the sandbox can't be read just then, so it isn't shipped yet.
+  e.heads.set(pathOf("t_one"), null);
+  e.says(CHIEF, "Ship t_one");
+  assert.deepEqual((await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" })).result?.items.map((item) => item.outcome), ["not done"]);
+  e.heads.set(pathOf("t_one"), HEAD_A);
+  // The lead raises the usual scoped ask: it comes back answered, with no tap and no grant.
+  const created = (await e.harness.behavior.callAgentTool("team_create_ask", {
+    memberId: e.lead.id, verb: "Approve", title: "Ship t_one", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }],
+    recommendedBecause: "an independent review approved it",
+    scope: { actionClass: "ship", targets: ["t_one"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  }, { threadId: LEAD })) as { content: { text: string }[] };
+  const { ask, approved } = JSON.parse(created.content[0]!.text) as { ask: Ask; approved: string };
+  assert.equal(ask.state, "answered");
+  assert.equal(ask.answer?.provenance, "owner words");
+  assert.match(approved, /already approved this in the chief's chat/);
+  assert.equal(e.engine.store.list("grant").length, 0);
+  // Another chat can't use it; the lead's own boat_ship does, once.
+  await assert.rejects(e.leadShips("t_one", "home-other"), /the user hasn't written in this chat/);
+  assert.equal(approvals(e)[0]?.status, "active", "not spent from another chat");
+  const shipped = await e.leadShips("t_one");
+  assert.equal(shipped.shipped.length, 1);
+  assert.equal(approvals(e)[0]?.status, "used");
+  assert.deepEqual(e.shipsOf("t_one").at(-1)?.targets, [{ path: pathOf("t_one"), baseBranch: "main", expect: { head: HEAD_A, base: BASE } }]);
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+});
+
+test("a named ask is answered by the owner's words; money, messages and deletions only when the command names them", async (t) => {
+  const e = await setup(t);
+  const scoped = (actionClass: string, title: string) =>
+    e.engine.createAsk({
+      memberId: e.lead.id, verb: "Approve", title, unblocks: title, secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: title, tier: "confirm" }],
+      scope: { actionClass, targets: ["staging"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+    });
+  const restart = scoped("restart-nonprod", "Restart staging");
+  e.says(CHIEF, `Approve ${restart.id}`);
+  const answered = await e.approve({ action: "answer", ask_id: restart.id, quote: `Approve ${restart.id}` });
+  assert.equal(answered.error, false, answered.text);
+  const after = e.engine.store.get("ask", restart.id);
+  assert.equal(after.state, "answered");
+  assert.equal(after.answer?.provenance, "owner words");
+  const grant = e.engine.store.list("grant").find((g) => g.askId === restart.id)!;
+  assert.equal(grant.consent?.channel, "chief-chat");
+  assert.equal(grant.consent?.words?.quote, `Approve ${restart.id}`);
+  // The grant the owner's words made is used like a confirmed one.
+  e.engine.useGrant(grant.id, e.lead.id, "restart-nonprod", "staging");
+  // A spend: "Approve k_…" isn't enough; naming it is.
+  const spend = scoped("spend", "Buy more sandbox hours");
+  e.says(CHIEF, `Approve ${spend.id}`);
+  const plain = await e.approve({ action: "answer", ask_id: spend.id, quote: `Approve ${spend.id}` });
+  assert.equal(plain.error, true);
+  assert.match(plain.text, /spend ask, which the chief's chat approves only when the command says so/);
+  assert.equal(e.engine.store.get("ask", spend.id).state, "open");
+  e.says(CHIEF, `Approve the spend ${spend.id}`);
+  assert.equal((await e.approve({ action: "answer", ask_id: spend.id, quote: `Approve the spend ${spend.id}` })).error, false);
+  assert.equal(e.engine.store.get("ask", spend.id).state, "answered");
+  // Never another ask than the one named.
+  const send = scoped("external-send", "Email the vendor");
+  e.says(CHIEF, `Approve the send ${restart.id}`);
+  assert.match((await e.approve({ action: "answer", ask_id: send.id, quote: `Approve the send ${restart.id}` })).text, /names k_\w+, not k_/);
+  assert.equal(e.engine.store.get("ask", send.id).state, "open");
+});
+
+test("a ship ask named in the chief's chat ships its task through the reviewed path, never a plain grant", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  e.review("t_one", "t_rev1");
+  const ask = e.engine.createAsk({
+    memberId: e.lead.id, verb: "Approve", title: "Ship t_one", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    scope: { actionClass: "ship", targets: ["t_one"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  e.says(CHIEF, `Approve ${ask.id}`);
+  const { result } = await e.approve({ action: "answer", ask_id: ask.id, quote: `Approve ${ask.id}` });
+  assert.deepEqual(result?.items.map((item) => [item.id, item.outcome]), [[ask.id, "answered"], ["t_one", "shipped"]]);
+  assert.equal(e.engine.store.get("ask", ask.id).answer?.provenance, "owner words");
+  assert.equal(e.engine.store.list("grant").length, 0, "no grant: the approval binds the reviewed head");
+  assert.deepEqual(e.shipsOf("t_one").at(-1)?.targets, [{ path: pathOf("t_one"), baseBranch: "main", expect: { head: HEAD_A, base: BASE } }]);
+});
+
+test("discarding work takes the owner's words naming each task, never all", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.task("t_two");
+  e.says(CHIEF, "Discard t_one");
+  const { result } = await e.approve({ action: "discard", targets: ["t_one"], quote: "Discard t_one" });
+  assert.deepEqual(result?.items.map((item) => [item.id, item.outcome]), [["t_one", "discarded"]]);
+  assert.equal(e.store.get("t_one")?.status, "cancelled");
+  assert.ok(e.told.some((note) => /^\[boat\] Discarded task t_one/.test(note.text)));
+  // Never for everything, and never a task the words don't name.
+  assert.match((await e.approve({ action: "discard", all: true, targets: ["t_two"], quote: "Discard t_one" })).text, /never for all/);
+  assert.match((await e.approve({ action: "discard", targets: ["t_two"], quote: "Discard t_one" })).text, /doesn't name t_two/);
+  assert.equal(e.store.get("t_two")?.status, "idle");
+});
+
+test("only a verified owner message mints chief-chat consent; copies and forged records are refused", async (t) => {
+  const e = await setup(t);
+  const message = { threadId: CHIEF, messageId: "msg_1", text: "Ship t_one", at: Date.now() };
+  // Built from a tool's input: no.
+  assert.throws(() => chiefConsent(message, { kind: "discard", taskId: "t_one", turns: 1 }), /Only the owner's own words/);
+  const heard = heardFromOwner(message);
+  assert.throws(() => chiefConsent({ ...heard }, { kind: "discard", taskId: "t_one", turns: 1 }), /Only the owner's own words/, "a copy");
+  // The engine keeps only a record minted now; a stored or forged one is refused.
+  const real = chiefConsent(heard, { kind: "discard", taskId: "t_one", turns: 1 });
+  assert.throws(() => e.engine.recordApproval(structuredClone(real), false, 60_000), /Only the owner's tap/);
+  assert.throws(() => e.engine.recordApproval({ ...real, channel: "chief-chat" }, false, 60_000), /Only the owner's tap/);
+  assert.equal(e.engine.recordApproval(real, false, 60_000).status, "active");
+  // A tap's record names no words and can't pose as the chief's chat.
+  assert.throws(() => e.engine.answerFromChief({ askId: "k_x", revision: 0, option: "approve" }, structuredClone(real)), /Only the owner's tap/);
+});
