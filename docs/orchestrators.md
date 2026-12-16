@@ -48,12 +48,17 @@ without one.
    - **New orchestrator…** in the command palette opens the native starting
      flow. The existing project-based dialog/CLI flow also remains for
      explicit placement and take-over options.
-   - From a chat you already have: the chat's menu → **Coordinate from this
-     chat…**, then pick the project. The orchestrator's tools and
-     instructions reach the chat's agent at its next session; the chat
-     keeps its own agent, model and effort. **Stop coordinating…** in the
-     same menu undoes it (`bb boat orchestrator on --project <id>` and
-     `bb boat orchestrator off` do the same).
+   - From a chat you already have: the chat's ⋯ menu → **Manage tasks from
+     this chat…**, or, once the chat has started two or more tasks, **Manage
+     these tasks from this chat…** at the end of its task strip. Then pick
+     the project. The orchestrator's tools and instructions reach the chat's
+     agent at its next session; the chat keeps its own agent, model and
+     effort. **Stop managing tasks…** in the same menu undoes it
+     (`bb boat orchestrator on --project <id>` and `bb boat orchestrator off`
+     do the same). Team's chats (the chief's and every specialist's home
+     chat, now or before, and the chats assignments run in) never become
+     orchestrators: the menu leaves the option out there, and the plugin
+     refuses it from anywhere else.
    - From the command line:
      ```sh
      bb boat orchestrator new --project web-app --prompt "Fix the three open checkout bugs: one pull request each"

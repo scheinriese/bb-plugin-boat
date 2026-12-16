@@ -53,13 +53,12 @@ sandboxes** opens the Sandboxes tab. Agent usage stays in bb's usage widget.
 - **A task chat's header/context card:** an action suited to its state,
   such as Ship, Resume or Merge PR. Merge and Ship open an in-thread form;
   submitting the approval triggers fresh source checks before the action.
-- **A chat's menu:** **Coordinate from this chat…** makes it the
-  orchestrator for a project.
-- **Under a chat's composer:** a chat that started two or more tasks
-  offers to coordinate them from there. It never shows in Team's chats (the
-  chief's and every member's home chat, and the chats their assignments run
-  in), and once dismissed it stays away in that chat, on every device. The
-  chat's menu still has **Coordinate from this chat…**.
+- **A chat's ⋯ menu:** **Manage tasks from this chat…** makes it the
+  orchestrator for a project, after a dialog that says what changes.
+  **Stop managing tasks…** undoes it.
+- **A chat's task strip:** once a chat has started two or more tasks, the
+  list ends with **Manage these tasks from this chat…** (the same dialog).
+  Neither shows in Team's chats, which never become orchestrators.
 - **bb's home screen and + menu:** starters for checking a repo, fixing a
   bug, and exploring a plan. The old **Start a cloud task** panel is no
   longer a primary entry point.

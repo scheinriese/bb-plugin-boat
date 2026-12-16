@@ -321,8 +321,8 @@ Use one for a goal that keeps producing tasks. For one fix that fits in one
 task, a single task is quicker and cheaper.
 
 [docs/orchestrators.md](docs/orchestrators.md) covers when to use one,
-starting one (**New orchestrator…**, or **Coordinate from this chat…** in a
-chat's menu) and the agent, model and effort it runs with, cloud
+starting one (**New orchestrator…**, or **Manage tasks from this chat…** in
+a chat's menu or at the end of its task strip) and the agent, model and effort it runs with, cloud
 orchestrators and full access, Claude ↔ Codex switching, and the
 orchestrator protocol.
 

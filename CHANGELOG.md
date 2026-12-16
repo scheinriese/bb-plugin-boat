@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-- The offer under a chat's composer to coordinate the tasks it started no
-  longer shows in Team's chats: the chief's home chat, any member's home
-  chat, or a chat an assignment runs in. Dismissing it now holds for that
-  chat after a reload and on every device; the chat's menu still has
-  **Coordinate from this chat…**.
+- **Manage tasks from this chat** replaces Coordinate from this chat. The
+  strip under the composer ("Coordinate their work from here?") is gone: a
+  chat that started two or more tasks now ends its task strip with **Manage
+  these tasks from this chat…**, and the ⋯ menu has **Manage tasks from this
+  chat…** and **Stop managing tasks…**. The dialog says in plain words what
+  changes. Team's chats (the chief's and every specialist's home chat, now or
+  before, and the chats assignments run in) never get it, and the plugin
+  refuses to make one an orchestrator from anywhere, the command line
+  included, with the reason.
 - **Ships work again on connections that drop silent requests at 60 s.**
   Every ship failed with "the checks couldn't run in the sandbox (could not
   reach the Boat API … peer closed connection without sending TLS
