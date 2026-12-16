@@ -29,6 +29,7 @@ import {
 } from "../contract-team.ts";
 import { askWorkDone, confirmButtonLabel, stripModel, trayModel } from "../web/team-asks-logic.ts";
 import { finishedAsks, taskWorkDone } from "../src/team/finished-asks.ts";
+import { RETIRED_SHIPPED } from "../src/team/stale-asks.ts";
 import type { Runtime } from "../src/runtime.ts";
 
 const DAY = 86_400_000;
@@ -368,12 +369,35 @@ test("a ship ask for a task from before Team leaves the tray once the task ships
   // It ships (outside this ask, as the reviewer saw this morning).
   e.env.store.addEvent(task.id, "shipped", "Shipped 4f2c9a1 to main");
   state = await read();
-  assert.deepEqual(state.finishedAsks, [ask.id], "finished, from the task's own record");
-  assert.equal(askWorkDone(ask, state), true);
   assert.ok(!(trayModel(state, Date.now())?.rows ?? []).some((a) => a.id === ask.id), "gone from the tray");
   assert.equal(stripModel(state, ask.threadId!, Date.now()), null, "and from the strip");
   assert.ok(!state.yourMove.some((row) => row.askId === ask.id), "and from Your move, so the tile doesn't count it");
-  assert.equal(e.engine.store.get("ask", ask.id).state, "open", "hidden, not closed: retiring it stays with Team's own passes");
+  // Team's own pass (src/team/stale-asks.ts) retires it with a plain reason, so nothing is left to hide.
+  const retired = e.engine.store.get("ask", ask.id);
+  assert.deepEqual([retired.state, retired.closedReason], ["superseded", RETIRED_SHIPPED]);
+  assert.deepEqual(state.finishedAsks, []);
+  // Finished work that pass leaves open is hidden from the task's own record, not closed: here it
+  // shipped after its ask was raised, and a new turn is running (the pass waits for that turn).
+  const next = await insertShipTask(e.env, "t_autoship_docs", "home-web", "Document the auto-ship check");
+  e.env.store.update(next.id, { readyAt: new Date(Date.now() - 3_600_000).toISOString() });
+  await e.team.prepare();
+  const docs = (JSON.parse(
+    await e.tool("team_create_ask", {
+      memberId: e.lead.id, verb: "Approve", title: "Ship the auto-ship check docs to main", unblocks: "Shipping it", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }],
+      recommendedBecause: "its review approved it",
+      scope: { actionClass: SHIP_ACTION, targets: [next.id], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+    }),
+  ) as { ask: Ask }).ask;
+  e.env.store.addEvent(next.id, "shipped", "Shipped 9b1d2e3 to main");
+  e.env.store.update(next.id, { status: "running" });
+  state = await read();
+  assert.deepEqual(state.finishedAsks, [docs.id], "finished, from the task's own record");
+  assert.equal(askWorkDone(docs, state), true);
+  assert.ok(!(trayModel(state, Date.now())?.rows ?? []).some((a) => a.id === docs.id), "gone from the tray");
+  assert.equal(stripModel(state, docs.threadId!, Date.now()), null, "and from the strip");
+  assert.ok(!state.yourMove.some((row) => row.askId === docs.id), "and from Your move");
+  assert.equal(e.engine.store.get("ask", docs.id).state, "open", "hidden, not closed: the pass decides once that turn ends");
 });
 
 test("finished work is read from the task: closed, merged, or shipped since its last turn or since the ask", () => {

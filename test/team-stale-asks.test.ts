@@ -12,7 +12,8 @@ import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
 import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { SHIP_ACTION } from "../src/team/consent.ts";
-import { RETIRED_EXPIRED, RETIRED_MEMBER, RETIRED_PAUSED, RETIRED_REPO_WIDE, staleAskReason } from "../src/team/stale-asks.ts";
+import { deliveryOf, RETIRED_CLOSED, RETIRED_EXPIRED, RETIRED_MEMBER, RETIRED_MERGED, RETIRED_PAUSED, RETIRED_REPO_WIDE, RETIRED_SHIPPED, staleAskReason } from "../src/team/stale-asks.ts";
+import type { Task } from "../src/store.ts";
 import { trayModel } from "../web/team-asks-logic.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, Grant, Member, TeamState } from "../contract-team.ts";
@@ -269,4 +270,111 @@ test("staleAskReason only reads scoped asks that wait on the owner", () => {
     { ...ask, state: "verifying", after: { heldUntil: new Date(now).toISOString() } },
   ] as Ask[])
     assert.equal(staleAskReason(other, { ...facts, member: () => undefined }), null);
+});
+
+test("a ship ask whose tasks already shipped leaves Your move with a plain reason; work still to ship keeps it", async (t) => {
+  const e = await setup(t);
+  e.env.boat.limitsValue.maxActiveSandboxes = 10;
+  await insertShipTask(e.env, "t_sticky", "home-web", "Sticky header");
+  await insertShipTask(e.env, "t_footer", "home-web", "Footer links");
+  await insertShipTask(e.env, "t_banner", "home-web", "Banner");
+  await insertShipTask(e.env, "t_menu", "home-web", "Menu");
+  const shipped = await e.create(["t_sticky"], 1);
+  const standing = await e.create(["t_sticky", "t_footer"], 2);
+  const onBase = await e.create(["t_banner"], 1);
+  const closed = await e.create(["t_menu"], 1);
+  assert.ok((await e.shown()).yourMove.includes(shipped.id), "it waits while there's work to ship");
+  // t_sticky ships another way (the overview's Ship, auto-ship, the chief's chat); t_banner's
+  // last turn left nothing off the base (its head is already there); t_menu is closed unshipped.
+  e.env.store.addEvent("t_sticky", "shipped", "Shipped 2 commits to main (aaaaaaa); approved by the user in chat");
+  e.env.store.update("t_banner", { turns: 1, unshipped: 0 });
+  e.env.store.update("t_menu", { status: "cancelled", turns: 1, unshipped: 2 });
+  const { state, yourMove, tray } = await e.shown();
+  const byId = new Map(state.asks.map((a) => [a.id, a]));
+  for (const [ask, reason] of [[shipped, RETIRED_SHIPPED], [onBase, RETIRED_SHIPPED], [closed, RETIRED_CLOSED]] as const) {
+    assert.equal(byId.get(ask.id)?.state, "superseded", ask.id);
+    assert.equal(byId.get(ask.id)?.closedReason, reason, ask.id);
+    assert.ok(!yourMove.includes(ask.id) && !tray.includes(ask.id), `${ask.id} left Your move and the tray`);
+    assert.deepEqual(e.retiredEvents(ask.id).map((event) => event.reason), [reason]);
+  }
+  // A standing ask with a task still to ship stays, and nothing is granted by retiring.
+  assert.equal(byId.get(standing.id)?.state, "open");
+  assert.ok(yourMove.includes(standing.id));
+  assert.equal(e.engine.store.list("grant").length, 0);
+  // A new turn on the shipped task is new work: an ask for it waits again.
+  e.env.store.update("t_sticky", { status: "idle", finishedAt: new Date(Date.now() + 1_000).toISOString(), unshipped: 1 });
+  const next = await e.create(["t_sticky"], 1);
+  assert.ok((await e.shown()).yourMove.includes(next.id));
+});
+
+test("a pull request's Review ask closes with a plain reason once its task merged", async (t) => {
+  const e = await setup(t);
+  const { task } = await e.env.service.launchTask({ title: "Footer links", role: "implement", brief: "Do it." }, 5_000);
+  e.env.store.insert({
+    ...task, id: "t_pr", title: "Footer links", status: "idle", error: null, delivery: "pr", prUrl: "https://github.com/acme/web/pull/7",
+    orchestratorThreadId: "home-web", threadId: null, repo: "acme/web", baseBranch: "main", readyAt: new Date().toISOString(),
+    finishedAt: ago(0.001), notifiedAt: ago(0.0005),
+  });
+  const review = (await e.shown()).state.asks.find((a) => a.taskId === "t_pr");
+  assert.deepEqual([review?.verb, review?.state], ["Review", "open"]);
+  // It merges (Harbormaster's Merge, auto-ship or the chief's chat): the merge is recorded and the task is done.
+  e.env.store.addEvent("t_pr", "merged", "Merged PR #7 into main; approved HEAD aaaaaaa");
+  e.env.store.update("t_pr", { status: "done", readyAt: null });
+  const { state, yourMove } = await e.shown();
+  const after = state.asks.find((a) => a.id === review!.id)!;
+  assert.deepEqual([after.state, after.closedReason], ["superseded", RETIRED_MERGED]);
+  assert.ok(!yourMove.includes(after.id));
+});
+
+test("deliveryOf reads only what Harbormaster recorded: a ship since the last turn, nothing left off the base, a merge", () => {
+  const events = new Map<string, string>();
+  const finishedAt = ago(0.01);
+  const service = {
+    store: { latestEvent: (id: string, kind: string) => (events.has(`${id}:${kind}`) ? { taskId: id, kind, text: "", at: events.get(`${id}:${kind}`)! } : null) },
+    // As BoatService has it: shipped after its last turn ended, and not running now.
+    shippedSinceLastTurn: (task: Task) => task.finishedAt !== null && task.status !== "running" && task.status !== "starting" && (events.get(`${task.id}:shipped`) ?? "") >= task.finishedAt,
+  } as unknown as Parameters<typeof deliveryOf>[0];
+  const task = (over: Partial<Task>) => ({ id: "t_1", role: "implement", status: "idle", delivery: "push", turns: 1, unshipped: 2, finishedAt, ...over }) as Task;
+  assert.equal(deliveryOf(service, null), null);
+  assert.equal(deliveryOf(service, task({})), null, "work still to ship");
+  assert.equal(deliveryOf(service, task({ unshipped: null })), null, "not checked: never a guess");
+  assert.equal(deliveryOf(service, task({ unshipped: 0 })), "shipped", "nothing left off the base");
+  assert.equal(deliveryOf(service, task({ unshipped: 0, turns: 0 })), null, "no turn yet");
+  assert.equal(deliveryOf(service, task({ role: "review" })), null);
+  events.set("t_1:shipped", new Date().toISOString());
+  assert.equal(deliveryOf(service, task({})), "shipped", "shipped since its last turn");
+  assert.equal(deliveryOf(service, task({ status: "running" })), null, "a running turn may make new commits");
+  assert.equal(deliveryOf(service, task({ finishedAt: new Date(Date.now() + 60_000).toISOString() })), null, "a newer turn since the ship");
+  events.clear();
+  assert.equal(deliveryOf(service, task({ status: "cancelled" })), "closed");
+  assert.equal(deliveryOf(service, task({ status: "done", unshipped: 0 })), "shipped");
+  // Pull requests: merged, or closed without.
+  assert.equal(deliveryOf(service, task({ delivery: "pr", status: "done" })), "closed");
+  assert.equal(deliveryOf(service, task({ delivery: "pr" })), null);
+  events.set("t_1:merged", new Date().toISOString());
+  assert.equal(deliveryOf(service, task({ delivery: "pr", status: "done" })), "shipped");
+  assert.equal(deliveryOf(service, task({ delivery: "pr" })), "shipped");
+});
+
+test("staleAskReason: a ship scope retires only when every task it names shipped or closed", () => {
+  const now = Date.now();
+  const active = { status: "active" as const, pauseRequested: false };
+  const ask = {
+    id: "k_1", memberId: "m_1", taskId: null, state: "open", after: { heldUntil: null },
+    scope: { actionClass: SHIP_ACTION, targets: ["t_1", "t_2"], members: ["m_1"], expiresAt: new Date(now + DAY).toISOString(), uses: 2 },
+  } as unknown as Ask;
+  const states: Record<string, "shipped" | "closed" | null> = { t_1: "shipped", t_2: null };
+  const facts = { task: () => true, member: () => active, grants: [], now, delivered: (id: string) => states[id] ?? null };
+  assert.equal(staleAskReason(ask, facts), null, "t_2 still has work to ship");
+  states.t_2 = "shipped";
+  assert.equal(staleAskReason(ask, facts), RETIRED_SHIPPED);
+  states.t_2 = "closed";
+  assert.equal(staleAskReason(ask, facts), RETIRED_CLOSED);
+  // Other classes, a merge (Review) ask, a held ship and an answered ask are left alone.
+  assert.equal(staleAskReason({ ...ask, scope: { ...ask.scope!, actionClass: "external-send" } }, facts), null);
+  assert.equal(staleAskReason({ ...ask, taskId: "t_1" }, facts), null);
+  assert.equal(staleAskReason({ ...ask, after: { heldUntil: new Date(now).toISOString() } } as Ask, facts), null);
+  assert.equal(staleAskReason({ ...ask, state: "answered" }, facts), null);
+  // Without the fact (older callers), nothing changes.
+  assert.equal(staleAskReason(ask, { task: () => true, member: () => active, grants: [], now }), null);
 });

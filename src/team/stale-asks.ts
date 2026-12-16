@@ -7,6 +7,8 @@
 import type { Ask, Grant, Member } from "../../contract-team.ts";
 import { needsReconfirm } from "../../contract-consent.ts";
 import type { Runtime } from "../runtime.ts";
+import type { BoatService } from "../service.ts";
+import type { Task } from "../store.ts";
 import type { TeamEngine } from "./engine.ts";
 import { SHIP_ACTION } from "./consent.ts";
 
@@ -22,12 +24,48 @@ export const RETIRED_MEMBER =
 /** Every member the scope names is paused (by you, or by Pause and revoke). */
 export const RETIRED_PAUSED =
   "The member that asked for this is paused, so this permission no longer applies. Once you resume them, they ask again if it's still needed.";
+/** Every task a ship scope names already has its work on the base branch (shipped, or its pull request merged). */
+export const RETIRED_SHIPPED =
+  "This work already shipped: its commits are on the base branch, so this permission no longer applies. New work gets a new ask.";
+/** Every task a ship scope names was closed, and not all of them shipped. */
+export const RETIRED_CLOSED = "This task was closed, so this permission no longer applies.";
+/** A pull request's Review ask whose task merged it already. */
+export const RETIRED_MERGED = "This pull request already merged, so there's nothing left to review.";
 
 const WAITING = ["open", "confirming", "verifying"];
+
+/**
+ * Where a task's work stands for a ship or merge ask: "shipped" when its work
+ * is already on the base branch, "closed" when it was closed without that,
+ * null while it may still ship (or Harbormaster doesn't know).
+ */
+export type Delivery = "shipped" | "closed" | null;
+
+/**
+ * Where a task's work stands, from what Harbormaster recorded (never a
+ * guess): shipped since its last turn, or nothing left off the base when that
+ * turn ended (its head is already there); for a pull request, merged. A task
+ * that's running or starting may still make commits, so it's null.
+ */
+export function deliveryOf(service: Pick<BoatService, "store" | "shippedSinceLastTurn">, task: Task | null): Delivery {
+  if (!task || task.role === "review" || task.status === "running" || task.status === "starting") return null;
+  const closed = task.status === "done" || task.status === "cancelled";
+  if (task.delivery === "pr") {
+    const merged = service.store.latestEvent(task.id, "merged");
+    if (merged && (closed || (task.finishedAt !== null && merged.at >= task.finishedAt))) return "shipped";
+    return closed ? "closed" : null;
+  }
+  if (service.shippedSinceLastTurn(task)) return "shipped";
+  // Checked when its last turn ended: nothing to ship (a ship sets it too).
+  if (task.turns > 0 && task.unshipped === 0 && (task.status === "idle" || closed)) return "shipped";
+  return closed ? "closed" : null;
+}
 
 export interface StaleAskFacts {
   /** Harbormaster has this task. */
   task: (id: string) => boolean;
+  /** Where a task's work stands for a ship (deliveryOf); absent: not checked. */
+  delivered?: (id: string) => Delivery;
   member: (id: string) => Pick<Member, "status" | "pauseRequested"> | undefined;
   grants: readonly Pick<Grant, "askId" | "status" | "consent">[];
   now: number;
@@ -41,6 +79,9 @@ export interface StaleAskFacts {
  *
  * - A `ship` scope with a target that isn't a Harbormaster task: an older
  *   repo-wide ask. The ship guard only matches a task id (findGuardGrant).
+ * - A `ship` scope whose tasks all have their work on the base branch
+ *   already (shipped since their last turn, nothing left off the base, or
+ *   merged), or were closed: nothing is left for a grant to ship.
  * - A scope whose expiry has passed: applying an answer refuses it.
  * - A scope whose members are all inactive: paused, archived or gone, as the
  *   ship guard reads them (status not active, or a pause requested).
@@ -50,6 +91,11 @@ export function staleAskReason(ask: Ask, facts: StaleAskFacts): string | null {
   if (!scope || ask.after.heldUntil) return null;
   if (!WAITING.includes(ask.state) && !needsReconfirm(ask, facts.grants)) return null;
   if (scope.actionClass === SHIP_ACTION && !ask.taskId && scope.targets.some((target) => !facts.task(target))) return RETIRED_REPO_WIDE;
+  // Every task it names already has its work on the base (or was closed): no answer leaves anything to ship.
+  if (scope.actionClass === SHIP_ACTION && !ask.taskId && facts.delivered) {
+    const states = scope.targets.map((target) => facts.delivered!(target));
+    if (states.every((state) => state !== null)) return states.every((state) => state === "shipped") ? RETIRED_SHIPPED : RETIRED_CLOSED;
+  }
   // Times compare parsed: a scope's expiry keeps the format the asking agent wrote.
   if (!(Date.parse(scope.expiresAt) > facts.now)) return RETIRED_EXPIRED;
   const members = scope.members.map((id) => facts.member(id));
@@ -70,6 +116,7 @@ export function retireStaleAsks(runtime: Pick<Runtime, "service">, engine: TeamE
   let grants: Grant[] | null = null;
   const facts: StaleAskFacts = {
     task: (id) => runtime.service.store.get(id) !== null,
+    delivered: (id) => deliveryOf(runtime.service, runtime.service.store.get(id)),
     member: (id) => {
       if (!members.has(id))
         try {

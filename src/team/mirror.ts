@@ -11,6 +11,7 @@ import { optionLabel, type Assignment, type Ask, type Member, type Receipt } fro
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import { deliveringDecision } from "../decision-answers.ts";
+import { deliveryOf, RETIRED_MERGED } from "./stale-asks.ts";
 
 /** A Review ask's Merge button, as its outcome: "Merge PR #12 into main". */
 export function mergeLabel(prUrl: string | null, baseBranch: string | null) {
@@ -529,7 +530,8 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
             task.status === "done" ||
             (task && !task.readyAt && task.status !== "idle")
           )
-            engine.putAsk(ask, { state: "superseded" });
+            // Merged already: its card says so (stale-asks.ts); otherwise the closed state's usual line.
+            engine.putAsk(ask, { state: "superseded", closedReason: deliveryOf(service, task ?? null) === "shipped" ? RETIRED_MERGED : null });
         }
         if (!ask.legacyDecisionId) return;
         const decision =
