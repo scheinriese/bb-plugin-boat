@@ -136,6 +136,15 @@ export function createTeamRuntime(runtime: Runtime) {
     string,
     { initiator: string; senderThreadId: string | null; input: string }
   >();
+  // The plugin (re)started: while it was down, no dispatch hook of its saw the
+  // owner's messages, so fresh words may have come unseen. Every unused
+  // approval said in the chief's chat goes (docs/team/SPEC.md §5.13). Earlier
+  // words can't approve anything new: their turn's record is gone with the process.
+  try {
+    engine.store.retireApprovals("the plugin restarted, so the owner's messages since weren't seen", engine.at());
+  } catch (error) {
+    bb.log.warn(`Team couldn't retire approvals at start: ${error instanceof Error ? error.message : String(error)}`);
+  }
   let holdsCleared = false;
   let workbench = false,
     // The owner from the last read that fully succeeded; null until one does.

@@ -176,7 +176,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   }
   const state = () => harness.behavior.callRpc("teamState", null) as Promise<TeamState>;
   const shipsOf = (taskId: string) => env.boat.ships.filter((ship) => ship.targets.some((target) => target.path === `/home/user/work/${taskId}`));
-  return { env, store, projects, team, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, hooks, harness, pr, task, review, says, approve, leadShips, state, shipsOf };
+  return { env, store, projects, runtime, team, engine, chief, lead, autoShip, turnOrigins, notices, told, heads, sandbox, outline, hooks, harness, pr, task, review, says, approve, leadShips, state, shipsOf };
 }
 type Env = Awaited<ReturnType<typeof setup>>;
 const pathOf = (taskId: string) => `/home/user/work/${taskId}`;
@@ -1369,4 +1369,19 @@ test("a lead's chat that stops leading its project retires every unused approval
   e.store.addOrchestrator(LEAD, { id: "web", name: "Web app" });
   assert.equal(e.engine.store.get("approval", first.id).status, "void");
   await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+});
+
+test("a plugin restart retires every unused approval: the owner's messages while it was down went unseen", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  const first = await unusedApproval(e);
+  // The plugin starts again on the same records; no hook of its saw what was written meanwhile.
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  createTeamRuntime({ ...e.runtime, bb } as Runtime);
+  const record = e.engine.store.get("approval", first.id);
+  assert.deepEqual([record.status, record.outcome], ["void", "the plugin restarted, so the owner's messages since weren't seen"]);
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  assert.equal(e.shipsOf("t_one").length, 0);
 });
