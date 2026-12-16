@@ -18,7 +18,13 @@ import type { OrchestratorProject } from "../src/projects.ts";
 import { makeService } from "./fakes.ts";
 import { HEAD_A, headsOutput } from "./ship-heads.ts";
 
-const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1" };
+// Every child gets an explicit environment with none of the GIT_* variables this run inherited, as the
+// check run scrubs its own: the plugin's check run exports GIT_NO_REPLACE_OBJECTS=1, which would keep the
+// git replace test from replacing anything, and a GIT_DIR or GIT_CONFIG_* would aim git elsewhere.
+const ENV: NodeJS.ProcessEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1",
+};
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: ENV, encoding: "utf8" }).trim();
 function commit(cwd: string, name: string, content: string, message: string): string {
   writeFileSync(join(cwd, name), content);
