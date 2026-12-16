@@ -98,15 +98,17 @@ chat, and the whole message one command naming what it approves.
   - `action: "ship"` with `targets` (task ids) for "Ship t_ab12cd34", or
     `all: true` (and `project` to limit it) for "Ship everything that's
     reviewed" or "Ship all ready". Each task ships only at the head its
-    latest approving independent review recorded, after the checks the
-    plugin runs there, pinned to that head; a pull request task merges at
-    its reviewed head once GitHub's checks pass. A batch covers only tasks
-    that were ready with an approving review at their current head when the
-    owner wrote. What shipped shows in Your move with **Undo**.
+    latest approving independent review recorded before the owner wrote,
+    after the checks the plugin runs there, pinned to that head; a pull
+    request task merges at its reviewed head once GitHub's checks pass. A
+    batch covers only tasks that were ready with an approving review at
+    their current head when the owner wrote, in their project's own repos.
+    What shipped shows in Your move with **Undo**.
   - `action: "answer"` with `ask_id` (and `option`) for "Approve k_…". An
     ask that spends money, sends messages to people, submits or uploads
     personal data, deletes, or gives full access on the Mac counts only when
-    the command says so ("Approve the spend k_…").
+    the command says so ("Approve the spend k_…"). A ship ask for several
+    tasks is approved by naming them ("Ship t_… and t_…"), not by its id.
   - `action: "discard"` with `targets` for "Discard t_…" (never all).
   - `action: "auto-ship-on"` with `targets` (project names) or `all: true`
     for "Turn on auto-ship for all projects"; `auto-ship-off` needs no

@@ -103,8 +103,10 @@ them itself (src/team/chief-consent.ts, src/owner-intent.ts):
   turn, a tool result, or a send bb says came through its CLI, its SDK or a
   plugin. An earlier home chat, a lead's chat or a task chat doesn't count
   here.
-- It's your latest message there, the one that started the turn, and you
-  wrote it after the work last changed (its latest turn was reported).
+- It's your latest message there, the whole of the one that started the
+  turn, with nothing added to the turn since, and you wrote it after the
+  work last changed: after its latest turn was reported and its approving
+  review settled, with no commit since.
 - The whole message is one command that names what it approves: tasks and
   asks by their ids, projects by id or name, or "all ready" / "everything
   that's reviewed". "Ship it" names nothing there. A quotation ("the
@@ -113,10 +115,12 @@ them itself (src/team/chief-consent.ts, src/owner-intent.ts):
   item once.
 
 Then the plugin keeps a consent record with your message's id and text, and
-acts. A ship ships only the head that a separate review task approved,
-after the plugin runs the checks there, pinned to that commit, exactly as an
-automatic ship does; "everything that's reviewed" covers only work that was
-ready with an approving review at its current head when you wrote. A
+acts. A ship ships only the head that a separate review task approved before
+you wrote, after the plugin runs the checks there, pinned to that commit,
+exactly as an automatic ship does; "everything that's reviewed" covers only
+work that was ready with an approving review at its current head when you
+wrote, in its project's own repos and base branches. "Turn on auto-ship for
+all projects" covers the projects as they were when you wrote. A
 project lead's own `boat_ship` accepts the record, still at that head; a
 relayed "the owner approved it" never does. What shipped shows in Your move
 with **Undo**, the lead's chat is told, and your devices get a notice. An

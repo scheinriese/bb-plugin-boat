@@ -1757,9 +1757,11 @@ everything else itself, never from the tool's input:
   a mixed group, and a send bb says came through its CLI, its SDK or a
   plugin never count.
 - **Recent:** that turn's message is the chat's latest user message (bb's
-  conversation outline, with its id); a given `message_id` must be it. Only
-  the owner's current turn counts, and the record is cleared when the chat
-  goes idle.
+  conversation outline, with its id), the whole of it (a long preview bb
+  shortened must start it), and no message joined the turn since, even
+  while the plugin read the chat (a steer, from anyone, voids it); a given
+  `message_id` must be it. Only the owner's
+  current turn counts, and the record is cleared when the chat goes idle.
 - **Affirmative for the item** (`chiefAffirmative` in
   `src/owner-intent.ts`): the same folding and refusals as the orchestrator
   chat's grammar (§5.12: no quotation, relay label, reported speech,
@@ -1770,9 +1772,12 @@ everything else itself, never from the tool's input:
   names nothing here. A call for anything the command doesn't name is
   refused.
 - **Not older than the work:** the message was written (the turn's `at`,
-  a queued message's own time) after the task's latest turn was reported.
-  For a batch, the approving review also predates it, and the sandbox's
-  head is still the reviewed one.
+  a queued message's own time) after the task's latest turn was reported,
+  and the approving review predates it. The approval binds the head that
+  review recorded: a head that reads differently now isn't covered, and
+  one that can't be read yet (a stopped sandbox) is compared by the guard
+  once the ship has woken it. A commit made since, in a turn or not, and a
+  review settled since, never ship under it.
 
 Only then does it mint a consent record (`OwnerConsent`, channel
 `chief-chat`, `via: team_owner_approve`, `words: {provenance: "owner words
@@ -1787,10 +1792,10 @@ and one message approves each task's action once.
 | The owner says | The chief calls | What happens |
 | --- | --- | --- |
 | "Ship t_ab12cd34" (several ids too) | `action: ship, targets` | Each task ships (or its pull request merges), bound to the head its latest approving independent review recorded |
-| "Ship everything that's reviewed", "Ship all ready" (optionally "in <project>") | `action: ship, all` (`project`) | Every open task that, at that moment, is ready with an approving review at its current head, in every project or the one named; never one in a project that ships automatically now (the plugin does those) |
-| "Approve k_…", "Answer k_… with <option>" | `action: answer, ask_id` (`option`) | The ask is answered with the owner's words as both tap and confirm (`owner words`); a scoped one gets a grant carrying the record. A ship ask ships its tasks as above, and gets no grant |
+| "Ship everything that's reviewed", "Ship all ready" (optionally "in <project>") | `action: ship, all` (`project`) | Every open task that, at that moment, is ready with an approving review at its current head, in every project or the one named, and only in its own project's repos and base branches, as they were when the owner wrote (a project changed since isn't covered; naming a task covers it anyway); never one in a project that ships automatically now (the plugin does those) |
+| "Approve k_…", "Answer k_… with <option>" | `action: answer, ask_id` (`option`) | The ask is answered with the owner's words as both tap and confirm (`owner words`), and its assignment carries on; a scoped one gets a grant carrying the record. A ship ask for one task ships it as above and gets no grant; one for several tasks is approved by naming them, which also answers it |
 | "Discard t_…" | `action: discard, targets` | The task closes and its unshipped work is thrown away; never for "all" |
-| "Turn on auto-ship for all projects" (or a named project) | `action: auto-ship-on` | As in the orchestrator chat (§5.12): the 30-second hold, the notice, Cancel, Undo, a new message after the last Pause; each message counts once per project |
+| "Turn on auto-ship for all projects" (or a named project) | `action: auto-ship-on` | As in the orchestrator chat (§5.12): the 30-second hold, the notice, Cancel, Undo, a new message after the last Pause; each message counts once per project. The words cover the projects as they were when written: not one added or changed (its repos re-pointed, say) since |
 | (anything) | `action: auto-ship-off` | Off needs no words: it's stricter |
 
 **A ship or merge under it** is an automatic ship's guard with the owner's
@@ -1803,7 +1808,8 @@ The push is pinned to that head, and the approval is spent with nothing
 awaited before it. It's the owner's explicit OK, so there's no hold and no
 kill switch, as for an OK in the task's own chat. Each ship or merge is an
 audit entry (`by: chief`), shown in Your move as "Shipped with your OK:
-<title>" with **Undo** for 24 hours. The lead's chat is told what shipped
+<title>" with **Undo** for 24 hours; a merge GitHub only queues is logged
+as failed, with a notice. The lead's chat is told what shipped
 (or why not), the owner's devices get one notice, and the tool's result
 lists every item the words resolved to, with what became of it, for the
 chief to tell the owner.
@@ -1814,7 +1820,8 @@ approved it in the chief's chat" is data. A lead's `boat_ship` (and
 orchestrator chat, through the same guard (§5.10, path 3). When a lead
 raises a ship ask for work the owner already approved there (the same
 tasks, the approval still at their current head and review), the ask comes
-back answered, with no tap and no grant.
+back answered, with no tap and no grant; a ship ask already waiting for
+tasks the owner's words named is answered the same way.
 
 **Never consent:**
 

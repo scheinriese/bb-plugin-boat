@@ -106,11 +106,12 @@
   its id, a project, or "all ready"; "Ship it" names nothing there, and a
   quotation such as "the designer said ship it" never counts). The plugin then keeps
   a consent record with your message's id and text, and acts: each ship goes
-  out only at the head an independent review approved, after the checks the
-  plugin runs there, pinned to that commit (a pull request merges at its
-  reviewed head once GitHub's checks pass), and "everything that's
-  reviewed" covers only work that was ready with an approving review at its
-  current head when you wrote. The chief tells you what shipped and what
+  out only at the head an independent review approved before you wrote,
+  after the checks the plugin runs there, pinned to that commit (a pull
+  request merges at its reviewed head once GitHub's checks pass), and
+  "everything that's reviewed" covers only work that was ready with an
+  approving review at its current head when you wrote, in its project's own
+  repos. A message added to the chief's turn since (a steer) voids it. The chief tells you what shipped and what
   didn't, item by item; Your move shows each ship as "Shipped with your OK"
   with **Undo**, the lead's chat is told, and your devices get a notice. A
   lead's `boat_ship` accepts the same record while it still matches the
@@ -119,8 +120,9 @@
   that spends money, messages people, uploads personal data, deletes or
   gives full access on your Mac counts only when you say so ("Approve the
   spend k_…"), and discarding names each task. Auto-ship turned on from the
-  chief's chat keeps its 30-second hold, notice, Cancel and Undo, and each
-  message counts once per project (docs/team/SPEC.md §5.13, SECURITY.md).
+  chief's chat keeps its 30-second hold, notice, Cancel and Undo, covers the
+  projects as they were when you wrote, and each message counts once per
+  project (docs/team/SPEC.md §5.13, SECURITY.md).
 
 - **Team: Your move is one place for everything waiting on you.** Today's Your
   move now lists, besides every open Team ask, Harbormaster's open decisions
