@@ -132,6 +132,10 @@ export async function heardInChiefChat(
     return { ok: false, reason: `couldn't read this chat (${message(error)})` };
   }
   // Still the same turn after that read: a message that started a turn or joined this one meanwhile voids it.
+  // And still Team on, and still the chief's active home: a pause or a move during the read counts.
+  const still = engine.chief();
+  if (!engine.enabled() || !still || still.homeThreadId !== threadId || still.status !== "active" || still.pauseRequested)
+    return { ok: false, reason: "Team or the chief changed while the plugin read this chat (paused, moved or turned off), so nothing was approved" };
   const now = runtime.turnOrigins?.get(threadId);
   // The preview is the whole message unless bb shortened it (a long one ending in an ellipsis): then it must start the message.
   const preview = (latest?.preview ?? "").trim();
@@ -233,7 +237,8 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
   } catch (error) {
     return { ...item, outcome: "not done", detail: message(error) };
   }
-  const work = approvedWork(engine, approval);
+  // The chief acts on these words itself: the last check before the push reads whether it's paused then.
+  const work = approvedWork(engine, approval, engine.chief()?.id ?? "");
   const done = { ...item, consent: approval.id };
   try {
     if (bound.subject.kind === "merge") {
@@ -501,6 +506,11 @@ export async function approvalsCovering(runtime: Runtime, engine: TeamEngine, ta
       if (!reviewed.ok || reviewed.review.reviewId !== subject.reviewId || reviewed.review.pr.head !== subject.head) return null;
     } else return null;
     found.push(approval);
+  }
+  // The same check again after the reads above: a lead or chief paused meanwhile resolves nothing.
+  for (const target of targets) {
+    const task = runtime.service.store.get(target);
+    if (!task?.orchestratorThreadId || !activeLead(engine, task.orchestratorThreadId)) return null;
   }
   return found.length ? found : null;
 }

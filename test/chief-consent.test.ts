@@ -98,10 +98,12 @@ async function setup(t: { after(fn: () => unknown): void }) {
   // What the plugin reads in each task's sandbox (by checkout path), and what its own check run reports.
   const heads = new Map<string, string | null>();
   // failHeadReads: how many of the next head reads fail (a stopped sandbox, until the ship wakes it).
-  const sandbox = { checks: "0", failHeadReads: 0 };
+  // onChecks and onHeadRead: something that happens while the checks or a head read run (a pause, say).
+  const sandbox = { checks: "0", failHeadReads: 0, onChecks: null as null | (() => void), onHeadRead: null as null | (() => void) };
   const previous = env.boat.execResult;
   env.boat.execResult = (script) => {
     if (script.includes("BOAT_HEAD")) {
+      sandbox.onHeadRead?.();
       if (sandbox.failHeadReads > 0) {
         sandbox.failHeadReads -= 1;
         return { exitCode: 1, stdout: "", stderr: "the sandbox is stopped" };
@@ -110,6 +112,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
       const head = path ? heads.get(path) : null;
       return head ? { exitCode: 0, stdout: `BOAT_HEAD 0 ${head} ${BASE} boat/sticky 2\n`, stderr: "" } : { exitCode: 1, stdout: "", stderr: "no sandbox" };
     }
+    if (script.includes("BOAT_CHECKS_DONE")) sandbox.onChecks?.();
     if (script.includes("BOAT_CHECKS_DONE"))
       return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test ${sandbox.checks}\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none\nBOAT_CHECKS_DONE\n`, stderr: "" };
     return previous(script);
@@ -863,4 +866,132 @@ test("a lead the owner paused, or a paused chief, can't use an approval from the
   await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
   e.engine.saveMember(e.engine.chief()!, { status: "active" });
   assert.equal((await e.leadShips("t_one")).shipped.length, 1);
+});
+
+// ---------------------------------------------------------------- review t_ffbbafb4
+
+test("pausing the chief while its ship's checks run stops the push, and spends nothing (review repro)", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  };
+  e.says(CHIEF, "Ship t_one");
+  const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /the chief is paused, so the owner's approvals in its chat are on hold/);
+  assert.equal(e.shipsOf("t_one").length, 0, "nothing pushed");
+  assert.equal(approvals(e)[0]?.status, "active", "nothing spent");
+  // Resumed, the approval works again (here through the lead's boat_ship).
+  e.engine.saveMember(e.engine.chief()!, { status: "active" });
+  assert.equal((await e.leadShips("t_one")).shipped.length, 1);
+});
+
+test("pausing the acting lead while its ship's checks run stops the push (review repro)", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  // An approval left live: the chief's own ship stopped on a failed check.
+  e.sandbox.checks = "1";
+  e.says(CHIEF, "Ship t_one");
+  await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  e.sandbox.checks = "0";
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "paused" });
+  };
+  await assert.rejects(e.leadShips("t_one"), /the member acting on the owner's approval is paused or not on the team/);
+  assert.equal(e.shipsOf("t_one").length, 0, "nothing pushed");
+  assert.equal(approvals(e)[0]?.status, "active", "nothing spent");
+  // And the chief paused meanwhile, for the lead's ship: the same.
+  e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "active" });
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  };
+  await assert.rejects(e.leadShips("t_one"), /the chief is paused/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+});
+
+test("spending an approval is the last word: Team, its status and expiry, and who acts, all read in that one step", async (t) => {
+  const e = await setup(t);
+  const heard = heardFromOwner({ threadId: CHIEF, messageId: "msg_spend", text: "Ship t_one", at: Date.now() });
+  const approval = e.engine.recordApproval(chiefConsent(heard, { kind: "ship", taskId: "t_one", reviewId: "t_rev1", heads: [{ path: "/w", head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 1 }] }), false, 60_000);
+  const refuses = (why: RegExp) => {
+    assert.throws(() => e.engine.spendApproval(approval.id, e.lead.id), why);
+    assert.equal(e.engine.store.get("approval", approval.id).status, "active", "nothing spent");
+  };
+  const member = (id: string) => e.engine.store.get("member", id);
+  e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  refuses(/The chief is paused/);
+  e.engine.saveMember(e.engine.chief()!, { status: "active" });
+  e.engine.saveMember(member(e.lead.id), { status: "paused" });
+  refuses(/The member acting on the owner's approval is paused/);
+  e.engine.saveMember(member(e.lead.id), { status: "active" });
+  // A pause requested (Pause and revoke) counts as paused, whatever the status says.
+  e.engine.store.put("member", { ...member(e.lead.id), pauseRequested: true, revision: member(e.lead.id).revision + 1 }, member(e.lead.id).revision);
+  refuses(/paused/);
+  e.engine.store.put("member", { ...member(e.lead.id), pauseRequested: false, revision: member(e.lead.id).revision + 1 }, member(e.lead.id).revision);
+  const record = e.engine.store.get("approval", approval.id);
+  e.engine.store.put("approval", { ...record, expiresAt: new Date(Date.now() - 1_000).toISOString(), revision: record.revision + 1 }, record.revision);
+  refuses(/expired/);
+  const expired = e.engine.store.get("approval", approval.id);
+  e.engine.store.put("approval", { ...expired, expiresAt: record.expiresAt, revision: expired.revision + 1 }, expired.revision);
+  e.engine.store.saveSetting("enabled", false);
+  refuses(/Turn on Team/);
+  e.engine.store.saveSetting("enabled", true);
+  assert.equal(e.engine.spendApproval(approval.id, e.lead.id).status, "used");
+  assert.throws(() => e.engine.spendApproval(approval.id, e.lead.id), /already used/);
+  // No new approval, and no answer from the owner's words, while the chief is paused.
+  e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  assert.throws(() => e.engine.recordApproval(chiefConsent(heard, { kind: "ship", taskId: "t_two", reviewId: "t_rev2", heads: [{ path: "/w", head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 1 }] }), false, 60_000), /The chief is paused/);
+});
+
+test("a pause, or Team turned off, while the plugin reads the chief's chat approves nothing", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  e.hooks.onOutline = () => {
+    e.hooks.onOutline = null;
+    e.engine.saveMember(e.engine.chief()!, { status: "paused" });
+  };
+  const paused = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(paused.error, true);
+  assert.match(paused.text, /Team or the chief changed while the plugin read this chat/);
+  e.engine.saveMember(e.engine.chief()!, { status: "active" });
+  e.hooks.onOutline = () => {
+    e.hooks.onOutline = null;
+    e.engine.store.saveSetting("enabled", false);
+  };
+  const off = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(off.error, true);
+  e.engine.store.saveSetting("enabled", true);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e).length, 0);
+});
+
+test("a lead paused while its new ship ask is checked against the owner's approvals gets no answer", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.sandbox.checks = "1";
+  e.says(CHIEF, "Ship t_one");
+  await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  e.sandbox.checks = "0";
+  e.sandbox.onHeadRead = () => {
+    e.sandbox.onHeadRead = null;
+    e.engine.saveMember(e.engine.store.get("member", e.lead.id), { status: "paused" });
+  };
+  const created = (await e.harness.behavior.callAgentTool("team_create_ask", {
+    memberId: e.lead.id, verb: "Approve", title: "Ship t_one", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm", recommended: true }],
+    recommendedBecause: "an independent review approved it",
+    scope: { actionClass: "ship", targets: ["t_one"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  }, { threadId: LEAD })) as { content: { text: string }[] };
+  const body = JSON.parse(created.content[0]!.text) as { ask: Ask; approved?: string };
+  assert.equal(body.ask.state, "open");
+  assert.equal(body.approved, undefined);
 });

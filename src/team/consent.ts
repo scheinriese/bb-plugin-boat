@@ -48,15 +48,21 @@ const WAITING = ["answered", "verifying"];
  */
 export const perItem = (scope: { targets: readonly string[]; uses: number }) => scope.targets.length === 1 && scope.uses === 1;
 
-/** An approval said in the chief's chat, as the ship and merge guards use it (AutoShip.approvedShip / approvedMerge). */
-export function approvedWork(engine: TeamEngine, approval: OwnerApproval): ApprovedWork {
+/**
+ * An approval said in the chief's chat, as the ship and merge guards use it
+ * (AutoShip.approvedShip / approvedMerge), for the member acting on it: the
+ * chief for its own ships, the task's lead for its boat_ship. Every check,
+ * the last one in the same step that spends it, reads Team, the record and
+ * whether the chief and that member are paused, as they are then.
+ */
+export function approvedWork(engine: TeamEngine, approval: OwnerApproval, actorId: string): ApprovedWork {
   const subject = approval.consent.subject;
   if (subject.kind !== "ship" && subject.kind !== "merge") throw new Error("This approval isn't for a ship or merge");
   return {
     id: approval.id,
     subject,
-    problem: () => engine.approvalProblem(approval.id),
-    spend: () => void engine.spendApproval(approval.id),
+    problem: () => engine.approvalProblem(approval.id, actorId),
+    spend: () => void engine.spendApproval(approval.id, actorId),
     settle: (outcome) => engine.settleApproval(approval.id, outcome),
   };
 }
@@ -69,9 +75,10 @@ export function approvedWork(engine: TeamEngine, approval: OwnerApproval): Appro
  */
 function chiefApproved(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): ShipConsent | null {
   const engine = runtime.team?.engine;
-  if (!engine?.enabled() || !runtime.autoShip || !threadId || threadId !== task.orchestratorThreadId || !activeLead(engine, threadId)) return null;
+  const lead = engine?.enabled() && runtime.autoShip && threadId && threadId === task.orchestratorThreadId ? activeLead(engine, threadId) : null;
+  if (!engine || !lead) return null;
   const approval = engine.liveApproval("ship", task.id);
-  return approval ? runtime.autoShip.approvedShip(task, approvedWork(engine, approval), signal) : null;
+  return approval ? runtime.autoShip!.approvedShip(task, approvedWork(engine, approval, lead.id), signal) : null;
 }
 
 /**
@@ -99,9 +106,10 @@ const withChief = (reason: string, chief: ShipConsent | null) => (chief && !chie
 export async function mergeTask(runtime: Runtime, threadId: string | null | undefined, task: Task, signal?: AbortSignal): Promise<{ text: string; outcome: "merged" | "queued" }> {
   const auto = runtime.autoShip!;
   const engine = runtime.team?.engine;
-  if (auto.target(task, threadId).kind !== "auto" && engine?.enabled() && threadId && threadId === task.orchestratorThreadId && activeLead(engine, threadId)) {
+  const lead = auto.target(task, threadId).kind !== "auto" && engine?.enabled() && threadId && threadId === task.orchestratorThreadId ? activeLead(engine, threadId) : null;
+  if (engine && lead) {
     const approval = engine.liveApproval("merge", task.id);
-    if (approval) return auto.approvedMerge(task, approvedWork(engine, approval), signal);
+    if (approval) return auto.approvedMerge(task, approvedWork(engine, approval, lead.id), signal);
   }
   return auto.merge(task, threadId, signal);
 }

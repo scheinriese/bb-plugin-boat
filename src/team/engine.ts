@@ -1152,6 +1152,9 @@ export class TeamEngine {
     return this.store.transaction(() => {
       const at = this.at();
       const subject = consent.subject;
+      // The chief acts on the owner's words only while it's active.
+      const paused = this.actorProblem();
+      if (paused) throw new Error(paused[0]!.toUpperCase() + paused.slice(1));
       // Each message of the owner's approves each item once, whatever became of
       // it since: used, replaced, refused, or cancelled in the tray. Only new
       // words approve it again.
@@ -1199,21 +1202,40 @@ export class TeamEngine {
         .at(-1) ?? null
     );
   }
-  /** Why this approval can't be used now, or null. */
-  approvalProblem(id: string): string | null {
+  /**
+   * Why the chief, and the member acting on its words (the chief itself, or
+   * the task's lead), can't act on an approval now, or null: either paused
+   * (Pause and revoke included), archived or gone.
+   */
+  actorProblem(actorId?: string | null): string | null {
+    const chief = this.chief();
+    if (!chief || chief.status !== "active" || chief.pauseRequested) return "the chief is paused, so the owner's approvals in its chat are on hold";
+    if (actorId) {
+      const actor = this.store.list("member").find((m) => m.id === actorId);
+      if (!actor || actor.status !== "active" || actor.pauseRequested) return "the member acting on the owner's approval is paused or not on the team";
+    }
+    return null;
+  }
+  /** Why this approval can't be used now, or null: Team, the record, and who acts on it, as they are now. */
+  approvalProblem(id: string, actorId?: string | null): string | null {
     if (!this.enabled()) return "Team is off";
     const p = this.store.list("approval").find((x) => x.id === id);
     if (!p) return "the owner's approval is gone";
     if (p.status === "used") return "the owner's approval in the chief's chat was already used";
     if (p.status !== "active") return "the owner's approval in the chief's chat was replaced or withdrawn";
     if (!(Date.parse(p.expiresAt) > this.now().getTime())) return "the owner's approval in the chief's chat expired";
-    return null;
+    return this.actorProblem(actorId);
   }
-  /** Spend an approval once, right before its action; throws if it isn't live. */
-  spendApproval(id: string): OwnerApproval {
+  /**
+   * Spend an approval once: the last word right before its push or merge,
+   * with nothing awaited between it and the action. It checks everything
+   * again in this one transaction (Team on, the record's status and expiry,
+   * the chief and the acting member not paused) and throws if any changed.
+   */
+  spendApproval(id: string, actorId?: string | null): OwnerApproval {
     this.requireEnabled();
     return this.store.transaction(() => {
-      const problem = this.approvalProblem(id);
+      const problem = this.approvalProblem(id, actorId);
       if (problem) throw new Error(problem[0]!.toUpperCase() + problem.slice(1));
       const p = this.store.get("approval", id);
       const at = this.at();
