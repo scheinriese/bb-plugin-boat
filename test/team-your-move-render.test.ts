@@ -382,3 +382,23 @@ test("a held send stays in its lead's group with its countdown and Cancel; it ne
   const row = html.slice(html.indexOf(`aria-label="${send.title}"`));
   assert.match(row.slice(0, row.indexOf("</article>")), /Sending in \d+ s.*class="team-link team-send-cancel"[^>]*>Cancel</);
 });
+
+test("Shipped automatically: Undo is the owner's tap (undoAutoShip), and Auto-ship settings opens the project's Delivery", async () => {
+  const s = yourMoveScene();
+  const state = s.state();
+  const shipped = collectYourMove({
+    members: state.members,
+    asks: [],
+    autoShips: [{ id: "as_1", kind: "shipped", projectId: "web", taskId: "t_auto", title: "Sticky header", at: new Date(s.now() - 600_000).toISOString(), baseBranch: "main", head: "a".repeat(40), prUrl: null, reviewTaskId: "t_rev", detail: null, orchestratorThreadId: null }],
+  });
+  const withShipped = { ...state, yourMove: [...state.yourMove, ...shipped] };
+  const html = render.renderToday(withShipped, s.now(), (method) => (method === "undoAutoShip" ? { undoRef: "f".repeat(40) } : {}));
+  assert.match(html, /<span class="team-ask-title">Shipped automatically: Sticky header<\/span>/);
+  assert.match(html, /data-kind="shipped"/);
+  // It doesn't wait on the owner: the count is the other rows'.
+  assert.equal(yourMoveCount(withShipped), yourMoveCount(state));
+  await render.press("Undo");
+  assert.deepEqual(render.mutations, [{ method: "undoAutoShip", input: { entryId: "as_1" } }]);
+  await render.press("Auto-ship settings");
+  assert.ok(render.navigations.at(-1)?.endsWith("/projects"), render.navigations.join(", "));
+});

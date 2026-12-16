@@ -373,7 +373,8 @@ export class TeamEngine {
         const listed = new Set(rows.flatMap((r) => (r.askId ? [r.askId] : [])));
         const asks = open.filter((a) => listed.has(a.id));
         return {
-          count: rows.length,
+          // An automatic ship (with Undo) doesn't wait on the owner.
+          count: rows.filter((row) => row.kind !== "shipped").length,
           overdue: asks.filter((a) => a.due && a.due < this.at()).length,
           // Shipping and merging are Confirm actions (§5.9).
           confirm:

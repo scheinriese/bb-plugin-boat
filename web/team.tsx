@@ -58,6 +58,7 @@ import {
 } from "./team-asks-logic";
 import { PANEL_PATH, taskSubPath } from "./format";
 import { useDecisionAnswer, useMergeRequest, useShipRequest } from "./owner-actions";
+import { useAutoShipUndo, useOpenDelivery } from "./auto-ship";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
@@ -911,6 +912,8 @@ function YourMoveRow({
   const navigate = useBbNavigate();
   const ship = useShipRequest();
   const merge = useMergeRequest();
+  const undo = useAutoShipUndo();
+  const openDelivery = useOpenDelivery();
   const member = state.members.find((m) => m.id === row.memberId);
   const action = yourMoveAction(row);
   const open = (target: YourMoveAction) => {
@@ -940,7 +943,29 @@ function YourMoveRow({
       </div>
       {action && (
         <div className="team-actions">
-          {action.kind === "ship" || action.kind === "merge" ? (
+          {action.kind === "undo" ? (
+            <>
+              <Button
+                size="sm"
+                data-kind="secondary"
+                variant="outline"
+                disabled={undo.pending}
+                onClick={() => void undo.run(action.autoShipId)}
+              >
+                {undo.pending ? "Undoing…" : "Undo"}
+              </Button>
+              {action.projectId && (
+                <Button
+                  size="sm"
+                  data-kind="secondary"
+                  variant="ghost"
+                  onClick={() => openDelivery(action.projectId!)}
+                >
+                  Auto-ship settings
+                </Button>
+              )}
+            </>
+          ) : action.kind === "ship" || action.kind === "merge" ? (
             <Button
               size="sm"
               data-kind="primary"

@@ -348,6 +348,8 @@ export function yourMoveGroups(
       open: null,
       options: [],
       recommended: null,
+      autoShipId: null,
+      projectId: null,
     }));
   const chief = chiefOf(state);
   const leadName = (row: YourMoveItem) =>
@@ -380,7 +382,7 @@ export function yourMoveGroups(
 }
 /** The one needs-you count: Your move's rows, only while Team is on. */
 export const yourMoveCount = (state: TeamState | undefined) =>
-  state?.enabled ? (state.yourMove ?? []).length : 0;
+  state?.enabled ? (state.yourMove ?? []).filter((row) => row.kind !== "shipped").length : 0;
 /** "just now", "12 min ago", "3 h ago", "2 days ago". */
 export function ageText(at: string, now: number) {
   const minutes = Math.floor((now - Date.parse(at)) / 60_000);
@@ -426,6 +428,8 @@ export type YourMoveAction =
     }
   | { kind: "ship"; taskId: string; label: string }
   | { kind: "merge"; taskId: string; label: string }
+  /** An automatic ship: Undo (the owner's tap), and the project's Delivery settings (its kill switch). */
+  | { kind: "undo"; autoShipId: string; projectId: string | null }
   | { kind: "open-thread"; threadId: string }
   | { kind: "open-task"; taskId: string }
   | { kind: "open-sign-in" };
@@ -439,6 +443,8 @@ export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
       recommended: row.recommended,
       threadId: row.threadId,
     };
+  if (row.kind === "shipped" && row.autoShipId)
+    return { kind: "undo", autoShipId: row.autoShipId, projectId: row.projectId };
   if (row.kind === "ship" && row.taskId)
     return { kind: "ship", taskId: row.taskId, label: `Ship to ${row.baseBranch ?? "main"}` };
   if (row.kind === "merge" && row.taskId) {

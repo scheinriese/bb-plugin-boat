@@ -230,9 +230,10 @@ export type Receipt = z.infer<typeof receiptSchema>;
  * the Nora tile and the nav badge count these rows.
  */
 export const yourMoveItemSchema = z.object({
-  /** Stable per thing waiting: `ask:<id>`, `ship:<task>`, `merge:<task>`, `decision:<id>`, `blocker:…`. */
+  /** Stable per thing waiting: `ask:<id>`, `ship:<task>`, `merge:<task>`, `decision:<id>`, `blocker:…`, `shipped:<audit id>`. */
   key: z.string().max(300),
-  kind: z.enum(["ask", "ship", "merge", "decision", "blocker"]),
+  /** shipped: an automatic ship or merge (auto delivery), with Undo; it doesn't wait on the owner, so it isn't counted. */
+  kind: z.enum(["ask", "ship", "merge", "decision", "blocker", "shipped"]),
   /** The full title; surfaces truncate it to one line and keep it in the tooltip. */
   title: z.string().max(400),
   /** Who is waiting on you: a member's name, or Harbormaster for its own setup. */
@@ -261,6 +262,9 @@ export const yourMoveItemSchema = z.object({
   options: z.array(z.string().max(200)).max(8).default([]),
   /** The option the orchestrator recommends (a tap accepts its recommendation). */
   recommended: z.string().max(200).nullable().default(null),
+  /** shipped: its audit entry (Undo), and the project whose Delivery settings hold the kill switch. */
+  autoShipId: z.string().nullable().default(null),
+  projectId: z.string().nullable().default(null),
 });
 export type YourMoveItem = z.infer<typeof yourMoveItemSchema>;
 export const beforeTeamTaskSchema = z.object({

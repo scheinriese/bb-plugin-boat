@@ -40,3 +40,16 @@ export function retainProjectEditorDraft(key: string, value: EditorDraft) {
   const current = session.editing === "new" ? "new" : session.editing?.id;
   if (current === key) session = { ...session, draft: { key, value } };
 }
+
+// Your move's link to a project's auto-ship kill switch: the Projects page
+// opens that project's editor at Delivery.
+let deliveryRequest: string | null = null;
+export function requestProjectDelivery(projectId: string) {
+  deliveryRequest = projectId;
+}
+/** The project whose Delivery was asked for, once. */
+export function takeProjectDeliveryRequest(): string | null {
+  const id = deliveryRequest;
+  deliveryRequest = null;
+  return id;
+}

@@ -76,7 +76,8 @@ export type AutoShipState = z.infer<typeof autoShipStateSchema>;
 const project = z.object({ projectId: z.string().min(1) });
 
 export const autoShipRpcContract = defineRpcContract({
-  autoShipState: { input: z.object({ projectId: z.string().optional() }), output: autoShipStateSchema },
+  /** Refreshes with the projects (the server's changed() invalidates "boat:projects"). */
+  autoShipState: { input: z.object({ projectId: z.string().optional() }), output: autoShipStateSchema, tags: () => ["boat:projects"] },
   /** The owner's tap (its consent record): auto turns on after the 30-second hold, with a push notice. */
   enableAutoShip: { input: project, output: autoShipProjectSchema },
   /** Stricter, so anyone: back to per-item OKs (Cancel during the hold too). */

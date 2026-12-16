@@ -39,6 +39,23 @@ export interface YourMoveTask {
   error: string | null;
   /** When it started waiting: readyAt, else finishedAt, else updatedAt. */
   at: string;
+  /** Its project ships automatically now (auto delivery): no Ship or Merge row, the plugin does it. */
+  autoShips?: boolean;
+}
+/** A recent automatic ship or merge, or one that failed (src/auto-ship.ts's audit). */
+export interface YourMoveAutoShip {
+  id: string;
+  kind: "shipped" | "merged" | "failed";
+  projectId: string;
+  taskId: string | null;
+  title: string | null;
+  at: string;
+  baseBranch: string | null;
+  head: string | null;
+  prUrl: string | null;
+  reviewTaskId: string | null;
+  detail: string | null;
+  orchestratorThreadId: string | null;
 }
 /** An open Harbormaster decision (boat_needs_you, wake retries, retention warnings). */
 export interface YourMoveDecision {
@@ -78,6 +95,7 @@ export interface YourMoveSources {
   tasks?: YourMoveTask[];
   blockers?: YourMoveBlocker[];
   projects?: YourMoveProject[];
+  autoShips?: YourMoveAutoShip[];
 }
 
 const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
@@ -223,6 +241,8 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     open: null,
     options: [] as string[],
     recommended: null,
+    autoShipId: null,
+    projectId: null,
   };
 
   const live = sources.asks.filter((a) => LIVE.has(a.state));
@@ -299,6 +319,9 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       baseBranch: task.baseBranch,
       prUrl: task.prUrl,
     };
+    // A project that ships automatically raises no Ship or Merge: the plugin
+    // does it after the independent review (only a failure reaches the owner).
+    if (task.ready && task.autoShips && (task.canShip || task.prUrl)) continue;
     if (task.ready && task.canShip) {
       items.push({
         ...row,
@@ -337,6 +360,40 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
         open: task.threadId ? "thread" : "task",
       });
     }
+  }
+
+  // Shipped automatically (Undo), and an automatic ship that failed.
+  for (const entry of sources.autoShips ?? []) {
+    const lead = leadFor(entry.orchestratorThreadId, entry.projectId);
+    const row = {
+      ...base,
+      asker: lead?.name ?? "Harbormaster",
+      memberId: lead?.id ?? null,
+      leadId: lead?.id ?? null,
+      project: projectOf(lead),
+      at: entry.at,
+      taskId: entry.taskId,
+      threadId: entry.orchestratorThreadId,
+      baseBranch: entry.baseBranch,
+      prUrl: entry.prUrl,
+      autoShipId: entry.id,
+      projectId: entry.projectId,
+    };
+    const title = entry.title ?? "a task";
+    if (entry.kind === "failed") {
+      items.push({ ...row, key: `blocker:auto:${entry.id}`, kind: "blocker", title: `Auto-ship failed: ${title}`, detail: entry.detail, open: entry.orchestratorThreadId ? "thread" : "task" });
+      continue;
+    }
+    const pr = entry.prUrl?.match(/\/pull\/(\d+)/)?.[1];
+    items.push({
+      ...row,
+      key: `shipped:${entry.id}`,
+      kind: "shipped",
+      title: `Shipped automatically: ${title}`,
+      detail: entry.kind === "merged"
+        ? `Merged ${pr ? `PR #${pr}` : "its pull request"} into ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim()
+        : `Pushed ${entry.head?.slice(0, 7) ?? "its commits"} to ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim(),
+    });
   }
 
   for (const blocker of sources.blockers ?? []) {

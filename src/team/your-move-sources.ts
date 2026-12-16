@@ -14,10 +14,37 @@ import type { TeamEngine } from "./engine.ts";
 import {
   collectYourMove,
   SIGN_IN_CHECKS,
+  type YourMoveAutoShip,
   type YourMoveBlocker,
   type YourMoveSources,
   type YourMoveTask,
 } from "./your-move.ts";
+import { autoProjectFor } from "../auto-ship.ts";
+
+/** How long an automatic ship stays in Your move (with Undo) or a failed one waits there. */
+export const AUTO_SHIP_SHOWN_MS = 24 * 60 * 60_000;
+
+/** Recent automatic ships and merges (not undone), and failures not followed by a ship of the same task. */
+export function readAutoShips(runtime: Pick<Runtime, "service" | "autoShip">, now = Date.now()): YourMoveAutoShip[] {
+  const entries = runtime.autoShip?.log.list({ kinds: ["shipped", "merged", "failed"], limit: 100 }) ?? [];
+  const recent = entries.filter((entry) => now - Date.parse(entry.at) < AUTO_SHIP_SHOWN_MS && entry.undoneAt === null);
+  return recent
+    .filter((entry) => entry.kind !== "failed" || !recent.some((later) => later.kind !== "failed" && later.taskId === entry.taskId && later.at >= entry.at))
+    .map((entry) => ({
+      id: entry.id,
+      kind: entry.kind as YourMoveAutoShip["kind"],
+      projectId: entry.projectId,
+      taskId: entry.taskId,
+      title: entry.title,
+      at: entry.at,
+      baseBranch: entry.baseBranch,
+      head: entry.head,
+      prUrl: entry.prUrl,
+      reviewTaskId: entry.reviewTaskId,
+      detail: entry.detail,
+      orchestratorThreadId: entry.taskId ? (runtime.service.store.get(entry.taskId)?.orchestratorThreadId ?? null) : null,
+    }));
+}
 
 /** What the owner does about each missing sign-in, as a row title. */
 const SIGN_IN_TITLES: Record<string, string> = {
@@ -58,7 +85,7 @@ export function setupBlockers(setup: SetupStatus | null): YourMoveBlocker[] {
 }
 
 export function readYourMoveSources(
-  runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"] },
+  runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"]; autoShip?: Runtime["autoShip"]; projects?: Runtime["projects"] },
   engine: TeamEngine,
 ): YourMoveSources {
   const { service } = runtime;
@@ -76,6 +103,13 @@ export function readYourMoveSources(
     latestVerdict: latestReview,
     isOrchestrator,
   });
+  // Its project ships automatically now (on or in its hold; a paused one is the owner's again).
+  const allProjects = runtime.autoShip && runtime.projects ? runtime.projects.list() : [];
+  const autoShipsNow = (task: Task) => {
+    const project = runtime.autoShip ? autoProjectFor(allProjects, task) : null;
+    const state = project ? runtime.autoShip!.stateOf(project) : "off";
+    return state === "on" || state === "starting";
+  };
   const rows: YourMoveTask[] = [...board.ready, ...board.running].map((task) => {
     const ready = isReady(task, tasks, latestReview, isOrchestrator);
     const dto = toTaskDto(task, {
@@ -102,6 +136,7 @@ export function readYourMoveSources(
       broken: status.status === "broken",
       error: task.error,
       at: task.readyAt ?? task.finishedAt ?? task.updatedAt,
+      autoShips: autoShipsNow(task),
     };
   });
   const blockers = setupBlockers(runtime.setup?.last?.() ?? null);
@@ -113,6 +148,7 @@ export function readYourMoveSources(
     tasks: rows,
     blockers,
     projects: service.store.orchestrators(),
+    autoShips: readAutoShips(runtime),
   };
 }
 
@@ -169,7 +205,7 @@ export const YOUR_MOVE_REUSE_MS = 15_000;
  * the Team page and the sidebar poll never break on it.
  */
 export function yourMoveReader(
-  runtime: Pick<Runtime, "service" | "generation"> & { setup?: Runtime["setup"] },
+  runtime: Pick<Runtime, "service" | "generation"> & { setup?: Runtime["setup"]; autoShip?: Runtime["autoShip"]; projects?: Runtime["projects"] },
   engine: TeamEngine,
   now: () => number = Date.now,
 ) {
