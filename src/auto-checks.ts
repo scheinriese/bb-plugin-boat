@@ -5,11 +5,13 @@
 // replace objects off), read before anything runs: test always, typecheck
 // and build when that manifest defines them. Before each check, and after the
 // last, the plugin confirms HEAD is the pin and the checkout is exactly the
-// pinned commit: every tracked file's bytes hashed and compared with the
-// pinned tree (VERIFY: git's index flags, fsmonitor and filters can't hide an
-// edit), nothing untracked (git status, with the checkout's own excludes
-// file and fsmonitor off), and no exclude rule or untracked .gitignore
-// hiding a file. A required check is never "none": a check that didn't run,
+// pinned commit: every tracked file's bytes hashed and its exec bit compared
+// with the pinned tree, in the checkout the checks run in (VERIFY: git's
+// index flags, fsmonitor, filters, core.fileMode and core.worktree can't
+// hide an edit), nothing untracked (git status, with the checkout's own
+// excludes file and fsmonitor off), and no exclude rule or untracked
+// .gitignore hiding a file. Every git call names the checkout's own git dir
+// and work tree, with git's environment variables unset. A required check is never "none": a check that didn't run,
 // or anything that keeps one from running, refuses the ship.
 import { shellQuote } from "./providers/shell.ts";
 
@@ -38,14 +40,19 @@ export interface CheckRun {
 export type ChecksOutcome = { ok: true; runs: CheckRun[] } | { ok: false; reason: string; runs: CheckRun[] };
 
 /**
- * Run in the checkout with the pinned commit as its argument: exits 0 when
- * the checkout is exactly that commit, else prints a kind (manifest, changed,
- * submodule, excluded, ignorefile, verify) and a detail on two lines and
- * exits 1. It hashes the files itself (git's blob format, sha1 or sha256), so
- * no index flag (assume-unchanged, skip-worktree), fsmonitor answer or
- * filter in the checkout's own git config can make an edited file look
- * pinned. Files git would convert on checkout (eol=crlf, LFS) count as
- * changed, and submodules aren't supported: both refuse.
+ * Run with the pinned commit and the checkout's path as its arguments:
+ * exits 0 when the checkout the checks run in is exactly that commit, else
+ * prints a kind (worktree, manifest, changed, submodule, excluded,
+ * ignorefile, verify) and a detail on two lines and exits 1. Every git call
+ * names the checkout's own .git and work tree, and a core.worktree (or a
+ * top level elsewhere) refuses, so git always describes the files the
+ * checks run on. It hashes those files itself, relative to the checkout
+ * (git's blob format, sha1 or sha256), and compares each exec bit with the
+ * tree's mode, so no index flag (assume-unchanged, skip-worktree), fsmonitor
+ * answer, filter or core.fileMode in the checkout's own git config can make
+ * an edited file look pinned. Files git would convert on checkout
+ * (eol=crlf, LFS) count as changed, and submodules aren't supported: both
+ * refuse.
  */
 const VERIFY = String.raw`
 const { execFileSync } = require("child_process");
@@ -53,15 +60,26 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const say = (kind, detail) => { process.stdout.write(kind + "\n" + String(detail).replace(/\s+/g, " ").slice(0, 300) + "\n"); process.exit(1); };
-const git = (...args) => execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.excludesFile=/dev/null", ...args], { maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+const [pin, target] = process.argv.slice(1);
+// Every git call names this checkout's own git dir and work tree: no GIT_* variable or core.worktree moves it.
+const git = (...args) => execFileSync("git", ["--git-dir=" + path.join(target, ".git"), "--work-tree=" + target, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.excludesFile=/dev/null", ...args], { cwd: target, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+const setting = (...args) => { try { return git("config", ...args).toString().trim(); } catch { return ""; } };
 try {
-  const pin = process.argv[1];
-  const exclude = path.resolve(git("rev-parse", "--git-path", "info/exclude").toString().trim());
+  const root = fs.realpathSync(target);
+  const worktree = setting("--get-all", "core.worktree");
+  if (worktree !== "") say("worktree", worktree);
+  const perWorktree = path.resolve(target, git("rev-parse", "--git-path", "config.worktree").toString().trim());
+  const elsewhere = fs.existsSync(perWorktree) ? setting("--file", perWorktree, "--get-all", "core.worktree") : "";
+  if (elsewhere !== "") say("worktree", elsewhere);
+  const top = git("rev-parse", "--show-toplevel").toString().trim();
+  if (fs.realpathSync(top) !== root) say("worktree", top);
+  const exclude = path.resolve(target, git("rev-parse", "--git-path", "info/exclude").toString().trim());
   let rules = "";
   try { rules = fs.readFileSync(exclude, "utf8"); } catch {}
   const rule = rules.split(/\r?\n/).find((line) => line.trim() !== "" && !line.trim().startsWith("#"));
   if (rule !== undefined) say("excluded", rule);
-  process.chdir(git("rev-parse", "--show-toplevel").toString().trim());
+  // Files are read relative to the checkout the checks run in, never to where git says its top is.
+  process.chdir(root);
   const algorithm = git("rev-parse", "--show-object-format").toString().trim() === "sha256" ? "sha256" : "sha1";
   for (const entry of git("ls-tree", "-r", "-z", "--full-tree", pin).toString("utf8").split("\0")) {
     if (entry === "") continue;
@@ -74,6 +92,9 @@ try {
     try { stat = fs.lstatSync(file); } catch {}
     if (stat === null) say(changed, file + " is missing");
     if (mode === "120000" ? !stat.isSymbolicLink() : !stat.isFile()) say(changed, file);
+    // The exec bit is the tree's, whatever core.fileMode says: 100755 runs, 100644 doesn't.
+    if (mode === "100755" && (stat.mode & 0o100) === 0) say(changed, file + " isn't executable");
+    if (mode === "100644" && (stat.mode & 0o111) !== 0) say(changed, file + " is executable");
     const body = mode === "120000" ? fs.readlinkSync(file, { encoding: "buffer" }) : fs.readFileSync(file);
     const hash = crypto.createHash(algorithm).update("blob " + body.length + "\0").update(body).digest("hex");
     if (hash !== sha) say(changed, file);
@@ -94,6 +115,8 @@ export function checksScript(targets: readonly CheckTarget[]): string {
   // Reads a manifest on stdin; prints the names among argv it defines as a non-empty script string.
   const required = `node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const s=(JSON.parse(t).scripts)||{};process.stdout.write(process.argv.slice(1).filter((n)=>typeof s[n]==="string"&&s[n].trim()).join(" "))})'`;
   return `set -uo pipefail
+# No GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS or the like from the sandbox's environment.
+unset $(git rev-parse --local-env-vars 2>/dev/null)
 export CI=1 GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0
 fail() { echo "BOAT_CHECK_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_CHECK_DETAIL /'; exit 3; }
 VERIFY=${shellQuote(VERIFY)}
@@ -104,20 +127,25 @@ command -v timeout >/dev/null 2>&1 && LIMIT="timeout ${CHECK_LIMIT_SECONDS}"
 LOG=$(mktemp)
 ${targets
   .map(
-    (target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
+    (target, index) => `T=${shellQuote(target.path)}
+cd "$T" || fail ${index} missing
+unset $(git rev-parse --local-env-vars 2>/dev/null)
+export GIT_NO_REPLACE_OBJECTS=1
 PIN=${shellQuote(target.head)}
+# git for this checkout only: its own .git and work tree, whatever the environment or core.worktree say.
+G() { git --git-dir="$T/.git" --work-tree="$T" -c core.fsmonitor=false -c core.untrackedCache=false -c core.excludesFile=/dev/null -c core.fileMode=true "$@"; }
 pinned() {
-  [ "$(git rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(git rev-parse HEAD 2>&1)"
-  DIRTY=$(git -c core.fsmonitor=false -c core.untrackedCache=false -c core.excludesFile=/dev/null status --porcelain --untracked-files=all 2>&1) || fail ${index} dirty "$DIRTY"
-  [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
-  if ! VERDICT=$(node -e "$VERIFY" "$PIN" 2>&1); then
+  [ "$(G rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(G rev-parse HEAD 2>&1)"
+  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" 2>&1); then
     KIND=$(printf '%s\n' "$VERDICT" | head -n 1 | tr -cd 'a-z')
     fail ${index} "\${KIND:-verify}" "$(printf '%s\n' "$VERDICT" | sed -n 2p)"
   fi
+  DIRTY=$(G status --porcelain --untracked-files=all 2>&1) || fail ${index} dirty "$DIRTY"
+  [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 }
-[ "$(git rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(git rev-parse HEAD 2>&1)"
-git rev-parse --verify --quiet "$PIN:package.json" >/dev/null || fail ${index} nopackage
-REQUIRED=$(git cat-file blob "$PIN:package.json" | ${required} ${AUTO_CHECKS.join(" ")}) || fail ${index} badpackage
+[ "$(G rev-parse HEAD 2>/dev/null)" = "$PIN" ] || fail ${index} head "$(G rev-parse HEAD 2>&1)"
+G rev-parse --verify --quiet "$PIN:package.json" >/dev/null || fail ${index} nopackage
+REQUIRED=$(G cat-file blob "$PIN:package.json" | ${required} ${AUTO_CHECKS.join(" ")}) || fail ${index} badpackage
 echo "BOAT_CHECK_REQUIRED ${index} $REQUIRED"
 pinned
 for NAME in ${AUTO_CHECKS.join(" ")}; do
@@ -151,6 +179,7 @@ const ERRORS: Record<string, string> = {
   excluded: "its .git/info/exclude has rules that hide files from git status, so the plugin can't tell what's in the checkout",
   ignorefile: "an untracked .gitignore hides files from git status, so the plugin can't tell what's in the checkout",
   submodule: "the approved commit has submodules, and the plugin can't verify their files",
+  worktree: "its git config points the work tree somewhere else (core.worktree), so git wouldn't be looking at the files the checks run on",
   verify: "the plugin couldn't compare the checkout with the approved commit",
   nopackage: "the approved commit has no package.json, so the plugin has no test script to run",
   badpackage: "the approved commit's package.json can't be read",

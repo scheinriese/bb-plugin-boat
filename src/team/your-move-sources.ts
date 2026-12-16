@@ -24,12 +24,15 @@ import { autoProjectFor } from "../auto-ship.ts";
 /** How long an automatic ship stays in Your move (with Undo) or a failed one waits there. */
 export const AUTO_SHIP_SHOWN_MS = 24 * 60 * 60_000;
 
-/** Recent automatic ships and merges (not undone), and failures not followed by a ship of the same task. */
+/** Recent automatic ships and merges (not undone), and failures not followed by a ship of the same task (in log order). */
 export function readAutoShips(runtime: Pick<Runtime, "service" | "autoShip">, now = Date.now()): YourMoveAutoShip[] {
   const entries = runtime.autoShip?.log.list({ kinds: ["shipped", "merged", "failed"], limit: 100 }) ?? [];
   const recent = entries.filter((entry) => now - Date.parse(entry.at) < AUTO_SHIP_SHOWN_MS && entry.undoneAt === null);
+  // Newest first, in the order they were logged. A failure is settled only by a ship or merge of the
+  // same task logged after it: by position, never by time, since the repos a failed ship did land are
+  // logged just before its failure and can share its timestamp.
   return recent
-    .filter((entry) => entry.kind !== "failed" || !recent.some((later) => later.kind !== "failed" && later.taskId === entry.taskId && later.at >= entry.at))
+    .filter((entry, index) => entry.kind !== "failed" || !recent.slice(0, index).some((later) => later.kind !== "failed" && later.taskId === entry.taskId))
     .map((entry) => ({
       id: entry.id,
       kind: entry.kind as YourMoveAutoShip["kind"],

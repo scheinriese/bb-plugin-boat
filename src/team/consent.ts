@@ -276,9 +276,9 @@ async function explicitChatOk(runtime: Runtime, threadId: string | null | undefi
   if (seen === "" || !origin!.input.trim().startsWith(seen))
     return { ok: false, reason: "the owner's newest message here isn't an explicit OK to ship: it isn't the message that started this turn, so ask them to say it again (\"Ship it\")" };
   const bases = [task.baseBranch, ...task.extraRepos.map((repo) => repo.baseBranch)].filter((base): base is string => typeof base === "string" && base !== "");
-  const said = affirmative(origin!.input, "ship", { id: task.id, title: task.title, bases });
+  const said = affirmative(origin!.input, "ship", { id: task.id, bases });
   if (!said.ok) return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id} (${said.reason})` };
-  // Unless this task's report is the only one in question, only its id says which: not "it", not a title.
+  // Unless this task's report is the only one in question, only its id says which: not "it".
   if (chat.sole !== true && !said.namesId)
     return { ok: false, reason: `the owner's newest message here isn't an explicit OK to ship ${task.id}: other work was reported here since, so only the task's id says which; they must name it ("Ship ${task.id}")` };
   return { ok: true };

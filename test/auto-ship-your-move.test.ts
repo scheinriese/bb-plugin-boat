@@ -69,3 +69,24 @@ test("the rows come from the audit: the last day's ships not undone, and failure
   assert.deepEqual(readAutoShips(runtime).map((entry) => entry.id).sort(), [alone.id, shipped.id].sort());
   assert.ok(failed.id);
 });
+
+test("review round 4: a partial ship's landed repo, logged in the same millisecond as its failure, doesn't hide the failure", () => {
+  const db = new DatabaseSync(":memory:");
+  for (const statement of TaskStore.migrations()) db.exec(statement);
+  const handle = () => db as unknown as Database.Database;
+  const log = new AutoShipLog(handle);
+  const store = new TaskStore(handle);
+  const runtime = { service: { store }, autoShip: { log } } as never;
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const tie = (id: string) => db.prepare("UPDATE auto_ship_log SET data = json_set(data, '$.at', ?), created_at = ? WHERE id = ?").run(at, at, id);
+  // What failed() logs: the landed repo first, then the failure, with the same timestamp.
+  const landed = log.add({ projectId: "web", kind: "shipped", by: "plugin", taskId: "t_both", title: "Two repos", repo: "acme/web", baseBranch: "main" });
+  const failure = log.add({ projectId: "web", kind: "failed", by: "plugin", taskId: "t_both", title: "Two repos", detail: "Couldn't ship acme/billing" });
+  tie(landed.id);
+  tie(failure.id);
+  assert.deepEqual(readAutoShips(runtime).map((entry) => [entry.id, entry.kind]), [[failure.id, "failed"], [landed.id, "shipped"]]);
+  // A ship of the same task logged after the failure settles it, even in the same millisecond.
+  const retried = log.add({ projectId: "web", kind: "shipped", by: "plugin", taskId: "t_both", title: "Two repos", repo: "acme/billing", baseBranch: "main" });
+  tie(retried.id);
+  assert.deepEqual(readAutoShips(runtime).map((entry) => entry.id), [retried.id, landed.id]);
+});

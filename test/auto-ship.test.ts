@@ -502,7 +502,7 @@ test("in an auto project a ship by hand needs the owner's own command to ship th
   e.ownerSays("Ship it", { sole: false });
   await assert.rejects(e.ship("t_ship"), /other work was reported here since, so only the task's id says which; they must name it \("Ship t_ship"\)/);
   e.ownerSays("Ship Sticky header", { sole: false });
-  await assert.rejects(e.ship("t_ship"), /only the task's id says which/);
+  await assert.rejects(e.ship("t_ship"), /isn't an explicit OK to ship t_ship \(the whole message must be the command to ship it/);
   // Re-review repro: an older unreviewed task titled "Ship", in this paused project, after another task reported: "Ship it" isn't about it.
   await e.task("t_titled", { title: "Ship" });
   e.ownerSays("Ship it", { sole: false });
@@ -552,6 +552,13 @@ test("re-review repro: in a project on release, \"Ship it to main\" doesn't ship
     e.ownerSays(text);
     await assert.rejects(e.ship("t_rel"), /auto-ship is paused for Web app, and the owner's newest message here isn't an explicit OK to ship t_rel \(it says to ship to (main|master), but t_rel ships to release\)/, text);
   }
+  // Review round 4 repro: a title that reads as a target ("To main", "Fix login to main") never swallows it, even as the sole report.
+  await e.task("t_tomain", { baseBranch: "release", title: "To main" });
+  e.ownerSays("Ship to main", { sole: true });
+  await assert.rejects(e.ship("t_tomain"), /isn't an explicit OK to ship t_tomain \(it says to ship to main, but t_tomain ships to release\)/);
+  await e.task("t_fixlogin", { baseBranch: "release", title: "Fix login to main" });
+  e.ownerSays("Ship fix login to main", { sole: true });
+  await assert.rejects(e.ship("t_fixlogin"), /isn't an explicit OK to ship t_fixlogin \(the whole message must be the command to ship it/);
   assert.equal(e.env.boat.ships.length, 0);
   e.ownerSays("Ship it to release");
   await e.ship("t_rel");

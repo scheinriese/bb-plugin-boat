@@ -14,14 +14,18 @@ export type Intent = "auto" | "ship";
 /**
  * ok: the whole message is the command. For ship, `namesId` says whether it
  * names the task by its id ("Ship t_ab12cd34"), the only way to say which
- * task when more than one could be meant; "it", "this" or the title don't.
+ * task when more than one could be meant; "it" or "this" don't.
  */
 export type IntentCheck = { ok: true; command: string; namesId: boolean } | { ok: false; reason: string };
 
-/** The item a ship command may name: the task's id and title, and the base branches it ships to (one per repo). */
+/**
+ * The item a ship command is about: the task's id (the only name a command
+ * may use for it) and the base branches it ships to (one per repo). Not its
+ * title: a title can read as part of the command ("To main", "Fix login to
+ * main") and swallow the branch it names.
+ */
 export interface ShipItem {
   id: string;
-  title: string;
   bases: readonly string[];
 }
 
@@ -56,8 +60,8 @@ const RELAY = /^\[(team|boat|bb message)/;
 /** Any quote mark, backtick or "> " line, or a 'single-quoted' phrase. */
 const QUOTED = /["`]|(^|\n)\s*>|(^|[\s(\[])'[^'\n]*'(?=$|[\s.,!?;:)\]])/;
 
-// The grammar: whole-message patterns on the normalized lowercase text,
-// without its trailing . or !.
+// The grammar: whole-message patterns on the normalized text, without its
+// trailing . or ! (auto: lowercased; ship: case-insensitive, so a branch keeps its case).
 const OPENER = "(?:(?:ok|okay|yes|yep|yeah|alright|all right|sure|great|good|perfect|nice|thanks|lgtm|looks good|approved)(?:[,.!] ?| ))?";
 const PLEASE = "(?:please )?";
 const THANKS = "(?:(?:,|[.!]) ?(?:thanks|thank you|cheers))?";
@@ -72,23 +76,22 @@ const AUTO_COMMAND = [
 const AUTO_GRAMMAR = new RegExp(`^${OPENER}${PLEASE}(?:${AUTO_COMMAND})${AUTO_SCOPE}${AUTO_TAIL}${THANKS}$`);
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const titleOf = (item: ShipItem) => normalizeIntent(item.title).toLowerCase().replace(/[.!]+$/, "");
 
 // The object and target are captured, then checked against the item: the
-// object is "it" (or this, that, the task), the task's id or its title, and a
-// target names the branch the task actually ships to ("the base" always does).
+// object is "it" (or this, that, the task) or the task's id, and a target
+// names the branch the task actually ships to ("the base" always does). Run
+// case-insensitively on the text as written, so the branch keeps its case.
 function shipGrammar(item: ShipItem): RegExp {
-  const title = titleOf(item);
-  const named = [escape(item.id.toLowerCase()), title.length >= 3 ? escape(title) : null].filter(Boolean).join("|");
-  const object = `(?: (?<object>it|this|that|this one|that one|this task|that task|the task|task (?:${named})|${named}))?`;
+  const id = escape(item.id);
+  const object = `(?: (?<object>it|this|that|this one|that one|this task|that task|the task|task ${id}|${id}))?`;
   const target = `(?: (?:to|into|onto) (?<target>the base(?: branch)?|[a-z0-9][a-z0-9._/-]*))?`;
-  return new RegExp(`^${OPENER}${PLEASE}(?:go ahead and )?(?:ship|push|merge|land)${object}${target}(?: now)?(?:,? please)?${THANKS}$`);
+  return new RegExp(`^${OPENER}${PLEASE}(?:go ahead and )?(?:ship|push|merge|land)${object}${target}(?: now)?(?:,? please)?${THANKS}$`, "i");
 }
 
-/** Why a ship command's target isn't where this item ships, or null if it is (or it names none). */
+/** Why a ship command's target isn't where this item ships, or null if it is (or it names none). Branch names compare as git does: case and all. */
 function wrongTarget(target: string | undefined, item: ShipItem): string | null {
-  if (target === undefined || /^the base( branch)?$/.test(target)) return null;
-  const bases = [...new Set(item.bases.map((base) => base.toLowerCase()))];
+  if (target === undefined || /^the base( branch)?$/i.test(target)) return null;
+  const bases = [...new Set(item.bases)];
   if (bases.length === 1 && bases[0] === target) return null;
   return bases.length === 0
     ? `it says to ship to ${target}, but ${item.id}'s base branch isn't known; say "Ship ${item.id}" without a branch`
@@ -100,7 +103,7 @@ function wrongTarget(target: string | undefined, item: ShipItem): string | null 
 /**
  * Is `message` exactly one complete, affirmative command for `intent`? For
  * ship, `item` is the task it must be about: the command may say "it" or
- * "this", or name the task by its id or title, and nothing else.
+ * "this", or name the task by its id, and nothing else.
  */
 export function affirmative(message: string, intent: Intent, item?: ShipItem): IntentCheck {
   const text = normalizeIntent(message);
@@ -119,10 +122,10 @@ export function affirmative(message: string, intent: Intent, item?: ShipItem): I
     return { ok: true, command: text, namesId: false };
   }
   if (!item) return { ok: false, reason: "there's no item to ship" };
-  const match = shipGrammar(item).exec(bare);
+  const match = shipGrammar(item).exec(text.replace(/[.!]+$/, "").trim());
   if (!match) return { ok: false, reason: `the whole message must be the command to ship it, like "Ship it" or "Ship ${item.id}"` };
   const wrong = wrongTarget(match.groups?.target, item);
   if (wrong) return { ok: false, reason: wrong };
-  const object = match.groups?.object?.replace(/^task /, "") ?? null;
+  const object = match.groups?.object?.replace(/^task /i, "").toLowerCase() ?? null;
   return { ok: true, command: text, namesId: object === item.id.toLowerCase() };
 }

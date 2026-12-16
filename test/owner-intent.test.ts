@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { affirmative, normalizeIntent, type ShipItem } from "../src/owner-intent.ts";
 
-const ITEM: ShipItem = { id: "t_ab12cd34", title: "Sticky header", bases: ["main"] };
+const ITEM: ShipItem = { id: "t_ab12cd34", bases: ["main"] };
 const yes = (message: string, intent: "auto" | "ship") => {
   const checked = affirmative(message, intent, ITEM);
   assert.equal(checked.ok, true, `${JSON.stringify(message)}: ${checked.ok ? "" : checked.reason}`);
@@ -107,7 +107,7 @@ test("turning auto-ship on: everything else is no, including the reviewer's repr
 test("an explicit OK to ship this item: only a complete ship command for it counts", () => {
   for (const message of [
     "Ship it", "ship it!", "Ship this", "LGTM, ship it", "Looks good. Ship it.", "Go ahead and merge it", "Please push it to main",
-    "Ship t_ab12cd34", "ship task t_ab12cd34 now", "Ship Sticky header", "OK, ship it, thanks", "ship",
+    "Ship t_ab12cd34", "ship task t_ab12cd34 now", "Ship T_AB12CD34", "OK, ship it, thanks", "ship",
   ]) yes(message, "ship");
   // Naming the item by its id, the only way to say which when other work was reported since.
   const namesId = (message: string, item: ShipItem = ITEM) => {
@@ -118,17 +118,16 @@ test("an explicit OK to ship this item: only a complete ship command for it coun
   assert.equal(namesId("Ship t_ab12cd34"), true);
   assert.equal(namesId("ship task t_ab12cd34 to main now"), true);
   assert.equal(namesId("Ship it"), false);
-  assert.equal(namesId("ship sticky header"), false);
-  // Re-review repro: a task titled "Ship" isn't named by "Ship it" (or by "ship" anywhere in the message).
-  const titledShip: ShipItem = { id: "t_old", title: "Ship", bases: ["main"] };
-  assert.equal(namesId("Ship it", titledShip), false);
-  assert.equal(namesId("ship", titledShip), false);
-  assert.equal(namesId("Ship t_old", titledShip), true);
+  assert.equal(namesId("ship"), false);
+  // The title is never a name for it ("Ship it" for a task titled "Ship" included): the whole message must be a command.
+  const titled = affirmative("Ship Sticky header", "ship", ITEM);
+  assert.equal(titled.ok, false);
+  assert.match((titled as { reason: string }).reason, /the whole message must be the command to ship it, like "Ship it" or "Ship t_ab12cd34"/);
 });
 
 test("a ship command's branch must be where the task ships: its own base, or \"the base\"", () => {
   // Re-review repro: a task based on release isn't shipped by "Ship it to main".
-  const release: ShipItem = { id: "t_rel", title: "Release fix", bases: ["release"] };
+  const release: ShipItem = { id: "t_rel", bases: ["release"] };
   for (const message of ["Ship it to main", "ship it to master", "Ship t_rel to main", "push it to production"]) {
     const checked = affirmative(message, "ship", release);
     assert.equal(checked.ok, false, message);
@@ -138,12 +137,33 @@ test("a ship command's branch must be where the task ships: its own base, or \"t
   // On main, master isn't main either.
   assert.match((affirmative("Ship it to master", "ship", ITEM) as { reason: string }).reason, /ships to main/);
   // Repos on different bases: no single branch is right; "the base" or no branch is.
-  const two: ShipItem = { id: "t_two", title: "Two repos", bases: ["main", "develop"] };
+  const two: ShipItem = { id: "t_two", bases: ["main", "develop"] };
   assert.match((affirmative("Ship it to main", "ship", two) as { reason: string }).reason, /ships to main, develop; say "Ship t_two" without a branch/);
   assert.equal(affirmative("Ship it to the base", "ship", two).ok, true);
   assert.equal(affirmative("Ship it", "ship", two).ok, true);
   // No known base: no branch.
-  assert.match((affirmative("Ship it to main", "ship", { id: "t_x", title: "X", bases: [] }) as { reason: string }).reason, /base branch isn't known/);
+  assert.match((affirmative("Ship it to main", "ship", { id: "t_x", bases: [] }) as { reason: string }).reason, /base branch isn't known/);
+  // Branch names compare as git refs do, case and all.
+  assert.match((affirmative("Ship it to Main", "ship", ITEM) as { reason: string }).reason, /it says to ship to Main, but t_ab12cd34 ships to main/);
+  assert.equal(affirmative("SHIP IT TO main", "ship", ITEM).ok, true);
+  const upper: ShipItem = { id: "t_up", bases: ["Release-2"] };
+  assert.equal(affirmative("Ship it to Release-2", "ship", upper).ok, true);
+  assert.match((affirmative("Ship it to release-2", "ship", upper) as { reason: string }).reason, /ships to Release-2/);
+});
+
+test("review round 4 repro: a task's title never swallows the branch a ship command names", () => {
+  // A task on release titled "To main": "Ship to main" names main, not the title.
+  const toMain: ShipItem = { id: "t_tomain", bases: ["release"] };
+  const shipped = affirmative("Ship to main", "ship", toMain);
+  assert.equal(shipped.ok, false);
+  assert.match((shipped as { reason: string }).reason, /it says to ship to main, but t_tomain ships to release/);
+  // A task on release titled "Fix login to main": "Ship fix login to main" isn't a command for it at all.
+  const fixLogin: ShipItem = { id: "t_fixlogin", bases: ["release"] };
+  const named = affirmative("Ship fix login to main", "ship", fixLogin);
+  assert.equal(named.ok, false);
+  assert.match((named as { reason: string }).reason, /the whole message must be the command to ship it/);
+  // What does ship it to release: its own base, by "it", its id or "the base".
+  for (const message of ["Ship it to release", "Ship t_fixlogin to release", "Ship it to the base", "Ship it"]) assert.equal(affirmative(message, "ship", fixLogin).ok, true, message);
 });
 
 test("an explicit OK to ship: anything else is no, including the reviewer's repro", () => {

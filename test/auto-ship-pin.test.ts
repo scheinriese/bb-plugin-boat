@@ -286,6 +286,66 @@ test("re-review repro: an edit git is told to hide (assume-unchanged, skip-workt
   assert.equal(checksAt(built.worker, built.head).ok, true);
 });
 
+test("review round 4 repro: git pointed at a clean copy (core.worktree, config.worktree, GIT_WORK_TREE) never stands in for the checkout the checks run in", () => {
+  const SOURCE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') ? 0 : 1)\"" } }), "lib/value.js": "module.exports = false;\n" };
+  /** The pinned commit, a clean copy of its files elsewhere, and the checkout's source edited so the test passes. */
+  const setup = () => {
+    const p = pinnedProject(SOURCE);
+    const clean = mkdtempSync(join(tmpdir(), "boat-clean-"));
+    execFileSync("bash", ["-c", 'git -C "$1" archive HEAD | tar -x -C "$2"', "-", p.worker, clean], { env: ENV });
+    writeFileSync(join(p.worker, "lib/value.js"), "module.exports = true;\n");
+    return { ...p, clean };
+  };
+  // The repro: core.worktree points at the clean copy; npm still runs the edited checkout.
+  const moved = setup();
+  git(moved.worker, "config", "core.worktree", moved.clean);
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: moved.worker, env: ENV, encoding: "utf8" }), "", "git sees the clean copy");
+  const run = checksAt(moved.worker, moved.head);
+  assert.match(reasonOf(run), /its git config points the work tree somewhere else \(core\.worktree\)/);
+  assert.equal(run.runs.length, 0, "nothing ran");
+  // The same through the per-worktree config.
+  const perWorktree = setup();
+  git(perWorktree.worker, "config", "extensions.worktreeConfig", "true");
+  git(perWorktree.worker, "config", "--worktree", "core.worktree", perWorktree.clean);
+  assert.match(reasonOf(checksAt(perWorktree.worker, perWorktree.head)), /points the work tree somewhere else/);
+  // A GIT_WORK_TREE (or GIT_DIR, GIT_INDEX_FILE…) in the sandbox's environment is dropped: git looks at the checkout itself.
+  const env = setup();
+  const targets = [{ path: env.worker, head: env.head }];
+  const result = spawnSync("bash", ["-c", checksScript(targets)], { env: { ...ENV, GIT_WORK_TREE: env.clean, GIT_INDEX_FILE: join(env.clean, "index") }, encoding: "utf8" });
+  assert.match(reasonOf(parseCheckRun(result.stdout, targets, result.status)), /a tracked file isn't the approved commit's .*\(lib\/value\.js\)/);
+  // Unedited, the clean checkout still runs (and fails honestly).
+  const honest = pinnedProject(SOURCE);
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /test exited 1/);
+});
+
+test("review round 4 repro: an exec bit the tree doesn't have (core.fileMode=false, chmod +x) never passes as the pinned commit", () => {
+  const SCRIPT = { "package.json": JSON.stringify({ scripts: { test: "./run.sh" } }), "run.sh": "#!/bin/sh\nexit 0\n" };
+  // Honestly the pinned script isn't executable: the test can't run it (126).
+  const honest = pinnedProject(SCRIPT);
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /test exited 126/);
+  // The repro: core.fileMode=false hides chmod +x from git status.
+  const flipped = pinnedProject(SCRIPT);
+  git(flipped.worker, "config", "core.fileMode", "false");
+  execFileSync("chmod", ["+x", join(flipped.worker, "run.sh")]);
+  assert.equal(git(flipped.worker, "status", "--porcelain"), "");
+  const run = checksAt(flipped.worker, flipped.head);
+  assert.match(reasonOf(run), /a tracked file isn't the approved commit's .*\(run\.sh is executable\)/);
+  assert.equal(run.runs.length, 0, "nothing ran");
+  // Hidden from git status as well (assume-unchanged): the same.
+  git(flipped.worker, "update-index", "--assume-unchanged", "run.sh");
+  assert.match(reasonOf(checksAt(flipped.worker, flipped.head)), /\(run\.sh is executable\)/);
+  // And the other way round: a pinned executable that lost its bit.
+  const lost = pinnedProject(SCRIPT);
+  execFileSync("chmod", ["+x", join(lost.worker, "run.sh")]);
+  git(lost.worker, "add", "run.sh");
+  git(lost.worker, "commit", "--quiet", "-m", "Executable");
+  const pinnedExec = git(lost.worker, "rev-parse", "HEAD");
+  assert.equal(checksAt(lost.worker, pinnedExec).ok, true);
+  execFileSync("chmod", ["-x", join(lost.worker, "run.sh")]);
+  git(lost.worker, "update-index", "--assume-unchanged", "run.sh");
+  assert.match(reasonOf(checksAt(lost.worker, pinnedExec)), /\(run\.sh isn't executable\)/);
+});
+
 test("re-review: a replaced manifest (git replace) doesn't change which checks the approved commit requires", () => {
   const pinned = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"", ...FAILING } }) });
   const blob = git(pinned.worker, "rev-parse", "HEAD:package.json");
