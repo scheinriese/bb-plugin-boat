@@ -266,6 +266,8 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         task.status,
         task.prUrl,
         task.title,
+        task.finishedAt,
+        task.unshipped,
         memberFor(task.orchestratorThreadId, task.boatProject).id,
       ]);
       if (versions.get(task.id) === version) continue;
@@ -286,22 +288,35 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
           linked = engine.store.get("assignment", assignmentId);
         const merged = service.store.latestEvent(task.id, "merged");
         const done = task.status === "done" || task.status === "cancelled";
-        const status = done
-          ? "closed"
-          : task.readyAt
-            ? "needs-user"
-            : task.status === "failed"
-              ? "paused"
-              : task.status === "running"
-                ? "running"
-                : "waiting";
+        // Shipped to its base branch since its last turn: nothing is left to
+        // do, so its mirror stops being open work. The task and its sandbox
+        // stay as they are; a new turn opens the mirror again.
+        const shipped =
+          !done &&
+          task.status === "idle" &&
+          task.delivery === "push" &&
+          service.shippedSinceLastTurn(task)
+            ? service.store.latestEvent(task.id, "shipped")
+            : null;
+        const status =
+          done || shipped
+            ? "closed"
+            : task.readyAt
+              ? "needs-user"
+              : task.status === "failed"
+                ? "paused"
+                : task.status === "running"
+                  ? "running"
+                  : "waiting";
         const outcome = done
           ? task.status === "cancelled"
             ? "cancelled"
             : merged
               ? "done"
               : "partial"
-          : null;
+          : shipped
+            ? "done"
+            : null;
         const result = merged
           ? {
               status: "done" as const,
@@ -311,7 +326,16 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
               files: [],
               openQuestions: "none",
             }
-          : (linked?.result ?? null);
+          : shipped
+            ? {
+                status: "done" as const,
+                summary: "Shipped",
+                delivered: `Commits on ${task.baseBranch ?? "its base branch"}`,
+                evidence: shipped.text.slice(0, 3000),
+                files: [],
+                openQuestions: "none",
+              }
+            : (linked?.result ?? null);
         if (!linked)
           linked = engine.store.put("assignment", {
             id: assignmentId,
@@ -319,7 +343,10 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
             parentId: null,
             depth: 0,
             origin: { kind: "user", id: "user", source: "Harbormaster task" },
-            requester: chief.id,
+            // The member whose chat runs the task (the chief for its own or
+            // unknown ones), like Your move: never the chief's open work for a
+            // lead's task.
+            requester: member.id,
             assignee: member.id,
             watchers: [],
             mode: "work",
@@ -356,6 +383,7 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
               result,
               hiddenFromTeam: false,
               assignee: member.id,
+              requester: member.id,
               threadId: member.homeThreadId,
               turns: task.turns,
               lastProgress: task.readyNote,

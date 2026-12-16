@@ -5359,8 +5359,8 @@ export class BoatService {
   // -------------------------------------------------------------------------
   // Shipping (projects that land on the base branch after the user approves)
 
-  /** The work was shipped after its last turn (nothing new since). */
-  private shippedSinceLastTurn(task: Task): boolean {
+  /** The work was shipped after its last turn (nothing new since). Team reads it too. */
+  shippedSinceLastTurn(task: Task): boolean {
     // A turn running now may be making new commits.
     if (task.finishedAt === null || task.status === "running" || task.status === "starting") return false;
     const shipped = this.store.latestEvent(task.id, "shipped");
