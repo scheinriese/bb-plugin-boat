@@ -1604,3 +1604,59 @@ test("the owner's message from their phone voids unused approvals like any of th
   await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
   assert.equal(e.shipsOf("t_one").length, 0);
 });
+
+test("Harbormaster's notices bb holds while the chief acts on the owner's words leave them the owner's: everything that's reviewed ships (incident repro)", async (t) => {
+  const e = await setup(t);
+  await e.task("t_aaa1");
+  await e.review("t_aaa1", "t_rev_a");
+  await e.task("t_bbb2");
+  await e.review("t_bbb2", "t_rev_b");
+  // The owner's own message, from their phone, starts the chief's turn.
+  e.says(CHIEF, "Ship everything that's reviewed", { origin: null });
+  // While the chief works on it, notices reach its chat. bb asks the hook about each ("start-turn"), then holds it
+  // until the chief's turn ends: one before the chief calls the tool, one while it reads a head, one while the checks run.
+  const notice = (text: string) => assert.deepEqual(hook(e, CHIEF, text, { status: "active", origin: "plugin", originPluginId: "boat" }), { action: "proceed" });
+  notice("[boat] Task t_ccc3 finished a turn: 1 commit on boat/sticky.");
+  e.sandbox.onHeadRead = () => {
+    e.sandbox.onHeadRead = null;
+    notice("[team · result · a_1 · n_0123456789abcdef]\nDone.\n[/team]");
+  };
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    notice("[boat] Task t_ddd4 finished a turn.");
+  };
+  const { error, text, result } = await e.approve({ action: "ship", all: true, quote: "Ship everything that's reviewed" });
+  assert.equal(error, false, text);
+  assert.deepEqual(result?.items.map((item) => [item.id, item.outcome]), [["t_aaa1", "shipped"], ["t_bbb2", "shipped"]]);
+  assert.deepEqual([e.shipsOf("t_aaa1").length, e.shipsOf("t_bbb2").length], [1, 1]);
+  assert.deepEqual(approvals(e).map((p) => p.status), ["used", "used"]);
+  // Once the chief's turn is over, a held notice starts a turn of its own: a plugin's, which approves nothing.
+  e.turnOrigins.clear(CHIEF);
+  hook(e, CHIEF, "[boat] Task t_ccc3 finished a turn: 1 commit on boat/sticky.", { origin: "plugin", originPluginId: "boat" });
+  assert.match((await e.approve({ action: "ship", all: true, quote: "Ship everything that's reviewed" })).text, /came through a plugin \(boat\)/);
+});
+
+test("the owner's own message bb holds while the chief acts on their earlier words stops them: fresh words decide", async (t) => {
+  const e = await setup(t);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one", { origin: null });
+  // While the checks run, the owner writes again from their phone; bb holds it until the chief's turn ends.
+  e.sandbox.onChecks = () => {
+    e.sandbox.onChecks = null;
+    hook(e, CHIEF, "Wait, not yet", { status: "active" });
+  };
+  const { result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /the owner's turn changed since their words were read/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  assert.equal(approvals(e)[0]?.status, "void", "no lead can use it later");
+  await assert.rejects(e.leadShips("t_one"), /the user hasn't written in this chat/);
+  // Held before the chief calls the tool: refused up front.
+  e.says(CHIEF, "Ship t_one", { origin: null });
+  hook(e, CHIEF, "Actually, hold on", { status: "active" });
+  const held = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(held.error, true);
+  assert.match(held.text, /with nothing added to the turn since/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+});

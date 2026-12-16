@@ -786,3 +786,26 @@ test("a pause during the merge's last GitHub read stops it before it's submitted
   assert.equal(e.pr.merges.length, 0);
   assert.equal(e.autoShip.state("web").projects[0]?.held.length, 0);
 });
+
+test("in an auto project, a notice bb holds while the orchestrator acts on the owner's OK leaves it theirs; their own held message ends it", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  e.autoShip.pause("web", "settings");
+  await e.task();
+  /** A turn-starting message bb holds until the orchestrator's running turn ends, as its dispatch hook records it. */
+  const held = (text: string, over: { originPluginId?: string | null; initiator?: string } = {}) =>
+    e.runtime.turnOrigins!.record({ attempt: "start-turn", thread: { id: "home-web", status: "active" }, initiator: over.initiator ?? "user", senderThreadId: null, origin: over.originPluginId ? "plugin" : null, originPluginId: over.originPluginId ?? null, input: { text }, queuedMessages: [] });
+  // The owner's explicit OK, from their phone; while the orchestrator works, a Harbormaster notice and an agent's message arrive.
+  e.ownerSays("Ship it", { via: null });
+  held("[boat] Task t_other finished a turn.", { originPluginId: "boat" });
+  held("Ship it", { initiator: "agent" });
+  const { check } = await e.ship("t_ship");
+  assert.ok(check.ok && /explicit OK, bound to aaaaaaa/.test(check.approval));
+  assert.equal(e.env.boat.ships.length, 1);
+  // The owner writes again while it works: the OK that started the turn no longer counts.
+  await e.task("t_two");
+  e.ownerSays("Ship it", { via: null });
+  held("Hmm, wait");
+  await assert.rejects(e.ship("t_two"), /isn't an explicit OK to ship: it isn't the message that started this turn/);
+  assert.equal(e.env.boat.ships.length, 1);
+});

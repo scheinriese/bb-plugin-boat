@@ -52,7 +52,8 @@ export interface MessageProvenance {
 
 interface DispatchContext extends MessageProvenance {
   attempt: string;
-  thread: { id: string };
+  /** The chat, with its status when bb asked (BUSY: bb holds a turn-starting message until the running turn ends). */
+  thread: { id: string; status?: string | null };
   initiator: string;
   senderThreadId: string | null;
   input: { text: string };
@@ -83,13 +84,32 @@ export function ownerWroteIn(context: MessageProvenance & { queuedMessages?: rea
   return rows.length > 0 ? rows.some(ownerAuthored) : ownerAuthored(context);
 }
 
+/**
+ * Chat states in which bb holds a turn-starting message until the running
+ * turn ends: a turn is running ("active"), being stopped ("stopping") or
+ * still starting ("starting"). bb's own waits come after the dispatch hooks,
+ * so the hook sees such a message as "start-turn", but it starts no turn
+ * then: it waits in the chat's queue (a Harbormaster notice sent while the
+ * chief works on the owner's words, say) and starts its own turn later,
+ * through the hook again.
+ */
+const BUSY = new Set(["active", "starting", "stopping"]);
+
 /** bb's createdAt in ms (seconds if it looks like seconds). */
 const ms = (value: number) => (value < 1e12 ? value * 1000 : value);
 
 export class TurnOrigins {
   private readonly origins = new Map<string, TurnOrigin>();
 
-  /** The dispatch hook: a start-turn attempt records its origin; a message joining that turn marks it. */
+  /**
+   * The dispatch hook: a start-turn attempt records its origin; a message
+   * joining that turn marks it. A turn-starting message bb holds until the
+   * running turn ends (BUSY) is recorded only if it's the owner's: their
+   * fresh words replace the running turn's record, as before, so the words
+   * that started it stop counting. Anyone else's (a plugin's notice, an
+   * agent's or another chat's message) leaves the record as it is: it isn't
+   * in the chat yet, and it's recorded when it starts a turn of its own.
+   */
   record(context: DispatchContext, now = Date.now()): void {
     const threadId = context.thread.id;
     if (context.attempt !== "start-turn") {
@@ -97,6 +117,7 @@ export class TurnOrigins {
       if (current) this.origins.set(threadId, { ...current, joined: true });
       return;
     }
+    if (BUSY.has(context.thread.status ?? "") && !ownerWroteIn(context)) return;
     const rows = context.queuedMessages ?? [];
     const queued = rows.map((row) => row.createdAt).filter((at) => typeof at === "number" && Number.isFinite(at));
     const via = context.origin === undefined || context.origin === null ? null : (["app", "cli", "plugin", "sdk", "mixed"].includes(context.origin) ? (context.origin as TurnVia) : "mixed");

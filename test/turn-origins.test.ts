@@ -1,8 +1,9 @@
 // Who started a chat's turn, and when its message was written
 // (src/turn-origins.ts): bb's dispatch hook, read so a message queued before
-// a Pause is still older than the Pause, and a message a plugin sent (bb
-// names the plugin) or one bb says came through its CLI or SDK is never the
-// owner's typing. Also which report a bare "ship it" can be about
+// a Pause is still older than the Pause, a message a plugin sent (bb names
+// the plugin) or one bb says came through its CLI or SDK is never the
+// owner's typing, and a message bb holds until the running turn ends doesn't
+// replace that turn. Also which report a bare "ship it" can be about
 // (soleReport).
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -112,4 +113,52 @@ test("a message joining a running turn marks it joined, from anyone; a new turn 
   assert.equal(joined.joined, true);
   origins.record(dispatch({ input: { text: "Ship t_ef56ab78" } }), NOW + 2_000);
   assert.equal(origins.get("home-web")?.joined, undefined);
+});
+
+test("a message bb holds until the owner's running turn ends leaves that turn theirs, unless it's the owner's own", () => {
+  const origins = new TurnOrigins();
+  // The owner's message from their phone starts the chief's turn.
+  origins.record(dispatch({ thread: { id: "home-web", status: "idle" }, origin: null, input: { text: "Ship everything that's reviewed" } }), NOW);
+  const theirs = origins.get("home-web")!;
+  assert.equal(notOwnersTurn(theirs), null);
+  // While it runs, bb asks about messages it then holds for after the turn (bb's dispatch hook still says "start-turn"):
+  // a Harbormaster notice, another plugin's, an agent's or the system's, another chat's, a plugin-only group.
+  const waiting: Parameters<typeof makeMessageDispatchHookContext>[0][] = [
+    { origin: "plugin", originPluginId: "boat", input: { text: "[boat] Task t_ab12cd34 finished a turn." } },
+    { origin: null, originPluginId: "another-plugin" },
+    { initiator: "agent" },
+    { initiator: "system" },
+    { senderThreadId: "thr_lead", initiator: "agent" },
+    { initiator: "user", origin: "mixed", originPluginId: "mixed", queuedMessages: [{ createdAt: NOW, originPluginId: "boat" }, { createdAt: NOW, originPluginId: "another-plugin" }] },
+  ];
+  for (const status of ["active", "starting", "stopping"] as const)
+    for (const over of waiting) {
+      origins.record(dispatch({ ...over, thread: { id: "home-web", status } }), NOW + 1_000);
+      assert.equal(origins.get("home-web"), theirs, `${status} ${JSON.stringify(over)}`);
+    }
+  assert.equal(notOwnersTurn(origins.get("home-web")), null);
+  assert.equal(theirs.joined, undefined);
+  // The owner's own message held behind it: their fresh words replace the record, as any turn of theirs does, so
+  // the words that started the running turn stop counting.
+  origins.record(dispatch({ thread: { id: "home-web", status: "active" }, origin: null, input: { text: "Wait, don't ship" } }), NOW + 2_000);
+  const fresh = origins.get("home-web")!;
+  assert.notEqual(fresh, theirs);
+  assert.deepEqual([fresh.input, fresh.at, notOwnersTurn(fresh)], ["Wait, don't ship", NOW + 2_000, null]);
+  // So does a held group with one message of theirs in it (a mix, so it approves nothing itself).
+  origins.record(dispatch({ thread: { id: "home-web", status: "idle" }, origin: null, input: { text: "Ship t_ab12cd34" } }), NOW + 3_000);
+  const again = origins.get("home-web")!;
+  origins.record(dispatch({ thread: { id: "home-web", status: "active" }, origin: null, originPluginId: "mixed", queuedMessages: [{ createdAt: NOW, initiator: "user", originPluginId: "boat" }, { createdAt: NOW, initiator: "user", originPluginId: null }] }), NOW + 3_000);
+  assert.notEqual(origins.get("home-web"), again);
+  assert.match(notOwnersTurn(origins.get("home-web")) ?? "", /from a mix of sources/);
+  // Nothing on record (the plugin restarted mid-turn): anyone else's held message records nothing either.
+  origins.clear("home-web");
+  origins.record(dispatch({ thread: { id: "home-web", status: "active" }, origin: "plugin", originPluginId: "boat", input: { text: "Ship t_ab12cd34" } }), NOW + 4_000);
+  assert.equal(origins.get("home-web"), undefined);
+  // Once the turn is over, the notice bb held starts its own turn: a plugin's, never the owner's.
+  origins.record(dispatch({ thread: { id: "home-web", status: "idle" }, origin: "plugin", originPluginId: "boat", input: { text: "[boat] Task t_ab12cd34 finished a turn." }, queuedMessages: [{ createdAt: NOW + 1_000, originPluginId: "boat" }] }), NOW + 5_000);
+  assert.match(notOwnersTurn(origins.get("home-web")) ?? "", /through a plugin \(boat\)/);
+  // A chat in error starts a turn too: the owner's next message is recorded as it is.
+  origins.record(dispatch({ thread: { id: "home-web", status: "error" }, origin: null, input: { text: "Ship t_ab12cd34" } }), NOW + 6_000);
+  assert.equal(notOwnersTurn(origins.get("home-web")), null);
+  assert.equal(origins.get("home-web")?.input, "Ship t_ab12cd34");
 });

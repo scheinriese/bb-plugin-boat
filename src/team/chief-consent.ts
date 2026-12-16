@@ -10,7 +10,9 @@
 //   sent it (no originPluginId: typed in bb's app, its web app or on their
 //   phone); never a relay, another member, an agent's turn, a tool result, a
 //   plugin's message (Harbormaster's own notices included), or a send
-//   through bb's CLI or SDK;
+//   through bb's CLI or SDK. A message bb holds until the owner's turn ends
+//   (a notice, an agent's relay) leaves it theirs; one of the owner's own
+//   ends it;
 // - that this chat is the chief's current home (not an earlier home, a
 //   lead's chat or a task chat);
 // - that the turn's message is the chat's latest user message (bb's
