@@ -55,6 +55,11 @@ sandboxes** opens the Sandboxes tab. Agent usage stays in bb's usage widget.
   submitting the approval triggers fresh source checks before the action.
 - **A chat's menu:** **Coordinate from this chat…** makes it the
   orchestrator for a project.
+- **Under a chat's composer:** a chat that started two or more tasks
+  offers to coordinate them from there. It never shows in Team's chats (the
+  chief's and every member's home chat, and the chats their assignments run
+  in), and once dismissed it stays away in that chat, on every device. The
+  chat's menu still has **Coordinate from this chat…**.
 - **bb's home screen and + menu:** starters for checking a repo, fixing a
   bug, and exploring a plan. The old **Start a cloud task** panel is no
   longer a primary entry point.

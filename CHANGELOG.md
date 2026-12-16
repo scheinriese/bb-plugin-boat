@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The offer under a chat's composer to coordinate the tasks it started no
+  longer shows in Team's chats: the chief's home chat, any member's home
+  chat, or a chat an assignment runs in. Dismissing it now holds for that
+  chat after a reload and on every device; the chat's menu still has
+  **Coordinate from this chat…**.
 - **Ships work again on connections that drop silent requests at 60 s.**
   Every ship failed with "the checks couldn't run in the sandbox (could not
   reach the Boat API … peer closed connection without sending TLS
