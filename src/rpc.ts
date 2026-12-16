@@ -19,7 +19,7 @@ import { resolveBoatBinary } from "./providers/boat/cli.ts";
 import { MACHINE_TYPES, PROVIDER_NAMES, ProviderError, autoStopHours, type ExplainedError, type MachineType, type SandboxInfo as Sandbox } from "./providers/types.ts";
 import { describeClose } from "./close-outcome.ts";
 import { uiStateHandlers } from "./ui-state.ts";
-import { teamChatIds } from "./team/chats.ts";
+import { teamChats } from "./team/chats.ts";
 import { orchestratorChoiceHandlers } from "./orchestrator-agent.ts";
 import { parseReport } from "./briefs.ts";
 import { resultExcerpt } from "./format.ts";
@@ -1072,7 +1072,7 @@ export function registerRpc(runtime: Runtime): void {
       // Unreadable Team records: plain chats here; runtime.setOrchestrator still refuses.
       let team: Set<string>;
       try {
-        team = teamChatIds(service.store.team);
+        team = teamChats(service.store.team).all;
       } catch {
         team = new Set();
       }

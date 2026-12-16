@@ -3,16 +3,17 @@
 // bbProjectRepo, setOrchestrator with a project and never for Team's chats,
 // Ship from a task chat).
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import type { SandboxSizeDto, TaskDto, ThreadRoleDto } from "../contract.ts";
 import type { Member } from "../contract-team.ts";
 import plugin from "../server.ts";
 import { TaskStore, type Task } from "../src/store.ts";
-import { TEAM_CHAT_REFUSAL, teamChatIds } from "../src/team/chats.ts";
+import { TEAM_CHAT_REFUSAL, teamChats } from "../src/team/chats.ts";
 import {
   CLOUD_AGENT_PREFIX,
   coordinateAction,
@@ -105,24 +106,27 @@ const member = (patch: Partial<Member>): Member => ({
   ...patch,
 });
 
-test("Team's chats: the chief's and specialists' homes now and before, and assignment chats; not a project lead's", () => {
+test("Team's chats: every member's home now and before, and assignment chats; only a project lead's may manage tasks again", () => {
   const store = memoryStore();
-  assert.deepEqual(teamChatIds(store.team), new Set(), "no Team: no Team chats");
+  assert.deepEqual(teamChats(store.team), { all: new Set(), refused: new Set() }, "no Team: no Team chats");
   store.team.put("member", member({ homeThreadId: "thr_chief", previousHomeThreadIds: ["thr_chief_before"] }));
   store.team.put("member", member({ id: "m_spec", kind: "specialist", name: "Spec", homeThreadId: "thr_spec" }));
   store.team.put("member", member({ id: "m_old", kind: "specialist", name: "Old", homeThreadId: "thr_old", status: "archived" }));
   store.team.put("member", member({ id: "m_new", kind: "specialist", name: "New", homeThreadId: null }));
   store.team.put("member", member({ id: "m_lead", kind: "project-lead", name: "Lead", homeThreadId: "thr_lead", status: "archived" }));
-  assert.deepEqual(teamChatIds(store.team), new Set(["thr_chief", "thr_chief_before", "thr_spec", "thr_old"]));
+  assert.deepEqual(teamChats(store.team), {
+    all: new Set(["thr_chief", "thr_chief_before", "thr_spec", "thr_old", "thr_lead"]),
+    refused: new Set(["thr_chief", "thr_chief_before", "thr_spec", "thr_old"]),
+  });
 
-  // Assignments count by their chat; one in a project lead's chat doesn't make it Team's.
+  // Assignments count by their chat; one in a project lead's chat doesn't stop Team adopting it again.
   const fake = {
     list: (kind: string) =>
       kind === "member"
         ? [member({ homeThreadId: "thr_chief" }), member({ id: "m_lead", kind: "project-lead", homeThreadId: "thr_lead" })]
         : [{ threadId: "thr_work" }, { threadId: null }, { threadId: "thr_lead" }],
-  } as unknown as Parameters<typeof teamChatIds>[0];
-  assert.deepEqual(teamChatIds(fake), new Set(["thr_chief", "thr_work"]));
+  } as unknown as Parameters<typeof teamChats>[0];
+  assert.deepEqual(teamChats(fake), { all: new Set(["thr_chief", "thr_lead", "thr_work"]), refused: new Set(["thr_chief", "thr_work"]) });
 });
 
 const size = (type: SandboxSizeDto["type"], available = true, reason: string | null = null): SandboxSizeDto => ({
@@ -274,7 +278,7 @@ test("Team's chats can't manage tasks: threadRoles says team, and setOrchestrato
     "home-chief": { kind: "team" },
     thr_spec: { kind: "team" },
     thr_spec_before: { kind: "team" },
-    thr_lead: { kind: "chat" },
+    thr_lead: { kind: "team" },
     thr_plain: { kind: "chat" },
   });
 
@@ -295,7 +299,7 @@ test("Team's chats can't manage tasks: threadRoles says team, and setOrchestrato
   assert.deepEqual(await roles("home-chief"), { "home-chief": { kind: "team" } });
   await assert.rejects(on("home-chief"), refused);
 
-  // A project lead's chat can manage tasks again, and plain chats still can.
+  // Code can make a project lead's chat manage tasks again (Team adopts it again), and plain chats still can.
   await on("thr_lead");
   await on("thr_plain");
   assert.deepEqual(await roles("thr_lead", "thr_plain"), { thr_lead: { kind: "orchestrator" }, thr_plain: { kind: "orchestrator" } });
@@ -307,6 +311,56 @@ test("Team's chats can't manage tasks: threadRoles says team, and setOrchestrato
   await harness.callRpc("setOrchestrator", { threadId: "thr_spec", on: false });
   assert.deepEqual(await roles("thr_spec"), { thr_spec: { kind: "team" } });
   await assert.rejects(on("thr_spec"), refused);
+});
+
+test("a project lead's home chat that started 2+ tasks and isn't managing them offers nothing; a plain chat does", async (t) => {
+  const { harness, store } = await setup();
+  t.after(() => harness.lifecycle.dispose());
+  // The real task strip and ⋯ menu items, fed with this host's own RPC answers.
+  const dir = mkdtempSync(join(process.cwd(), ".manage-tasks-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const shim = resolve("test/fixtures/manage-tasks-sdk.tsx");
+  await build({
+    entryPoints: ["test/fixtures/manage-tasks-render.tsx"], outfile: join(dir, "render.mjs"), bundle: true, jsx: "automatic",
+    platform: "node", format: "esm", packages: "external", logLevel: "silent", loader: { ".css": "empty" },
+    plugins: [{ name: "render-only-host", setup(builder) {
+      builder.onResolve({ filter: /^@get-bb\/plugin-sdk\/app$/ }, (args) => (args.importer === shim ? { path: args.path, external: true } : { path: shim }));
+    } }],
+  });
+  const { renderChat } = (await import(pathToFileURL(join(dir, "render.mjs")).href)) as {
+    renderChat(threadId: string, role: ThreadRoleDto, tasks: TaskDto[]): { strip: string; menu: string };
+  };
+  const started = (id: string, from: string) =>
+    chatTask(store, { id, title: `Task ${id}`, threadId: `thr_${id}`, branch: `boat/${id}`, sandboxId: `bx_${id}`, orchestratorThreadId: from });
+
+  // A project lead whose chat managed Storefront's tasks, then stopped: it isn't an orchestrator now.
+  store.team.put("member", member({ id: "m_lead", kind: "project-lead", name: "Lead", homeThreadId: "thr_lead", status: "archived", orchestratorProjectId: "storefront" }));
+  for (const [id, from] of [["t_lead01", "thr_lead"], ["t_lead02", "thr_lead"], ["t_plain1", "thr_plain"], ["t_plain2", "thr_plain"]] as const) started(id, from);
+  const keys = ["thr_lead", "thr_plain"];
+  const roles = (await harness.callRpc("threadRoles", { keys })) as Roles;
+  const tasks = (await harness.callRpc("tasksByThread", { keys })) as Record<string, TaskDto[]>;
+  assert.equal(tasks.thr_lead?.length, 2);
+  const expected: Roles = { thr_lead: { kind: "team" }, thr_plain: { kind: "chat" } };
+  assert.deepEqual(roles, expected);
+
+  const lead = renderChat("thr_lead", roles.thr_lead!, tasks.thr_lead!);
+  assert.match(lead.strip, /Task t_lead01/, "its tasks are listed");
+  assert.match(lead.strip, /Task t_lead02/);
+  assert.doesNotMatch(lead.strip, /Manage these tasks/);
+  assert.doesNotMatch(lead.menu, /Manage tasks|Coordinate/);
+
+  const plain = renderChat("thr_plain", roles.thr_plain!, tasks.thr_plain!);
+  assert.match(plain.strip, /Manage these tasks from this chat…/);
+  assert.match(plain.strip, /Gets each one reviewed\. You get questions and finished work\./);
+  assert.match(plain.menu, /Manage tasks from this chat…/);
+
+  // Hiding it doesn't block Team's own path: code can still make the lead's chat manage tasks again.
+  await harness.callRpc("setOrchestrator", { threadId: "thr_lead", on: true, project: { kind: "boat", id: "storefront" } });
+  const again = (await harness.callRpc("threadRoles", { keys: ["thr_lead"] })) as Roles;
+  assert.deepEqual(again.thr_lead, { kind: "orchestrator" });
+  const managing = renderChat("thr_lead", again.thr_lead!, tasks.thr_lead!);
+  assert.doesNotMatch(managing.strip, /Manage these tasks/);
+  assert.match(managing.menu, /Stop managing tasks…/);
 });
 
 test("bbProjectRepo finds a bb project's repo and the project that has it", async (t) => {

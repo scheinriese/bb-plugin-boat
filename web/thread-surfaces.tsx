@@ -192,7 +192,7 @@ function CompactDecisionRow({ decision, threadId }: { decision: DecisionDto; thr
 const MANAGE_LABEL = "Manage these tasks from this chat…";
 const MANAGE_HINT = "Gets each one reviewed. You get questions and finished work.";
 
-/** Whether this chat's task list ends with MANAGE_LABEL (src/team/chats.ts keeps Team's chats out). */
+/** Whether this chat's task list ends with MANAGE_LABEL (never in Team's chats: src/team/chats.ts). */
 function useManageFromStrip(threadId: string, started: number): boolean {
   return manageFromStrip(useThreadRole(threadId), started) && dialogsAvailable();
 }

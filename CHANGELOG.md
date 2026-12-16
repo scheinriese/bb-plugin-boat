@@ -7,10 +7,11 @@
   chat that started two or more tasks now ends its task strip with **Manage
   these tasks from this chat…**, and the ⋯ menu has **Manage tasks from this
   chat…** and **Stop managing tasks…**. The dialog says in plain words what
-  changes. Team's chats (the chief's and every specialist's home chat, now or
-  before, and the chats assignments run in) never get it, and the plugin
-  refuses to make one an orchestrator from anywhere, the command line
-  included, with the reason.
+  changes. Team's chats (every member's home chat, project leads' included,
+  now or before, and the chats assignments run in) never get it, and the
+  plugin refuses to make one an orchestrator from anywhere, the command line
+  included, with the reason. A project lead's chat is the one exception to
+  the refusal, so Team can adopt the lead again when it manages tasks again.
 - **Ships work again on connections that drop silent requests at 60 s.**
   Every ship failed with "the checks couldn't run in the sandbox (could not
   reach the Boat API … peer closed connection without sending TLS

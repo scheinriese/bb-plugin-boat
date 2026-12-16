@@ -386,8 +386,8 @@ export type TaskDto = z.infer<typeof taskSchema>;
 
 /**
  * What a chat is to the plugin (rpc threadRoles): a task chat with its task, a
- * real orchestrator, one of Team's chats (src/team/chats.ts: it can't manage a
- * project's tasks), or a plain chat.
+ * real orchestrator, one of Team's chats (src/team/chats.ts: it never offers to
+ * manage a project's tasks), or a plain chat.
  */
 export const threadRoleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("task"), task: taskSchema }),
@@ -1039,7 +1039,7 @@ export const rpcContract = defineRpcContract({
    * Keyed by thread id: what the plugin knows about each chat, for the thread
    * header and menu actions. task: a task chat (any chat in a task's
    * workspace), with its task; orchestrator: a real one; team: one of Team's
-   * chats, which can't manage a project's tasks; chat: anything else.
+   * chats, which never offers to manage a project's tasks; chat: anything else.
    */
   threadRoles: {
     input: z.object({ keys: z.array(z.string()) }),

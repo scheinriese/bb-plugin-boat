@@ -55,10 +55,12 @@ without one.
      agent at its next session; the chat keeps its own agent, model and
      effort. **Stop managing tasks…** in the same menu undoes it
      (`bb boat orchestrator on --project <id>` and `bb boat orchestrator off`
-     do the same). Team's chats (the chief's and every specialist's home
-     chat, now or before, and the chats assignments run in) never become
-     orchestrators: the menu leaves the option out there, and the plugin
-     refuses it from anywhere else.
+     do the same). Team's chats (every member's home chat, project leads'
+     included, now or before, and the chats assignments run in) never offer
+     it, and the plugin refuses to make one an orchestrator from anywhere
+     else. The one exception is a project lead's chat: Team adopts the lead
+     again when its chat manages tasks again, so that still works from the
+     command line.
    - From the command line:
      ```sh
      bb boat orchestrator new --project web-app --prompt "Fix the three open checkout bugs: one pull request each"

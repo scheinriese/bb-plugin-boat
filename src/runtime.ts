@@ -1,5 +1,5 @@
 import type { TeamRuntime } from "./team/runtime.ts";
-import { TEAM_CHAT_REFUSAL, teamChatIds } from "./team/chats.ts";
+import { TEAM_CHAT_REFUSAL, teamChats } from "./team/chats.ts";
 import { validateLocalProjectLink } from "./project-catalog.ts";
 // Shared plumbing for the CLI, agent tools and RPC handlers.
 import { posix } from "node:path";
@@ -974,11 +974,12 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     isOrchestrator: (threadId) => getOrchestratorFlag(bb, threadId),
 
     async setOrchestrator(threadId, on, project = null) {
-      // Team's chats never become orchestrators (src/team/chats.ts); one that already is can still change project.
+      // Team's chats never become orchestrators (src/team/chats.ts), but a project lead's chat can again (Team
+      // adopts it again), and one that already is an orchestrator can still change project.
       if (on && !service.store.orchestratorThreadIds().current.has(threadId)) {
         let team: Set<string>;
         try {
-          team = teamChatIds(service.store.team);
+          team = teamChats(service.store.team).refused;
         } catch {
           throw new TaskError("Couldn't check whether this is one of Team's chats.", "team_unavailable", "Try again in a moment.");
         }

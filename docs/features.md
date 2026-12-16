@@ -58,7 +58,8 @@ sandboxes** opens the Sandboxes tab. Agent usage stays in bb's usage widget.
   **Stop managing tasks…** undoes it.
 - **A chat's task strip:** once a chat has started two or more tasks, the
   list ends with **Manage these tasks from this chat…** (the same dialog).
-  Neither shows in Team's chats, which never become orchestrators.
+  Neither shows in Team's chats: every member's home chat, project leads'
+  included, and the chats assignments run in.
 - **bb's home screen and + menu:** starters for checking a repo, fixing a
   bug, and exploring a plan. The old **Start a cloud task** panel is no
   longer a primary entry point.
