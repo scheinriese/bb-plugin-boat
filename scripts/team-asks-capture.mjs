@@ -45,6 +45,10 @@ try {
     ["tray-calm-open", 1600, "light", false],
     ["tray-calm-open", 390, "dark", false],
     ["tray-calm-open", 390, "light", false],
+    // A long project name and release branch: the whole label, on a phone too.
+    ["tray-long-labels", 390, "dark", false],
+    ["tray-long-labels", 390, "light", false],
+    ["tray-long-labels", 1600, "dark", false],
   ];
   for (const [scene, width, theme, card] of shots) {
     await page.setViewportSize({ width, height: width > 800 ? 1000 : 844 });
@@ -140,6 +144,12 @@ try {
       if (scene === "tray-folded" || scene === "tray-calm") assert.equal(facts.tray.rows, 0, `${name}: folded to one line`);
       if (scene === "tray-calm") assert.match(facts.trayText, /7 things could use you· Nora recommends: Ship to Web app main/);
       if (scene === "tray-calm-open") assert.doesNotMatch(facts.trayText, /auto-ship check fix/, `${name}: shipped work left the tray`);
+      if (scene === "tray-long-labels")
+        assert.match(
+          facts.trayText,
+          /Ship to Storefront checkout and pricing pages for the spring catalogue relaunch release\/2027-spring-catalogue-checkout-pricing-and-localisation/,
+          `${name}: the whole label, branch included`,
+        );
       // The steps that replace a typed approval (SPEC §5.10, §5.11).
       const says = {
         "tray-reconfirm": /Confirm again in bb/,

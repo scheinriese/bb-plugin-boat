@@ -25,7 +25,11 @@
     once. A pull request's reads "Merge PR #126 into main". The confirm
     button never says "Apply this action": an older ask shows the
     option you chose, and an adopted decision "Send “Ship it” to Web app
-    lead". Your move's decision options show whole too.
+    lead". Your move's decision options show whole too. Long labels are
+    kept whole end to end, a long project or release branch included: a
+    label past what 0.3.0 reads (100 characters, 120 for a confirm) keeps
+    its whole text beside a shortened copy that only a downgraded install
+    shows, and a Harbormaster decision's long option reaches its lead whole.
   - **One recommended action per card.** The recommended option is the
     primary button, with "Recommended: … because …" on the card.
     `team_create_ask` now requires exactly one recommended option and a
@@ -40,6 +44,8 @@
     stopped, it resumes the sandbox and reads again. Only if that fails
     does it say so, plainly ("Couldn't wake the sandbox of … to read its
     commits. Try again in a few minutes."), with one Try again button.
+    Tasks sharing a sandbox share only its wake: each confirm reads and
+    shows its own task's commits.
   - **Finished work leaves.** An ask whose work is already done, such as a
     ship ask for a task that has shipped or closed, no longer shows in the
     tray or a chat's strip.

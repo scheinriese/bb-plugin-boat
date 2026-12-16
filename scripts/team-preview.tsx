@@ -28,6 +28,7 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-ship-failed": "09:00",
   "tray-calm": "15:45",
   "tray-calm-open": "15:45",
+  "tray-long-labels": "09:00",
 };
 /** How far past the replayed moment a scene is drawn (a hold 12 s in, a receipt 2 s old). */
 const SCENE_OFFSETS: Record<string, number> = {
@@ -63,6 +64,7 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-unreadable-ship",
   "tray-calm",
   "tray-calm-open",
+  "tray-long-labels",
   "strip",
   "confirm",
   "confirm-retired",
@@ -201,6 +203,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     }
   }
   if (scene.startsWith("tray-calm")) calmScene(engine);
+  if (scene === "tray-long-labels") longLabelScene(engine);
   if (today)
     engine.store.saveSetting("beforeTeam", [
       {
@@ -437,6 +440,31 @@ function calmScene(engine: TeamEngine) {
     confirmLabel: "Apply this project decision",
     legacyDecisionId: "d_preview_safari",
   });
+}
+
+/**
+ * A ship ask for a project with a long name and a long release branch
+ * (fictional), labelled as src/team/runtime.ts labels it: the whole outcome
+ * on the button, a bounded copy only where 0.3.0 reads.
+ */
+function longLabelScene(engine: TeamEngine) {
+  const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+  const ask = engine.createAsk({
+    memberId: lead.id,
+    verb: "Approve",
+    title: "Ship the checkout relaunch",
+    unblocks: "Shipping the relaunch",
+    secondary: "Deny",
+    due: "2026-11-26T09:20:00Z",
+    options: [{ id: "approve", label: "Approve", effect: "Push the task's commits to the release branch. It can't be undone.", tier: "confirm", recommended: true }],
+    recommendedBecause: "its review approved it and nothing changed since",
+    scope: { actionClass: "ship", targets: ["t_relaunch"], members: [lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+  });
+  const labels = shipLabels(ask, [{
+    project: "Storefront checkout and pricing pages for the spring catalogue relaunch",
+    baseBranch: "release/2027-spring-catalogue-checkout-pricing-and-localisation",
+  }]);
+  if (labels) engine.putAsk(ask, labels);
 }
 
 /**

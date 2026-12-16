@@ -773,7 +773,7 @@ same record.
 | `unblocks` | What happens after the answer, in words and never an id (≤120 characters) |
 | `due` | A time or none; past it, the ask shows "overdue" |
 | `tier` | `contained` or `confirm`: the highest tier among its options |
-| `options` | Labelled choices, each with its effect and tier. Each label says its outcome in a few words ("Restart the staging API", not "Approve"); a ship ask's approving option is labelled by Harbormaster ("Ship to Web app main"). **Exactly one option is recommended** when a member asks through `team_create_ask` (the tool refuses anything else), with `recommendedBecause` |
+| `options` | Labelled choices, each with its effect and tier. Each label says its outcome in a few words ("Restart the staging API", not "Approve"); a ship ask's approving option is labelled by Harbormaster ("Ship to Web app main"). **Labels are kept whole:** a label longer than the 100 characters 0.3.0 reads keeps its whole text in `fullLabel` (up to 1,000 characters) and a word-bounded copy in `label` for 0.3.0; every surface, the confirm and the answer the lead or decision gets use the whole one. The same goes for `confirmLabel` (120) and `fullConfirmLabel`. **Exactly one option is recommended** when a member asks through `team_create_ask` (the tool refuses anything else), with `recommendedBecause` |
 | `recommendedBecause` | Why the asker recommends that option: the words after "because" on the card ("Recommended: Merge PR #126 into main because its independent review approved it") |
 | `chiefRecommends` | The chief's recommendation (`team_recommend`) on an ask whose asker recommended nothing, such as one raised before every ask had to: the card shows it instead, as the chief's. It never answers the ask |
 | `secondary` | The verb's secondary action (below) |
@@ -1249,7 +1249,9 @@ ship or merge in its hold is left to finish or refuse on its own.
 **A stopped sandbox is woken, not handed to the owner.** When a ship
 confirm opens (or confirms) and the task's commits can't be read because
 its sandbox is stopped, Harbormaster resumes it the way a ship would and
-reads once more: one resume per try, one at a time per sandbox. The tap
+reads once more: one resume per try, one at a time per sandbox. Only the
+wake is shared: tasks can share a sandbox (a Mac with a checkout per task),
+and each confirm always reads its own task's checkout. The tap
 that chose the option never waits for it; the confirm does, saying it
 may wake the sandbox first. Only if that fails does the ask stay
 `confirming` with the reason in plain words in place of the facts ("Couldn't
