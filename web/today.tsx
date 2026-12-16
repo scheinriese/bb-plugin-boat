@@ -764,7 +764,7 @@ function StartDecision({
       <Button
         type="button"
         size="sm"
-        className="col-start-2 h-[34px] shrink-0 justify-self-start rounded-lg bg-primary px-3 text-[14px] leading-[18px] text-primary-foreground hover:bg-primary/90 sm:h-[26px] sm:rounded-md sm:text-xs sm:leading-4"
+        className="boat-ask-action col-start-2 min-h-[34px] max-w-full shrink-0 justify-self-start rounded-lg bg-primary px-3 text-[14px] leading-[18px] text-primary-foreground hover:bg-primary/90 sm:min-h-[26px] sm:rounded-md sm:text-xs sm:leading-4"
         disabled={pending}
         onClick={choose}
       >

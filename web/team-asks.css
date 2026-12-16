@@ -266,13 +266,11 @@
   align-items: center;
   gap: 8px;
 }
-/* A label is never cut: a long one wraps to a second line inside its button,
-   and the button never grows past its row. */
+/* Sizes only: wrapping and the width bound are the one rule every ask action
+   shares (web/boat-ui.css). */
 .team-ask-tray .team-actions button,
 .team-ask-strip .team-actions button {
-  height: auto;
   min-height: 0;
-  max-width: 100%;
   padding: 5px 12px;
   border-radius: 6px;
   border: 1px solid transparent;
@@ -283,9 +281,6 @@
   color: var(--tt-ink);
   background: transparent;
   box-shadow: none;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: start;
 }
 /* Paper: the primary fill is 26 px (no border), a secondary 28 px with its border. */
 .team-ask-tray .team-actions button[data-kind="primary"],
@@ -778,17 +773,23 @@
     margin: 0;
   }
 }
-/* Buttons wrap instead of running off the row (a decision's long option). */
+/* Sizes only (a decision's long option wraps by the shared rule, web/boat-ui.css). */
 .team-page .team-ask[data-move] .team-actions button {
-  height: auto;
   min-height: 28px;
-  max-width: 100%;
   padding-top: 6px;
   padding-bottom: 6px;
   line-height: 16px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: start;
+}
+/* The Team page's other ask actions (the ask and confirm page, the board's
+   detail, Answered today) keep their 28 px as a minimum; a long label wraps. */
+.team-page .team-actions button {
+  min-height: 28px;
+  line-height: 16px;
+}
+/* Confirm again in bb under an answered row, never laid over it. */
+.team-page .team-ask > .team-reconfirm {
+  position: static;
+  margin: 6px 0 0 30px;
 }
 .team-page .team-ask[data-move] .team-ask-heading > div {
   min-width: 0;

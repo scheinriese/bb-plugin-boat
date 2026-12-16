@@ -62,3 +62,32 @@
   --primary: #e6e6e6;
   --primary-foreground: #141414;
 }
+
+/* One rule for every button that answers an ask or a decision, on every
+   surface: Team's tray, strip, Today (Your move and Answered today), the ask
+   and confirm page and the board's detail (everything inside .team-actions),
+   and Harbormaster's decision cards in the chat, on the overview, the
+   homepage and Today (.boat-ask-action). The label is never cut and the
+   button never grows past its container: a long label wraps inside it.
+   Unlayered, so it wins over the shared Button's nowrap and fixed height;
+   each surface keeps its own size as a minimum height and its padding. */
+.boat-ask-action,
+.team-actions button {
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.boat-ask-action > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.team-actions {
+  min-width: 0;
+  max-width: 100%;
+}

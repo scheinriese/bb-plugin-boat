@@ -296,9 +296,14 @@ test("rows whose buttons don't fit beside the title put them under it; the CSS l
   assert.match(wide, /\.team-page \.team-ask\[data-move\]:not\(\[data-actions="below"\]\) \{\s*grid-template-columns: minmax\(260px, 1fr\) auto;/);
   for (const media of css.match(/@media[^{]*\{[\s\S]*?\n\}/g) ?? [])
     assert.ok(!/\[data-move\]( > |\S* > )\.team-(actions|ask-heading)/.test(media), media);
-  const button = rule(".team-page .team-ask[data-move] .team-actions button");
+  // Buttons wrap and stay within the row by the rule every ask action shares.
+  const shared = readFileSync("web/boat-ui.css", "utf8");
+  const at2 = shared.indexOf(".boat-ask-action,\n.team-actions button {");
+  assert.ok(at2 >= 0, "the shared rule");
+  const button = shared.slice(at2, shared.indexOf("}", at2));
   for (const declaration of ["white-space: normal", "height: auto", "max-width: 100%", "text-align: start"])
     assert.ok(button.includes(declaration), declaration);
+  assert.match(rule(".team-page .team-ask[data-move] .team-actions button"), /min-height: 28px;/);
 });
 
 test("a confirming ask in Your move keeps the restated confirmation: Confirm waits for its token, Cancel goes back", async () => {

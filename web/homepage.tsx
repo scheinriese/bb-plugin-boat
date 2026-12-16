@@ -10,6 +10,7 @@ import {
 import { rpcContract, type DecisionDto, type TaskDto } from "../contract";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
 import { cardStatus, queueDelivery, recommendedOption } from "./cards-logic";
 import { decisionOutcome } from "../decision-choice";
 import { useBoard, useCloudAgentsNavigation, useOrchestrators, useOverview, useProjects, useRelay, useTask } from "./hooks";
@@ -124,7 +125,7 @@ function HomeDecision({decision,subline}:{decision:DecisionDto;subline:string}) 
       <span className="block truncate text-[13px] leading-4 text-[color:var(--boat-label)]">{label}</span>
       {subline && <span title={subline} className="block truncate text-xs leading-4 text-[color:var(--boat-faint)]">{subline}</span>}
     </button>
-    <Button size="sm" variant="outline" className={ACTION} disabled={pending} onClick={choose}><span title={option ? `Go with ${option}` : undefined} className="truncate">{pending?"Queued…":option?`Go with ${option}`:"Open"}</span></Button>
+    <Button size="sm" variant="outline" className={cn(ACTION,"boat-ask-action min-h-[26px]")} disabled={pending} onClick={choose}><span>{pending?"Queued…":option?`Go with ${option}`:"Open"}</span></Button>
   </div>;
 }
 

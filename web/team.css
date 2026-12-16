@@ -396,7 +396,7 @@
   }
   .team-actions button {
     font-size: 12px;
-    height: 28px;
+    min-height: 28px;
     border-radius: 6px;
     padding: 0 12px;
     gap: 6px;

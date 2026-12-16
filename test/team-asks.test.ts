@@ -881,16 +881,38 @@ test("a confirm button says the outcome, never Apply this action", () => {
   assert.doesNotMatch(tray, /Apply this action/);
 });
 
-test("action buttons wrap to a second line instead of cutting their label, in the tray and the strip", () => {
-  const css = readFileSync("web/team-asks.css", "utf8");
-  const start = css.indexOf(".team-ask-tray .team-actions button,\n.team-ask-strip .team-actions button {");
-  assert.ok(start >= 0);
-  const rule = css.slice(start, css.indexOf("}", start));
-  assert.match(rule, /white-space: normal;/);
-  assert.match(rule, /overflow-wrap: anywhere;/);
-  assert.match(rule, /max-width: 100%;/);
-  assert.doesNotMatch(rule, /text-overflow|nowrap/);
+test("every ask action shares one rule: a long label wraps and the button stays within its container, on every surface", () => {
+  // The rule: Team's ask actions (everything inside .team-actions: the tray,
+  // the strip, Today, the ask and confirm page, the board's detail) and
+  // Harbormaster's decision buttons (.boat-ask-action). Unlayered, so it wins
+  // over the shared Button's nowrap and fixed height.
+  const shared = readFileSync("web/boat-ui.css", "utf8");
+  const start = shared.indexOf(".boat-ask-action,\n.team-actions button {");
+  assert.ok(start >= 0, "one shared rule");
+  const rule = shared.slice(start, shared.indexOf("}", start));
+  for (const declaration of ["height: auto;", "min-width: 0;", "max-width: 100%;", "white-space: normal;", "overflow-wrap: anywhere;", "text-align: start;"])
+    assert.ok(rule.includes(declaration), declaration);
+  assert.doesNotMatch(shared.slice(0, start), /@layer/, "unlayered");
+  // No surface rule sets them back: no nowrap, ellipsis or fixed height on an ask action.
+  for (const file of ["web/team.css", "web/team-asks.css"]) {
+    const css = readFileSync(file, "utf8");
+    for (const [, selector, body] of css.matchAll(/([^{}]*\.team-actions[^{}]*button[^{}]*)\{([^}]*)\}/g)) {
+      assert.doesNotMatch(body, /white-space: nowrap|text-overflow/, `${file}: ${selector.trim()}`);
+      assert.doesNotMatch(body, /(^|[^-])height: \d/, `${file}: ${selector.trim()} sets a minimum, never a fixed height`);
+    }
+  }
+  // Harbormaster's own decision buttons ("Go with …") carry the shared class, never a truncating span.
+  for (const file of ["web/cards.tsx", "web/today.tsx", "web/homepage.tsx"]) {
+    const source = readFileSync(file, "utf8");
+    const buttons = [...source.matchAll(/Go with /g)].map((m) => source.slice(source.lastIndexOf("<Button", m.index), m.index));
+    assert.ok(buttons.length > 0, file);
+    for (const button of buttons) {
+      assert.match(button, /boat-ask-action/, `${file}: ${button.slice(0, 80)}`);
+      assert.doesNotMatch(button, /truncate/, `${file}: never cut`);
+    }
+  }
   // The strip's buttons move under the ask when they don't fit beside it.
+  const css = readFileSync("web/team-asks.css", "utf8");
   assert.match(css, /\.team-ask-strip \.team-actions \{[^}]*flex-wrap: wrap;[^}]*\}/);
   assert.doesNotMatch(css, /\.team-ask-strip \.team-actions \{[^}]*flex-wrap: nowrap;/);
   // No surface appends "…" to an option's label any more.
