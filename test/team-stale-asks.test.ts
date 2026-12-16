@@ -372,7 +372,13 @@ test("staleAskReason: a ship scope retires only when every task it names shipped
   assert.equal(staleAskReason(ask, facts), RETIRED_CLOSED);
   // Other classes, a merge (Review) ask, a held ship and an answered ask are left alone.
   assert.equal(staleAskReason({ ...ask, scope: { ...ask.scope!, actionClass: "external-send" } }, facts), null);
-  assert.equal(staleAskReason({ ...ask, taskId: "t_1" }, facts), null);
+  // A pull request's Review ask has no ship scope: its own task decides (mirror.ts).
+  assert.equal(staleAskReason({ ...ask, taskId: "t_1", scope: null }, facts), null);
+  // A ship ask that also names one of its tasks in taskId goes by all of them, like any ship ask.
+  assert.equal(staleAskReason({ ...ask, taskId: "t_1" }, facts), RETIRED_CLOSED);
+  states.t_2 = null;
+  assert.equal(staleAskReason({ ...ask, taskId: "t_1" }, facts), null, "t_2 still has work to ship, whatever taskId names");
+  states.t_2 = "closed";
   assert.equal(staleAskReason({ ...ask, after: { heldUntil: new Date(now).toISOString() } } as Ask, facts), null);
   assert.equal(staleAskReason({ ...ask, state: "answered" }, facts), null);
   // Without the fact (older callers), nothing changes.

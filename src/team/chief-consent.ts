@@ -544,7 +544,8 @@ function resolveShipAsks(runtime: Runtime, engine: TeamEngine, ctx: ConsentConte
   for (const item of items) if (item.consent && (item.outcome === "shipped" || item.outcome === "merged")) approved.set(item.id, engine.store.get("approval", item.consent));
   if (approved.size === 0) return;
   for (const ask of engine.store.list("ask")) {
-    if (!["open", "confirming"].includes(ask.state) || ask.scope?.actionClass !== SHIP_ACTION || ask.taskId) continue;
+    // Every ship ask, whether or not it also names one of its targets in taskId.
+    if (!["open", "confirming"].includes(ask.state) || ask.scope?.actionClass !== SHIP_ACTION) continue;
     const covering = ask.scope.targets.map((target) => approved.get(target));
     if (covering.every((approval): approval is OwnerApproval => approval !== undefined)) engine.answerFromApprovals(ask.id, covering);
   }

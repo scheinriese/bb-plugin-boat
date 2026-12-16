@@ -527,6 +527,43 @@ test("a ship ask named in the chief's chat ships its task through the reviewed p
   assert.deepEqual(e.shipsOf("t_one").at(-1)?.targets, [{ path: pathOf("t_one"), baseBranch: "main", expect: { head: HEAD_A, base: BASE } }]);
 });
 
+test("ship asks that name their task in taskId too are ship asks in the chief's chat: answered, shipped, resolved and denied like any", async (t) => {
+  const e = await setup(t);
+  for (const [id, reviewId] of [["t_one", "t_rev1"], ["t_two", "t_rev2"], ["t_three", "t_rev3"]]) {
+    await e.task(id);
+    await e.review(id, reviewId);
+  }
+  await e.task("t_four");
+  const shipAsk = (title: string, targets: string[]) =>
+    e.engine.createAsk({
+      memberId: e.lead.id, taskId: targets[0], verb: "Approve", title, unblocks: "Shipping it", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+      scope: { actionClass: "ship", targets, members: [e.lead.id], uses: targets.length, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+    });
+  // Named by its id: its one task ships through the reviewed path, and the ask is answered.
+  const one = shipAsk("Ship t_one", ["t_one"]);
+  assert.equal(one.taskId, "t_one");
+  e.says(CHIEF, `Approve ${one.id}`);
+  const named = await e.approve({ action: "answer", ask_id: one.id, quote: `Approve ${one.id}` });
+  assert.deepEqual(named.result?.items.map((item) => [item.id, item.outcome]), [[one.id, "answered"], ["t_one", "shipped"]], named.text);
+  assert.equal(e.engine.store.get("ask", one.id).answer?.provenance, "owner words");
+  assert.equal(e.engine.store.list("grant").length, 0, "no grant: the approval binds the reviewed head");
+  // Over two tasks, naming one in taskId: naming both tasks ships them and answers it.
+  const both = shipAsk("Ship t_two and t_three", ["t_two", "t_three"]);
+  e.says(CHIEF, "Ship t_two and t_three");
+  const shipped = await e.approve({ action: "ship", targets: ["t_two", "t_three"], quote: "Ship t_two and t_three", keep_open: true });
+  assert.deepEqual(shipped.result?.items.map((item) => item.outcome), ["shipped", "shipped"], shipped.text);
+  const after = e.engine.store.get("ask", both.id);
+  assert.deepEqual([after.state, after.answer?.option, after.answer?.provenance], ["answered", "approve", "owner words"]);
+  // Its Deny, said in the chief's chat, answers it: it isn't refused as a pull request's Review ask.
+  const four = shipAsk("Ship t_four", ["t_four"]);
+  e.says(CHIEF, `Answer ${four.id} with Deny`);
+  const denied = await e.approve({ action: "answer", ask_id: four.id, option: "secondary", quote: `Answer ${four.id} with Deny` });
+  assert.equal(denied.error, false, denied.text);
+  assert.deepEqual([e.engine.store.get("ask", four.id).state, e.engine.store.get("ask", four.id).answer?.option], ["answered", "secondary"]);
+  assert.equal(e.shipsOf("t_four").length, 0);
+});
+
 test("throwing work away is never approved in the chief's chat: discard is refused, and the lead's chat or the overview does it", async (t) => {
   const e = await setup(t);
   await e.task("t_one");

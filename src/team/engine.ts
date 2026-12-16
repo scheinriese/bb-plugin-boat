@@ -1116,7 +1116,8 @@ export class TeamEngine {
     if (!fromChiefChat(consent)) throw new Error(NOT_OWNER);
     return this.store.transaction(() => {
       const a = this.store.get("ask", input.askId);
-      if (a.taskId)
+      // Only a pull request's Review ask: a ship ask may name its task too.
+      if (isMergeAsk(a))
         throw new Error("A pull request's Review ask merges through Harbormaster's Merge: the chief merges it when the owner names the task (\"Ship <task id>\")");
       if (a.revision !== input.revision || !["open", "confirming"].includes(a.state))
         return { ask: a, message: this.stale(a, input.revision) ?? "This ask changed; check it again" };

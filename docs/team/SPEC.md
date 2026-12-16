@@ -1197,7 +1197,11 @@ its scope's targets, never just the one in `taskId`:
   Your move) only once every target's work is done.
 - **Your move:** it stands in for every target's Ship row.
 - **Still open:** Team's sync never closes it because the task in `taskId`
-  is done or ran a new turn. Those rules are for a Review ask.
+  is done or ran a new turn. Those rules are for a Review ask. It's retired
+  once all its targets shipped or closed, like any ship ask.
+- **In the chief's chat (§5.13):** `team_owner_approve` treats it as a ship
+  ask too. Its id ships its one task through the owner's approvals. Naming
+  every task answers it, and its Deny or Not now answers it.
 
 **Bound to a head, per use.** Right before the push, inside the sandbox
 claim, the plugin reads the sandbox's HEAD for every repo the ship lands

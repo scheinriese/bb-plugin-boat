@@ -432,10 +432,11 @@ test("a ship ask over two tasks that names one in taskId waits until both ship; 
   assert.ok(stripModel(state, ask.threadId!, Date.now()), "and in the lead's strip");
   assert.ok(state.yourMove.some((row) => row.askId === ask.id), "and in Your move");
   assert.ok(!state.yourMove.some((row) => row.kind === "ship" && row.taskId === footer.id), "the footer still shows once, as this ask");
-  // The other one ships: now its work is done.
+  // The other one ships: every target's work is on the base, so Team retires it with its reason.
   e.env.store.addEvent(footer.id, "shipped", "Shipped 7b1d0e2 to main");
   state = await read();
-  assert.deepEqual(state.finishedAsks, [ask.id]);
+  const retired = e.engine.store.get("ask", ask.id);
+  assert.deepEqual([retired.state, retired.closedReason], ["superseded", RETIRED_SHIPPED]);
   assert.ok(!(trayModel(state, Date.now())?.rows ?? []).some((a) => a.id === ask.id), "gone from the tray");
   assert.ok(!state.yourMove.some((row) => row.askId === ask.id), "and from Your move");
 });
