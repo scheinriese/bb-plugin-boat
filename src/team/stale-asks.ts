@@ -90,9 +90,10 @@ export function staleAskReason(ask: Ask, facts: StaleAskFacts): string | null {
   const scope = ask.scope;
   if (!scope || ask.after.heldUntil) return null;
   if (!WAITING.includes(ask.state) && !needsReconfirm(ask, facts.grants)) return null;
-  if (scope.actionClass === SHIP_ACTION && !ask.taskId && scope.targets.some((target) => !facts.task(target))) return RETIRED_REPO_WIDE;
+  // A ship ask goes by its targets, whether or not it also names one in taskId.
+  if (scope.actionClass === SHIP_ACTION && scope.targets.some((target) => !facts.task(target))) return RETIRED_REPO_WIDE;
   // Every task it names already has its work on the base (or was closed): no answer leaves anything to ship.
-  if (scope.actionClass === SHIP_ACTION && !ask.taskId && facts.delivered) {
+  if (scope.actionClass === SHIP_ACTION && facts.delivered) {
     const states = scope.targets.map((target) => facts.delivered!(target));
     if (states.every((state) => state !== null)) return states.every((state) => state === "shipped") ? RETIRED_SHIPPED : RETIRED_CLOSED;
   }

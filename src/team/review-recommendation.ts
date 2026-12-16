@@ -109,7 +109,7 @@ export function staleRecommendations(
   facts: (taskId: string) => Pick<Task, "status" | "finishedAt"> | null,
 ): string[] {
   return asks
-    .filter((ask) => (ask.state === "open" || ask.state === "confirming") && !ask.taskId && ask.scope?.actionClass === "ship")
+    .filter((ask) => (ask.state === "open" || ask.state === "confirming") && ask.scope?.actionClass === "ship")
     .filter((ask) =>
       ask.scope!.targets.some((id) => {
         const task = facts(id);

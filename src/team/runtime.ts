@@ -9,6 +9,8 @@ import {
   teamRpcContract,
   assignmentInputSchema,
   askToolInputSchema,
+  isMergeAsk,
+  isShipScopeAsk,
   resultSchema,
   type Ask,
 } from "../../contract-team.ts";
@@ -489,8 +491,10 @@ export function createTeamRuntime(runtime: Runtime) {
           option: input.option,
         }),
       );
+      // A Review ask's Send back: the task isn't ready any more. A ship ask's
+      // Deny leaves its task as it is, as it does for one without a taskId.
       if (
-        result.ask.taskId &&
+        isMergeAsk(result.ask) &&
         result.ask.state === "answered" &&
         result.ask.answer?.option === "secondary"
       )
@@ -580,8 +584,11 @@ export function createTeamRuntime(runtime: Runtime) {
       return { ok: true as const };
     },
   });
-  /** A ship ask waiting for its confirm (Review asks for pull requests use the merge form). */
-  const shipConfirm = (ask: Ask) => ask.scope?.actionClass === SHIP_ACTION && ask.state === "confirming" && !ask.taskId;
+  /**
+   * A ship ask waiting for its confirm, whether or not it names its task in
+   * taskId (Review asks for pull requests use the merge form).
+   */
+  const shipConfirm = (ask: Ask) => isShipScopeAsk(ask) && ask.state === "confirming";
   /**
    * Record the plugin-read ship facts on a confirm that has none yet. An ask
    * no answer could make usable is retired instead (stale-asks.ts), so its
@@ -744,6 +751,14 @@ export function createTeamRuntime(runtime: Runtime) {
           if (!task || !asker.homeThreadId || task.orchestratorThreadId !== asker.homeThreadId)
             throw new Error(`A ship ask names tasks ${asker === m ? "you run" : "that lead runs"} from ${asker === m ? "your" : "its"} home chat, and ${target} isn't one`);
         }
+      // Any other ask that names its task is a pull request review: the owner's
+      // tray opens the Merge form for it (isMergeAsk). A task that delivers by
+      // push has no pull request to merge, so only a ship ask names one.
+      if (v.taskId && !isShipScopeAsk(v)) {
+        const task = service.store.get(v.taskId);
+        if (!task || task.delivery !== "pr" || task.role === "review")
+          throw new Error(`taskId is for a pull request review, and ${v.taskId} has no pull request. Leave taskId out; to ship it, scope the ask to ship with ${v.taskId} as its target.`);
+      }
       if (v.threadId !== null && !askThreads(asker.id).has(v.threadId))
         throw new Error(`An ask shows in ${asker === m ? "your" : "that lead's"} home chat or a chat ${asker === m ? "you own" : "it owns"} work in, and ${v.threadId} is neither. Leave threadId out to use the home chat.`);
       let result = engine.createAsk({ ...v, ...shipLabels(v, shipTargets(v.scope?.actionClass === SHIP_ACTION ? v.scope.targets : [])) });

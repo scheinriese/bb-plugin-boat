@@ -6,6 +6,7 @@ import {
   assignmentInputSchema,
   askInputSchema,
   becauseText,
+  isMergeAsk,
   optionLabel,
   splitLongLabels,
   resultSchema,
@@ -1308,7 +1309,7 @@ export class TeamEngine {
       const ask = this.store.get("ask", askId);
       if (ask.state !== "confirming" || ask.revision !== revision)
         throw new Error("This ask changed; review it again");
-      if (ask.taskId) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
+      if (isMergeAsk(ask)) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
       const token = id("ct_"),
         expiresAt = new Date(Date.parse(ask.updatedAt) + 120000).toISOString();
       this.store
@@ -1328,7 +1329,7 @@ export class TeamEngine {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
-      if (a.taskId) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
+      if (isMergeAsk(a)) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
       assertOwnerConsent(consent, {
         kind: "ask",
         askId,
@@ -1413,7 +1414,7 @@ export class TeamEngine {
     this.requireEnabled();
     return this.store.transaction(() => {
       const ask = this.store.get("ask", askId);
-      if (!ask.taskId || ask.state !== "confirming" || ask.revision !== revision || ask.answer?.option !== "merge")
+      if (!isMergeAsk(ask) || ask.state !== "confirming" || ask.revision !== revision || ask.answer?.option !== "merge")
         throw new Error("This ask changed; review the merge again");
       assertOwnerConsent(consent, { kind: "task", taskId: ask.taskId, action: "merge", requestId });
       return this.apply(ask, { ...ask.answer, at: this.at(), consent });
@@ -1542,7 +1543,7 @@ export class TeamEngine {
   /** Ship and merge holds left from before a reload (a held send's hold outlives one by design). */
   endOrphanedHolds() {
     for (const a of this.store.list("ask"))
-      if (a.after.heldUntil && (a.taskId || a.scope?.actionClass === "ship")) {
+      if (a.after.heldUntil && (isMergeAsk(a) || a.scope?.actionClass === "ship")) {
         this.store.event(a.id, "hold-ended", "Harbormaster", this.at(), { heldUntil: a.after.heldUntil, reason: "the plugin restarted" });
         this.putAsk(a, { after: { ...a.after, heldUntil: null } });
       }
@@ -1566,7 +1567,7 @@ export class TeamEngine {
       const a = this.store.get("ask", askId);
       const held = a.revision === revision && !!a.after.heldUntil;
       // A merge from a Team ask, waiting out its hold before it runs.
-      if (held && a.taskId && a.state === "confirming") {
+      if (held && isMergeAsk(a) && a.state === "confirming") {
         this.store.event(a.id, "merge-cancelled", "user", this.at(), { revision: a.revision });
         return this.putAsk(a, { state: "open", answer: null, after: { ...a.after, heldUntil: null } });
       }
@@ -1624,7 +1625,7 @@ export class TeamEngine {
         .get(a.id) as { expires_at: string } | undefined;
       if (
         (row?.expires_at ??
-          new Date(Date.parse(a.updatedAt) + (a.taskId ? 10 * 60000 : 120000)).toISOString()) <= this.at()
+          new Date(Date.parse(a.updatedAt) + (isMergeAsk(a) ? 10 * 60000 : 120000)).toISOString()) <= this.at()
       )
         this.putAsk(a, { state: "open", answer: null });
     }
@@ -1771,7 +1772,7 @@ export class TeamEngine {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
-      if (a.taskId) throw new Error("Harbormaster verifies the merge outcome");
+      if (isMergeAsk(a)) throw new Error("Harbormaster verifies the merge outcome");
       if (a.memberId !== memberId || !evidence.trim())
         throw new Error("Effect evidence and the asking member are required");
       if (

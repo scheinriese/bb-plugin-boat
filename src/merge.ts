@@ -8,6 +8,7 @@ import type { Runtime } from "./runtime.ts";
 import type { Task } from "./store.ts";
 import { registerOwnerRpc } from "./owner-consent.ts";
 import { waitOut } from "./team/consent.ts";
+import { isMergeAsk } from "../contract-team.ts";
 
 /**
  * Merge a task's pull request at exactly `facts.head` (gh's
@@ -78,8 +79,9 @@ export function registerMergeRpc(runtime: Runtime): void {
         const engine = team.engine;
         let ask = input.teamAsk
           ? engine.store.get("ask", input.teamAsk.id)
-          : engine.store.list("ask").find((a) => a.taskId === input.id && ["open", "confirming"].includes(a.state));
-        if (input.teamAsk && (!ask || ask.taskId !== input.id || ask.revision !== input.teamAsk.revision || !["open", "confirming"].includes(ask.state)))
+          : engine.store.list("ask").find((a) => isMergeAsk(a) && a.taskId === input.id && ["open", "confirming"].includes(a.state));
+        // Only a Review ask confirms in the Merge form: a ship ask names its task too.
+        if (input.teamAsk && (!ask || !isMergeAsk(ask) || ask.taskId !== input.id || ask.revision !== input.teamAsk.revision || !["open", "confirming"].includes(ask.state)))
           throw new TaskError("This ask changed; review the merge again.", "merge_approval_stale");
         if (ask) {
           if (ask.state === "open") ask = engine.answer({ askId: ask.id, revision: ask.revision, option: "merge", text: "", surface: input.from === "chat" ? "strip" : "today" }, owner.consent({ kind: "ask", askId: ask.id, revision: ask.revision, option: "merge" })).ask;

@@ -313,6 +313,22 @@ export const askSchema = askInputSchema.extend({
   updatedAt: z.string(),
 });
 export type Ask = z.infer<typeof askSchema>;
+/**
+ * A ship ask: the owner's approval for the ship guard (a `ship` scope). It
+ * may name its task in `taskId` too, and still ships through its own confirm.
+ */
+export const isShipScopeAsk = (ask: Pick<Ask, "scope">) =>
+  ask.scope?.actionClass === "ship";
+/**
+ * A Review ask for a task's pull request: the owner confirms it in
+ * Harbormaster's Merge form, never in the ask's own confirm. Route by the
+ * ask's kind, never by `taskId` alone: a ship ask names its task too. An ask
+ * only names a task with no pull request when it ships it (team_create_ask
+ * refuses the rest).
+ */
+export const isMergeAsk = <A extends Pick<Ask, "taskId" | "scope">>(
+  ask: A,
+): ask is A & { taskId: string } => !!ask.taskId && !isShipScopeAsk(ask);
 export const grantSchema = scopeSchema.extend({
   id: z.string(),
   askId: z.string(),

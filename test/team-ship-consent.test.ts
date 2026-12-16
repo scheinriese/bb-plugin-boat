@@ -247,3 +247,42 @@ test("Team on: a ship refused before its use records no failure", async (t) => {
   assert.equal(grant.usesLeft, 1);
   assert.equal((await e.state()).asks.find((a) => a.id === ask.id)!.after.failure, null);
 });
+
+test("Team on: a ship ask that names its push task (taskId) ships from the tray like any ship ask; it never becomes a merge", async (t) => {
+  const e = await setup(t);
+  // The lead names the task twice: as the ship's target and as taskId.
+  const created = await e.harness.callAgentTool("team_create_ask", { ...e.ask(e.lead.id), taskId: e.task.id }, { threadId: "thr_orch" });
+  const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  assert.equal(ask.taskId, e.task.id);
+  // The tray's tap: the ship confirm, with the commits Harbormaster read.
+  const chosen = ((await e.harness.callRpc("answerAsk", { askId: ask.id, revision: ask.revision, option: "approve", surface: "tray" })) as { ask: Ask; message: string }).ask;
+  assert.equal(chosen.state, "confirming");
+  assert.equal(chosen.work?.[0]?.taskId, e.task.id, "the ship facts are read for its confirm");
+  // The Merge form refuses it: it's a ship, not a pull request review.
+  await assert.rejects(
+    () => e.harness.callRpc("requestMerge", { id: e.task.id, from: "page", teamAsk: { id: ask.id, revision: chosen.revision } }),
+    /review the merge again/,
+  );
+  assert.equal((await e.state()).asks.find((a) => a.id === ask.id)!.state, "confirming", "the ship confirm is still open");
+  const { confirmToken } = (await e.harness.callRpc("openAskConfirm", { askId: ask.id, revision: chosen.revision })) as { confirmToken: string };
+  const confirmed = (await e.harness.callRpc("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken })) as Ask;
+  assert.equal(confirmed.state, "answered");
+  // The lead ships under the grant, and the ask records the effect.
+  const shipped = await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" });
+  assert.match(e.text(shipped), /Shipped 2 commits to master \(abcdef1\)/);
+  const [grant] = await e.grants(ask.id);
+  assert.equal(grant.usesLeft, 0);
+  const after = (await e.state()).asks.find((a) => a.id === ask.id)!;
+  assert.equal(after.state, "answered");
+  assert.ok(after.after.ranAt, "the ship is recorded on the ask, not left for a merge check");
+});
+
+test("Team on: only a ship ask names a task with no pull request; any other ask is a pull request review", async (t) => {
+  const e = await setup(t);
+  const review = {
+    memberId: e.lead.id, taskId: e.task.id, verb: "Review", title: "Review the sticky header", unblocks: "Shipping the sticky header", secondary: "Send back",
+    options: [{ id: "merge", label: "Merge", effect: "Merge the pull request", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
+  };
+  assert.match(e.text(await e.harness.callAgentTool("team_create_ask", review, { threadId: "thr_orch" })), /taskId is for a pull request review, and t_[0-9a-f]+ has no pull request/);
+  assert.equal((await e.state()).asks.filter((a) => a.taskId === e.task.id).length, 0);
+});
