@@ -24,7 +24,8 @@ import { TeamStore } from "./store.ts";
 import { collectYourMove } from "./your-move.ts";
 import { core, CONSENT } from "./instructions.ts";
 import { assertOwnerConsent, NOT_OWNER } from "../owner-consent.ts";
-import { answerSource, grantConsented, type OwnerConsent } from "../../contract-consent.ts";
+import { answerSource, fromChiefChat, grantConsented, type OwnerConsent } from "../../contract-consent.ts";
+import type { OwnerApproval } from "../../contract-team.ts";
 /** Answers relabelled from "unverified tap" when the code path proves the UI handler. */
 const UI_SURFACES = ["today", "tray", "strip", "board", "confirm-view"];
 const id = (prefix: string) => prefix + randomBytes(8).toString("hex");
@@ -1060,6 +1061,153 @@ export class TeamEngine {
         message: a.verb === "Do" ? "Checking the effect" : "Answered",
       };
     });
+  }
+  /**
+   * The owner's answer said in the chief's chat (team_owner_approve,
+   * docs/team/SPEC.md §5.13): their own message named this ask and this
+   * option, so it is both the tap and the confirm. `consent` is the record
+   * minted from that message for exactly this ask, revision and option. An
+   * ask already waiting for its confirm in bb takes the same option only. A
+   * ship ask's approval never becomes a grant here: it ships through the
+   * owner's approvals, bound to reviewed heads (answerFromApprovals).
+   */
+  answerFromChief(
+    input: { askId: string; revision: number; option: string },
+    consent: OwnerConsent,
+  ) {
+    this.requireEnabled();
+    this.expireConfirmations();
+    assertOwnerConsent(consent, { kind: "ask", askId: input.askId, revision: input.revision, option: input.option });
+    if (!fromChiefChat(consent)) throw new Error(NOT_OWNER);
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", input.askId);
+      if (a.taskId)
+        throw new Error("A pull request's Review ask merges through Harbormaster's Merge: the chief merges it when the owner names the task (\"Ship <task id>\")");
+      if (a.revision !== input.revision || !["open", "confirming"].includes(a.state))
+        return { ask: a, message: this.stale(a, input.revision) ?? "This ask changed; check it again" };
+      const option = a.options.find((o) => o.id === input.option);
+      if (!option) throw new Error("Choose one of this ask's options");
+      if (a.scope?.actionClass === "ship" && option.action === "answer")
+        throw new Error("A ship ask approved in the chief's chat ships through the owner's approvals, each bound to its reviewed head");
+      if (a.state === "confirming" && a.answer?.option !== option.id)
+        throw new Error("This ask is waiting for the owner's confirm of another option in bb");
+      if (option.action === "defer")
+        return {
+          ask: this.putAsk(a, { state: "open", answer: null, deferredUntil: new Date(this.now().getTime() + 86400000).toISOString() }),
+          message: "Not now",
+        };
+      const answer = { option: option.id, text: "", at: this.at(), surface: "chief-chat", provenance: "owner words" as const, consent };
+      this.store.event(a.id, "answered-in-chief-chat", "user", this.at(), { consent: consent.id, words: consent.words });
+      return {
+        ask: this.apply(a, answer),
+        message: a.verb === "Do" ? "Checking the effect" : "Answered",
+      };
+    });
+  }
+  /**
+   * A ship ask the owner approved in the chief's chat: named there ("Approve
+   * k_…"), or raised by a lead for work the owner already approved there (the
+   * same tasks, at the heads those approvals are bound to, which the caller
+   * checked). Answered with no new tap. It makes no grant: boat_ship accepts
+   * the approvals themselves, which bind each ship to its reviewed head.
+   */
+  answerFromApprovals(askId: string, approvals: OwnerApproval[]) {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      const option = a.options.find((o) => o.action === "answer" && o.tier === "confirm") ?? a.options.find((o) => o.action === "answer");
+      if (!["open", "confirming"].includes(a.state) || !option || approvals.length === 0) return a;
+      this.store.event(a.id, "approved-in-chief-chat", "Harbormaster", this.at(), { approvals: approvals.map((p) => p.id) });
+      return this.putAsk(a, {
+        state: "answered",
+        answer: { option: option.id, text: "", at: this.at(), surface: "chief-chat", provenance: "owner words", consent: approvals[0]!.consent },
+      });
+    });
+  }
+  /**
+   * Keep an approval the owner said in the chief's chat (team_owner_approve
+   * only). `consent` must be the record just minted from their message; an
+   * older live approval for the same task and action gives way to it.
+   */
+  recordApproval(consent: OwnerConsent, batch: boolean, ttlMs: number): OwnerApproval {
+    this.requireEnabled();
+    assertOwnerConsent(consent, consent.subject);
+    if (!fromChiefChat(consent)) throw new Error(NOT_OWNER);
+    return this.store.transaction(() => {
+      const at = this.at();
+      const subject = consent.subject;
+      // Each message of the owner's approves each task's action once.
+      const same = (old: OwnerApproval) =>
+        old.consent.words?.threadId === consent.words!.threadId &&
+        old.consent.words?.messageId === consent.words!.messageId &&
+        old.consent.subject.kind === subject.kind &&
+        "taskId" in old.consent.subject &&
+        "taskId" in subject &&
+        old.consent.subject.taskId === subject.taskId;
+      if (this.store.list("approval").some((old) => old.status === "used" && same(old)))
+        throw new Error("That message of the owner's already approved this once; only a new message of theirs approves it again");
+      if ("taskId" in subject)
+        for (const old of this.store.list("approval"))
+          if (old.status === "active" && old.consent.subject.kind === subject.kind && "taskId" in old.consent.subject && old.consent.subject.taskId === subject.taskId)
+            this.store.put("approval", { ...old, status: "void", outcome: "A newer approval replaced it", revision: old.revision + 1, updatedAt: at }, old.revision);
+      const approval = this.store.put("approval", {
+        id: consent.id,
+        consent,
+        batch,
+        status: "active",
+        expiresAt: new Date(this.now().getTime() + ttlMs).toISOString(),
+        usedAt: null,
+        outcome: null,
+        revision: 0,
+        createdAt: at,
+        updatedAt: at,
+      });
+      this.store.event(approval.id, "approved-in-chief-chat", "user", at, { subject, words: consent.words, batch });
+      this.changed();
+      return approval;
+    });
+  }
+  /** The live approval said in the chief's chat for this task and action, if any (newest first). */
+  liveApproval(kind: "ship" | "merge" | "discard", taskId: string): OwnerApproval | null {
+    if (!this.enabled()) return null;
+    const now = this.now().getTime();
+    return (
+      this.store
+        .list("approval")
+        .filter((p) => p.status === "active" && Date.parse(p.expiresAt) > now && p.consent.subject.kind === kind && "taskId" in p.consent.subject && p.consent.subject.taskId === taskId)
+        .at(-1) ?? null
+    );
+  }
+  /** Why this approval can't be used now, or null. */
+  approvalProblem(id: string): string | null {
+    if (!this.enabled()) return "Team is off";
+    const p = this.store.list("approval").find((x) => x.id === id);
+    if (!p) return "the owner's approval is gone";
+    if (p.status === "used") return "the owner's approval in the chief's chat was already used";
+    if (p.status !== "active") return "the owner's approval in the chief's chat was replaced or withdrawn";
+    if (!(Date.parse(p.expiresAt) > this.now().getTime())) return "the owner's approval in the chief's chat expired";
+    return null;
+  }
+  /** Spend an approval once, right before its action; throws if it isn't live. */
+  spendApproval(id: string): OwnerApproval {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const problem = this.approvalProblem(id);
+      if (problem) throw new Error(problem[0]!.toUpperCase() + problem.slice(1));
+      const p = this.store.get("approval", id);
+      const at = this.at();
+      this.store.event(p.id, "approval-used", "Harbormaster", at, {});
+      return this.store.put("approval", { ...p, status: "used", usedAt: at, revision: p.revision + 1, updatedAt: at }, p.revision);
+    });
+  }
+  /** Note what became of an approval (shipped, refused, failed). */
+  settleApproval(id: string, outcome: string) {
+    if (!this.enabled()) return;
+    this.store.transaction(() => {
+      const p = this.store.list("approval").find((x) => x.id === id);
+      if (p) this.store.put("approval", { ...p, outcome: outcome.slice(0, 600), revision: p.revision + 1, updatedAt: this.at() }, p.revision);
+    });
+    this.changed();
   }
   openConfirm(askId: string, revision: number) {
     this.requireEnabled();

@@ -7,6 +7,7 @@ import {
   grantSchema,
   receiptSchema,
   incidentSchema,
+  ownerApprovalSchema,
 } from "../../contract-team.ts";
 
 // Append-only migration: no existing table or setting changes. JSON payloads are
@@ -28,6 +29,7 @@ const schemas = {
   grant: grantSchema,
   receipt: receiptSchema,
   incident: incidentSchema,
+  approval: ownerApprovalSchema,
 };
 type Records = { [K in keyof typeof schemas]: z.infer<(typeof schemas)[K]> };
 export class TeamStore {

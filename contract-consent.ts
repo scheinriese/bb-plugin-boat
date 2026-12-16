@@ -1,21 +1,48 @@
 import { z } from "zod";
 
+/** One repository's head as the plugin read it (contract-team.ts repoHeadSchema; repeated here, which that module imports). */
+const boundHeadSchema = z.object({ path: z.string(), head: z.string(), base: z.string(), branch: z.string(), commits: z.number().int().nonnegative() });
+
+/** What a chief-chat consent's provenance says, wherever it's shown. */
+export const CHIEF_CHAT_PROVENANCE = "owner words in chief chat";
+
 /**
- * The owner's OK to one guarded action (docs/team/SPEC.md §5.11). One record
- * type for every path: the overview's and Today's Ship and Merge, a Team
- * ask's tap and confirm, and an answer to a Harbormaster decision. The ship
- * and merge guards and team_grant_use all read it.
+ * The owner's own message in the chief's home chat, as the plugin read it
+ * from bb (src/team/chief-consent.ts): the chat, bb's id for the message,
+ * the message verbatim and when they wrote it. Never an agent's words.
+ */
+export const ownerWordsSchema = z.object({
+  provenance: z.literal(CHIEF_CHAT_PROVENANCE),
+  threadId: z.string(),
+  messageId: z.string(),
+  quote: z.string(),
+  writtenAt: z.string(),
+});
+export type OwnerWordsRecord = z.infer<typeof ownerWordsSchema>;
+
+/**
+ * The owner's OK to one guarded action (docs/team/SPEC.md §5.11, §5.13). One
+ * record type for every path: the overview's and Today's Ship and Merge, a
+ * Team ask's tap and confirm, an answer to a Harbormaster decision, and the
+ * owner's own words in the chief's chat. The ship and merge guards and
+ * team_grant_use all read it.
  *
- * The plugin makes one only inside a UI RPC handler (src/owner-consent.ts),
- * the channel bb's app calls when the owner taps or clicks, on the desktop or
- * the phone. Agent tools never get one. It names exactly what the owner chose:
- * an ask at one revision and option, one task's ship or merge request, or
- * one decision's answer.
+ * Two channels make one, and nothing else (src/owner-consent.ts):
+ * - bb-ui: inside a UI RPC handler, the channel bb's app calls when the
+ *   owner taps or clicks, on the desktop or the phone;
+ * - chief-chat: team_owner_approve, only after the plugin read the owner's
+ *   own typed turn in the chief's current home chat and found its whole
+ *   message to be a command naming this item (`words` keeps it).
+ * Agent-written text never makes one: no relay, quote, tool output or
+ * another member's message. It names exactly what the owner chose: an ask
+ * at one revision and option, one task's ship or merge request, one
+ * decision's answer, or (chief-chat) one task's ship or merge bound to the
+ * head its approving review recorded, or one task's discard.
  */
 export const ownerConsentSchema = z.object({
   id: z.string(),
-  channel: z.literal("bb-ui"),
-  /** The UI RPC method that made it. */
+  channel: z.enum(["bb-ui", "chief-chat"]),
+  /** The UI RPC method or agent tool that made it. */
   via: z.string(),
   subject: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("ask"), askId: z.string(), revision: z.number().int(), option: z.string() }),
@@ -26,16 +53,32 @@ export const ownerConsentSchema = z.object({
     // can't tell its app from a CLI client (docs/team/SPEC.md §5.12).
     /** Undo of one automatic ship (a revert commit or a revert pull request). */
     z.object({ kind: z.literal("undo"), auditId: z.string() }),
+    /** chief-chat: ship one task, bound to the review that approved it and the head that review recorded. */
+    z.object({ kind: z.literal("ship"), taskId: z.string(), reviewId: z.string(), heads: z.array(boundHeadSchema).min(1) }),
+    /** chief-chat: merge one task's pull request at the head its approving review recorded. */
+    z.object({ kind: z.literal("merge"), taskId: z.string(), reviewId: z.string(), prUrl: z.string(), head: z.string(), base: z.string() }),
+    /** chief-chat: throw away one task's unshipped work, as of its latest turn. */
+    z.object({ kind: z.literal("discard"), taskId: z.string(), turns: z.number().int() }),
   ]),
   at: z.string(),
+  /** chief-chat: the owner's message (null for a tap). */
+  words: ownerWordsSchema.nullable().default(null),
 });
 export type OwnerConsent = z.infer<typeof ownerConsentSchema>;
 export type ConsentSubject = OwnerConsent["subject"];
 
-/** A grant counts only with the owner's consent from bb's UI, for its own ask. */
+/** The owner's own words in the chief's chat, with the message they came from. */
+export const fromChiefChat = (consent: OwnerConsent | null | undefined): consent is OwnerConsent & { words: OwnerWordsRecord } =>
+  consent?.channel === "chief-chat" && consent.words !== null && consent.words !== undefined;
+
+/**
+ * A grant counts only with the owner's consent for its own ask: a tap in
+ * bb's UI, or their own words in the chief's chat naming that ask.
+ */
 export function grantConsented(grant: { askId: string; consent?: OwnerConsent | null }): boolean {
   const consent = grant.consent;
-  return consent?.channel === "bb-ui" && consent.subject.kind === "ask" && consent.subject.askId === grant.askId;
+  if (!consent || consent.subject.kind !== "ask" || consent.subject.askId !== grant.askId) return false;
+  return consent.channel === "bb-ui" || fromChiefChat(consent);
 }
 
 /**
@@ -58,6 +101,7 @@ export function needsReconfirm(
 export function answerSource(answer: { provenance: string; consent?: OwnerConsent | null } | null | undefined): string | null {
   if (!answer) return null;
   const consent = answer.consent;
+  if (answer.provenance === "owner words" || fromChiefChat(consent)) return "Said in the chief's chat";
   // A confirm step: the tray's confirm, or Harbormaster's Ship or Merge form.
   if (consent?.channel === "bb-ui" && (/confirm/i.test(consent.via) || consent.subject.kind === "task"))
     return answer.provenance === "typed reply" ? "Typed reply, confirmed in bb" : "Confirmed in bb";
@@ -69,10 +113,10 @@ export function answerSource(answer: { provenance: string; consent?: OwnerConsen
 /**
  * The owner's standing policy for one project: it ships automatically after
  * an independent review (docs/team/SPEC.md §5.12). Made only by the owner's
- * Project settings switch (a UI handler, its OwnerConsent's id in ref) or by
- * the owner's own words in that project's orchestrator chat (a user-started
- * turn, the message's id in ref). It ships nothing before effectiveAt (the
- * 30 s hold), nor while paused; turning it off needs no check.
+ * own words, in that project's orchestrator chat or (Team on) in the chief's
+ * home chat naming the project or all projects (§5.13): a user-started turn,
+ * the message's id in ref. It ships nothing before effectiveAt (the 30 s
+ * hold), nor while paused; turning it off needs no check.
  */
 export const autoPolicySchema = z.object({
   id: z.string(),
@@ -80,14 +124,15 @@ export const autoPolicySchema = z.object({
   projectId: z.string(),
   mode: z.literal("auto"),
   /**
-   * Only the owner's own words in the project's orchestrator chat turn it on
-   * (boat_delivery_policy). bb can't tell a tap in its app from a CLI client,
-   * so no settings switch can (docs/team/SPEC.md §5.12).
+   * Only the owner's own words turn it on: chat, in the project's
+   * orchestrator chat (boat_delivery_policy); chief-chat, in the chief's home
+   * chat (team_owner_approve). bb can't tell a tap in its app from a CLI
+   * client, so no settings switch can (docs/team/SPEC.md §5.12).
    */
-  source: z.literal("chat"),
-  /** The owner's message (conversation outline id); used once. */
+  source: z.enum(["chat", "chief-chat"]),
+  /** The owner's message (conversation outline id); used once per project. */
   ref: z.string(),
-  /** The orchestrator chat and the owner's words. */
+  /** The chat they said it in, and their words. */
   threadId: z.string(),
   quote: z.string(),
   /**

@@ -255,11 +255,13 @@ export const answerSchema = z.object({
   surface: z.string(),
   /**
    * From the handler that recorded it, never from the input: "owner tap" came
-   * through a UI RPC handler, "typed reply" through team_answer_card.
-   * "unverified tap" is only on answers stored before taps were tied to that
-   * handler and not provably from it; nothing writes it now.
+   * through a UI RPC handler, "typed reply" through team_answer_card, "owner
+   * words" from the owner's own message in the chief's chat
+   * (team_owner_approve, docs/team/SPEC.md §5.13). "unverified tap" is only on
+   * answers stored before taps were tied to that handler and not provably
+   * from it; nothing writes it now.
    */
-  provenance: z.enum(["owner tap", "typed reply", "unverified tap"]),
+  provenance: z.enum(["owner tap", "typed reply", "owner words", "unverified tap"]),
   /** The owner's consent that made this answer take effect (its tap, or its confirm). */
   consent: ownerConsentSchema.nullable().default(null),
 });
@@ -326,6 +328,28 @@ export const grantSchema = scopeSchema.extend({
   updatedAt: z.string(),
 });
 export type Grant = z.infer<typeof grantSchema>;
+/**
+ * The owner's OK said in the chief's chat (docs/team/SPEC.md §5.13): its
+ * consent record (channel chief-chat, with the message it came from), whether
+ * a batch ("everything that's reviewed") resolved to it, and its one use.
+ * Its subject binds it: a ship to the head its approving review recorded, a
+ * discard to the task's turn. Written only by team_owner_approve; the ship
+ * guard, the merge and the discard spend it once, right before they act.
+ */
+export const ownerApprovalSchema = z.object({
+  id: z.string(),
+  consent: ownerConsentSchema,
+  batch: z.boolean(),
+  status: z.enum(["active", "used", "void"]),
+  expiresAt: z.string(),
+  usedAt: z.string().nullable(),
+  /** What became of it, in a few words ("Shipped 2 commits to main (abc1234)"). */
+  outcome: z.string().nullable(),
+  revision: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type OwnerApproval = z.infer<typeof ownerApprovalSchema>;
 export const incidentSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -354,7 +378,7 @@ export type Receipt = z.infer<typeof receiptSchema>;
 export const yourMoveItemSchema = z.object({
   /** Stable per thing waiting: `ask:<id>`, `ship:<task>`, `merge:<task>`, `decision:<id>`, `blocker:…`, `shipped:<audit id>`. */
   key: z.string().max(300),
-  /** shipped: an automatic ship or merge (auto delivery), with Undo; it doesn't wait on the owner, so it isn't counted. */
+  /** shipped: an automatic ship or merge (auto delivery), or one the owner OK'd in the chief's chat, with Undo; it doesn't wait on the owner, so it isn't counted. */
   kind: z.enum(["ask", "ship", "merge", "decision", "blocker", "shipped"]),
   /** The full title; surfaces truncate it to one line and keep it in the tooltip. */
   title: z.string().max(400),
