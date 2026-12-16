@@ -13,6 +13,8 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN ?
 const results = [];
 try {
   const page = await browser.newPage({ timezoneId: "UTC" });
+  // The owner opened the tray in the chief's chat before (it starts folded).
+  await page.addInitScript(() => localStorage.setItem("boat.team.trayFolded:home-nora", "0"));
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const advance = async (ms) => page.evaluate(async (ms) => {
