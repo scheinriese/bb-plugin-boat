@@ -29,8 +29,13 @@ export const autoShipEntrySchema = z.object({
   projectId: z.string(),
   kind: z.enum(["on", "off", "paused", "resumed", "paused-all", "shipped", "merged", "stopped", "failed", "undone", "undo-failed"]),
   at: z.string(),
-  /** settings: a kill switch or Undo in the app; chat: the owner's words in the orchestrator chat; agent: an agent made it stricter; plugin: the plugin. */
-  by: z.enum(["settings", "chat", "agent", "plugin"]),
+  /**
+   * settings: a kill switch or Undo in the app; chat: the owner's words in the
+   * orchestrator chat; chief: the owner's words in the chief's chat (a policy
+   * change, or a ship or merge they approved there, docs/team/SPEC.md §5.13);
+   * agent: an agent made it stricter; plugin: the plugin.
+   */
+  by: z.enum(["settings", "chat", "chief", "agent", "plugin"]),
   taskId: z.string().nullable(),
   title: z.string().nullable(),
   repo: z.string().nullable(),

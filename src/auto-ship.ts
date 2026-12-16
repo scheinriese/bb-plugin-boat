@@ -20,13 +20,13 @@
 // paid starts, the largest sandboxes) never consult this.
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { inScope, policyScope, type AutoPolicy, type OwnerConsent } from "../contract-consent.ts";
+import { inScope, policyScope, type AutoPolicy, type ConsentSubject, type OwnerConsent } from "../contract-consent.ts";
 import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
 import { checkStates, type CheckRun } from "./auto-checks.ts";
-import { affirmative } from "./owner-intent.ts";
-import { assertOwnerConsent } from "./owner-consent.ts";
+import { affirmative, chiefAffirmative } from "./owner-intent.ts";
+import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
 import { sameHeads, shortSha } from "./review-heads.ts";
 import { TaskError, type BoatService } from "./service.ts";
@@ -130,7 +130,7 @@ export class AutoShipLog {
 const messageKey = (threadId: string, messageId: string) => `used-message:${threadId}:${messageId}`;
 const stopKey = (projectId: string) => `stop-requested:${projectId}`;
 
-/** The owner's words in a project's orchestrator chat, checked by ownerWords: the only proof turnOn takes. */
+/** The owner's words in a project's orchestrator chat (ownerWords) or the chief's chat (chiefWords): the only proof turnOn takes. */
 export interface OwnerWords {
   readonly projectId: string;
   readonly threadId: string;
@@ -138,8 +138,29 @@ export interface OwnerWords {
   readonly quote: string;
   /** When the owner wrote it (ms): a Pause or Turn off after that, even before it's spent, voids it. */
   readonly at: number;
+  /** chief-chat: one message may name several projects, so each project spends it once (`<message>#<project>`). */
+  readonly useKey?: string;
+  readonly source?: AutoPolicy["source"];
 }
 const spoken = new WeakSet<object>();
+
+/**
+ * An approval the owner said in the chief's chat (src/team/chief-consent.ts),
+ * as the ship and merge guards use it: what it's bound to, whether it's still
+ * live, its one use, and where to note what became of it.
+ */
+export interface ApprovedWork {
+  readonly id: string;
+  readonly subject: Extract<ConsentSubject, { kind: "ship" | "merge" }>;
+  /** Why it can't be used now, or null. */
+  problem(): string | null;
+  /** Spend it, the last word before the push or merge; throws if it's no longer live. */
+  spend(): void;
+  settle(outcome: string): void;
+}
+
+/** What a refused approved ship tells the caller to do next. */
+const ASK_AGAIN = "The owner's OK in the chief's chat covered only the commits a review approved then: request a new review of the work now (boat_review), and once it approves, the owner can OK it again.";
 
 /** What a refusal tells the orchestrator to do next. */
 const REREVIEW = "Request a new independent review of these exact commits (boat_review); it ships automatically once that review approves them, with no OK from the owner.";
@@ -242,19 +263,20 @@ export class AutoShip {
     spoken.delete(words);
     const project = this.deps.projects.get(words.projectId);
     if (project === null) throw new TaskError(`There is no project ${words.projectId}.`, "not_found");
-    if (this.log.usedMessage(words.threadId, words.messageId))
+    const key = words.useKey ?? words.messageId;
+    if (this.log.usedMessage(words.threadId, key))
       throw new TaskError("Auto-ship is still off: that message of the owner's was already used once. After a pause or Turn off, only a new message of theirs turns it on again.", "approval_stale");
     const stopped = this.lastStop(words.projectId);
     if (stopped !== null && !(words.at > stopped))
       throw new TaskError("Auto-ship is still off: the owner wrote that before it was last paused or turned off. Only a new message of theirs, after that, turns it on again.", "approval_stale");
     // Used now even when it's already on, so it can't undo a later Pause.
-    this.log.useMessage(words.threadId, words.messageId);
+    this.log.useMessage(words.threadId, key);
     const state = this.stateOf(project);
     if (state === "on" || state === "starting") return this.project(project);
-    return this.turnOn(words.projectId, { ref: words.messageId, threadId: words.threadId, quote: words.quote }, state === "paused" ? "resumed" : "on");
+    return this.turnOn(words.projectId, { ref: words.messageId, threadId: words.threadId, quote: words.quote, source: words.source ?? "chat" }, state === "paused" ? "resumed" : "on");
   }
 
-  private turnOn(projectId: string, from: Pick<AutoPolicy, "ref" | "threadId" | "quote">, kind: "on" | "resumed"): AutoShipProject {
+  private turnOn(projectId: string, from: Pick<AutoPolicy, "ref" | "threadId" | "quote" | "source">, kind: "on" | "resumed"): AutoShipProject {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
     const now = Date.now();
@@ -263,7 +285,6 @@ export class AutoShip {
       kind: "policy",
       projectId,
       mode: "auto",
-      source: "chat",
       ...from,
       scope: policyScope(project.repos),
       at: new Date(now).toISOString(),
@@ -272,7 +293,7 @@ export class AutoShip {
       landing: landing(project),
     };
     const saved = this.deps.projects.setAutoPolicy(projectId, policy);
-    this.log.add({ projectId, kind, by: "chat", policyId: policy.id, ref: from.ref, detail: `“${from.quote.slice(0, 200)}”` });
+    this.log.add({ projectId, kind, by: from.source === "chief-chat" ? "chief" : "chat", policyId: policy.id, ref: from.ref, detail: `“${from.quote.slice(0, 200)}”` });
     const seconds = Math.round(holdMs / 1000);
     void this.deps
       .notify({
@@ -386,6 +407,37 @@ export class AutoShip {
   }
 
   /**
+   * The owner's words in the chief's chat (team_owner_approve,
+   * docs/team/SPEC.md §5.13): `message` is the one src/team/chief-consent.ts
+   * verified (their own typed turn in the chief's current home chat, their
+   * latest message there). For this project: the whole message is the
+   * command and names it or all projects ("Turn on auto-ship for all
+   * projects"); it wasn't used for this project before; and it was written
+   * after the project was last paused or turned off. The rest is as in the
+   * orchestrator chat: the 30-second hold, the notice, Cancel and Undo.
+   */
+  chiefWords(input: { message: OwnerMessage; projectId: string; all: boolean; quote: string }): { ok: true; words: OwnerWords } | { ok: false; reason: string } {
+    if (!isHeardFromOwner(input.message)) return { ok: false, reason: "Only the owner's own words in the chief's chat count" };
+    const message = input.message;
+    const project = this.deps.projects.get(input.projectId);
+    if (project === null) return { ok: false, reason: `There is no project ${input.projectId}` };
+    const known = this.deps.projects.list().map((entry) => ({ id: entry.id, name: entry.name }));
+    const said = chiefAffirmative(message.text, { kind: "auto", projects: input.all ? "all" : [{ id: project.id, name: project.name }], known });
+    if (!said.ok) return { ok: false, reason: `The owner's message isn't an unambiguous command to turn auto-ship on for ${project.name}: ${said.reason}` };
+    const quote = input.quote.trim();
+    if (quote.length < 4 || !message.text.includes(quote)) return { ok: false, reason: "Quote the owner's command verbatim from their latest message in this chat" };
+    const useKey = `${message.messageId}#${project.id}`;
+    if (this.log.usedMessage(message.threadId, useKey))
+      return { ok: false, reason: `That message of the owner's was already used once for ${project.name}; after a pause or Turn off, only a new message of theirs turns it on again` };
+    const stopped = this.lastStop(project.id);
+    if (stopped !== null && !(message.at > stopped))
+      return { ok: false, reason: `The owner wrote that before auto-ship was last paused or turned off for ${project.name}; only a new message of theirs, after that, turns it on again` };
+    const words: OwnerWords = Object.freeze({ projectId: project.id, threadId: message.threadId, messageId: message.messageId, quote, at: message.at, useKey, source: "chief-chat" as const });
+    spoken.add(words);
+    return { ok: true, words };
+  }
+
+  /**
    * When this project's auto-ship was last paused or turned off (ms), by
    * anyone, or a stop of it was last requested (a Pause, Turn off or Pause all
    * that changed nothing counts too); null if never.
@@ -424,7 +476,7 @@ export class AutoShip {
   }
 
   /** The approving independent review a push ship needs: its task and the head it recorded. */
-  private reviewedPush(task: Task): { ok: true; review: ReviewedPush } | { ok: false; reason: string; hint: string } {
+  reviewedPush(task: Task): { ok: true; review: ReviewedPush } | { ok: false; reason: string; hint: string } {
     const reviewed = reviewedHeads(this.deps.service.store, task.id);
     if (!reviewed.ok) return { ok: false, reason: reviewed.reason, hint: REREVIEW };
     const independent = this.independent(task, reviewed.reviewId);
@@ -598,7 +650,7 @@ export class AutoShip {
   }
 
   /** The approving independent review of a pull request task, and the pull request head and base it recorded. */
-  private reviewedPullRequest(task: Task): { ok: true; review: ReviewedPullRequest } | { ok: false; reason: string; hint: string } {
+  reviewedPullRequest(task: Task): { ok: true; review: ReviewedPullRequest } | { ok: false; reason: string; hint: string } {
     const latest = this.deps.service.store.latestEvent(task.id, "review")?.text ?? null;
     if (reviewState(latest) !== "approve") return { ok: false, reason: "the task's latest independent review hasn't approved it", hint: REREVIEW };
     const reviewId = /^Review (\S+): /.exec(latest!)?.[1] ?? "";
@@ -688,6 +740,177 @@ export class AutoShip {
     });
     this.deps.changed();
     return { outcome, text: `Merged PR #${facts.number} into ${facts.baseBranch} automatically (independent review ${review.reviewId}; ${checks.length} check${checks.length === 1 ? "" : "s"} passed on ${shortSha(facts.head)}).` };
+  }
+
+  // ------------------------------------------------- the owner's OK in the chief's chat
+
+  /**
+   * A ship the owner approved in the chief's chat (docs/team/SPEC.md §5.13):
+   * an automatic ship's checks, with the owner's words in place of a policy.
+   * It's their explicit OK, as in the task's own chat, so it ships in any
+   * project, with no hold and no kill switch. Right before the push, and
+   * again after every awaited step: the approval is live; the task's latest
+   * approving independent review is the one it names; the sandbox's head and
+   * fetched base are the ones that review recorded and the approval is bound
+   * to; and the checks the plugin runs itself at that head pass. The
+   * approval is spent with nothing awaited between it and the push, which
+   * sends exactly that commit, or nothing.
+   */
+  approvedShip(task: Task, work: ApprovedWork, signal?: AbortSignal): ShipConsent {
+    const bound = work.subject;
+    if (bound.kind !== "ship" || bound.taskId !== task.id) return { ok: false, reason: "the owner's approval in the chief's chat is for something else", hint: null };
+    if (task.delivery !== "push") return { ok: false, reason: `${task.id} delivers through a pull request, which merges instead`, hint: null };
+    /** The approval and the review, now; throws why not. */
+    const still = (now: Task) => {
+      const problem = work.problem();
+      if (problem) throw new TaskError(`Not shipped: ${problem}.`, "approval_stale", ASK_AGAIN);
+      const reviewed = this.reviewedPush(now);
+      if (!reviewed.ok) throw new TaskError(`Not shipped: ${reviewed.reason}.`, "approval_stale", ASK_AGAIN);
+      if (reviewed.review.reviewId !== bound.reviewId)
+        throw new TaskError(`Not shipped: a newer review (${reviewed.review.reviewId}) replaced ${bound.reviewId}, the one the owner's OK covered.`, "approval_stale", ASK_AGAIN);
+    };
+    try {
+      still(task);
+    } catch (error) {
+      const refused = error as TaskError;
+      return { ok: false, reason: refused.message.replace(/^Not shipped: /, "").replace(/\.$/, ""), hint: refused.hint ?? null };
+    }
+    const project = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
+    let runs: CheckRun[] = [];
+    let spent = false;
+    /** One "shipped" entry (with Undo in Your move) per repo the push landed in. */
+    const landed = (shipped: readonly ShippedRepo[]) => {
+      for (const entry of shipped) {
+        const head = bound.heads.find((repo) => repo.path === entry.path);
+        const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
+        this.log.add({
+          projectId: project?.id ?? task.boatProject ?? "", kind: "shipped", by: "chief", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
+          head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: bound.reviewId, checks: checkStates(runs), ref: work.id,
+        });
+      }
+    };
+    return {
+      ok: true,
+      approval: `by the owner in the chief's chat (${work.id}; independent review ${bound.reviewId}; checks Harbormaster ran at the reviewed head)`,
+      beforeShip: async (current) => {
+        const verify = async () => {
+          still(current);
+          const heads = await this.deps.service.readHeads(current, signal, { fetch: true });
+          still(current);
+          if (!heads) throw new TaskError("Not shipped: Harbormaster couldn't fetch the base and read the task's commits in its sandbox. Try again.", "ship_check_failed");
+          const why = headMismatch(bound.reviewId, bound.heads, heads, current.baseBranch ?? "the base");
+          if (why) throw new TaskError(`Not shipped: ${why}.`, "approval_stale", ASK_AGAIN);
+        };
+        await verify();
+        // The checks, run by the plugin at exactly the commits it will push.
+        const checked = await this.deps.service.runChecks(current, bound.heads.map((repo) => ({ path: repo.path, head: repo.head })), signal);
+        runs = checked.runs;
+        if (!checked.ok) throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", `Have the task fix it (a follow-up) and request a new review. ${ASK_AGAIN}`);
+        await verify();
+        return {
+          pin: bound.heads.map((repo) => ({ path: repo.path, head: repo.head, base: repo.base })),
+          // The last word, with nothing awaited before the push: spend the approval.
+          live: () => {
+            work.spend();
+            spent = true;
+          },
+        };
+      },
+      ran: (evidence, shipped) => {
+        landed(shipped ?? []);
+        work.settle(evidence);
+        this.deps.changed();
+      },
+      failed: (reason, shipped) => {
+        if (!spent) {
+          work.settle(reason);
+          return;
+        }
+        // Repos that landed before a later one failed: each gets its entry, and Undo.
+        landed(shipped ?? []);
+        this.approvedFailure(task, project?.id ?? task.boatProject ?? "", reason, { reviewTaskId: bound.reviewId, checks: checkStates(runs), ref: work.id });
+        work.settle(`Failed after its use: ${reason}`);
+      },
+    };
+  }
+
+  /**
+   * A pull request the owner approved in the chief's chat: merged at exactly
+   * the head its approving independent review recorded, once every check
+   * GitHub reports on that head passed and its branch rules allow it, with no
+   * hold (their explicit OK). Rechecked after every GitHub read and last,
+   * inside the merge's own guard, where the approval is spent.
+   */
+  async approvedMerge(task: Task, work: ApprovedWork, signal?: AbortSignal): Promise<{ text: string; outcome: "merged" | "queued" }> {
+    const bound = work.subject;
+    if (bound.kind !== "merge" || bound.taskId !== task.id) throw new TaskError("Not merged: the owner's approval in the chief's chat is for something else.", "approval_required");
+    if (task.status !== "idle" || !task.prUrl || !task.repo) throw new TaskError("Not merged: wait for the task's pull request to be ready.", "not_mergeable");
+    const base = task.baseBranch;
+    const still = (now: Task) => {
+      const problem = work.problem();
+      if (problem) throw new TaskError(`Not merged: ${problem}.`, "approval_stale", ASK_AGAIN);
+      const reviewed = this.reviewedPullRequest(now);
+      if (!reviewed.ok) throw new TaskError(`Not merged: ${reviewed.reason}.`, "approval_stale", ASK_AGAIN);
+      if (reviewed.review.reviewId !== bound.reviewId || reviewed.review.pr.head !== bound.head || reviewed.review.pr.base !== bound.base)
+        throw new TaskError(`Not merged: a newer review (${reviewed.review.reviewId}) replaced ${bound.reviewId}, the one the owner's OK covered.`, "approval_stale", ASK_AGAIN);
+      return reviewed.review;
+    };
+    const verify = async (current: Task): Promise<PullRequestFacts> => {
+      const review = still(current);
+      let facts = await this.deps.github.pullRequest(current.repo!, current.prUrl!, signal);
+      still(current);
+      let why = pullRequestMismatch(review, facts, base);
+      if (why === null && facts.draft) {
+        await this.deps.github.markReady(facts, signal);
+        facts = await this.deps.github.pullRequest(current.repo!, current.prUrl!, signal);
+        still(current);
+        why = pullRequestMismatch(review, facts, base);
+        if (why === null && facts.draft) why = "GitHub still shows it as a draft";
+      }
+      if (why) throw new TaskError(`Not merged: ${why}.`, why.includes("check") ? "checks_not_passing" : "approval_stale", hintFor(why, base));
+      return facts;
+    };
+    let started = false;
+    let facts: PullRequestFacts;
+    let outcome: "merged" | "queued";
+    try {
+      facts = await verify(task);
+      const pinned = facts;
+      outcome = await this.deps.merge(task.id, pinned, signal, async (current) => {
+        const again = await verify(current);
+        if (again.head !== pinned.head) throw new TaskError("Not merged: the pull request's head changed.", "approval_stale", ASK_AGAIN);
+        // The last word, with nothing awaited before the merge: spend the approval.
+        work.spend();
+        started = true;
+      }, `merged with the owner's OK in the chief's chat (${work.id}) after independent review ${bound.reviewId};`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (started) this.approvedFailure(task, task.boatProject ?? "", reason, { reviewTaskId: bound.reviewId, ref: work.id });
+      work.settle(started ? `Failed after its use: ${reason}` : reason);
+      throw error;
+    }
+    const checks = facts.checks.map((check) => ({ name: check.name, state: check.state }));
+    if (outcome === "queued") {
+      work.settle(`GitHub queued the merge of PR #${facts.number}`);
+      return { outcome, text: `GitHub queued the merge of PR #${facts.number}; it isn't confirmed yet.` };
+    }
+    this.log.add({
+      projectId: task.boatProject ?? "", kind: "merged", by: "chief", taskId: task.id, title: task.title, repo: task.repo, baseBranch: facts.baseBranch,
+      head: facts.head, base: facts.base, prUrl: facts.url, reviewTaskId: bound.reviewId, checks, ref: work.id,
+    });
+    const text = `Merged PR #${facts.number} into ${facts.baseBranch} (independent review ${bound.reviewId}; ${checks.length} check${checks.length === 1 ? "" : "s"} passed on ${shortSha(facts.head)}).`;
+    work.settle(text);
+    this.deps.changed();
+    return { outcome, text };
+  }
+
+  /** An approved ship or merge that failed after it spent its approval: the audit says so, and a notice. */
+  private approvedFailure(task: Task, projectId: string, reason: string, extra: Partial<AutoShipEntry>): void {
+    this.log.add({ projectId, kind: "failed", by: "chief", taskId: task.id, title: task.title, repo: task.repo, baseBranch: task.baseBranch, prUrl: task.prUrl, detail: reason.slice(0, 600), ...extra });
+    void this.deps
+      .notify({ title: `Ship failed: ${task.title}`, body: reason.slice(0, 300), ...(task.orchestratorThreadId ? { threadId: task.orchestratorThreadId } : {}) })
+      .catch((error: unknown) => this.deps.warn(`ship notice: ${error instanceof Error ? error.message : String(error)}`));
+    this.deps.changed();
   }
 
   // ---------------------------------------------------------------- Undo
