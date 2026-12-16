@@ -348,6 +348,7 @@ export function yourMoveGroups(
       open: null,
       options: [],
       recommended: null,
+      recommendedBecause: "",
       autoShipId: null,
       projectId: null,
     }));

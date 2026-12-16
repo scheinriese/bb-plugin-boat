@@ -8,7 +8,7 @@ import type { Runtime } from "../runtime.ts";
 import {
   teamRpcContract,
   assignmentInputSchema,
-  askInputSchema,
+  askToolInputSchema,
   resultSchema,
   type Ask,
 } from "../../contract-team.ts";
@@ -114,6 +114,7 @@ export const TEAM_TOOLS = [
   "team_wait",
   "team_report",
   "team_create_ask",
+  "team_recommend",
   "team_answer_card",
   "team_standing_read",
   "team_grant_use",
@@ -668,10 +669,12 @@ export function createTeamRuntime(runtime: Runtime) {
   );
   tool(
     "team_create_ask",
-    "Ask the user a scoped question. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
-    askInputSchema,
+    "Ask the user a scoped question. Every option's label says its outcome in a few words (\"Restart the staging API\", not \"Approve\" or \"Apply\"); the owner's button shows it in full. Recommend exactly one option (recommended: true) and say why in recommendedBecause: the card shows \"Recommended: <option> because <why>\" and makes that option the primary button. Every risky action requires confirmation; the user may deny it. threadId defaults to the asking member's home chat; otherwise it must be a chat that member owns work in (an open assignment's chat, or a live task chat it orchestrates). For a guard such as boat_ship, scope it to the action class (ship), the exact target (the task id) and the member who acts; the guard checks the grant itself after the owner's tray tap. The chief may ask for a project lead with that lead's memberId, so the grant is the lead's.",
+    askToolInputSchema,
     (v, t) => {
       const m = actor(t);
+      if (v.options.filter((o) => o.recommended).length !== 1)
+        throw new Error("Mark exactly one option recommended: true (the one you would pick) and say why in recommendedBecause");
       // Only the chief asks for someone else, and only for a current project lead.
       const asker = v.memberId === m.id ? m : m.kind === "lead" ? engine.store.list("member").find((x) => x.id === v.memberId && x.kind === "project-lead" && x.status === "active") : undefined;
       if (!asker) throw new Error("Ask as yourself (the chief may also ask for an active project lead)");
@@ -692,6 +695,21 @@ export function createTeamRuntime(runtime: Runtime) {
       const result = engine.createAsk(v);
       if (asker !== m) engine.store.event(result.id, "asked-for", m.id, engine.at(), { memberId: asker.id });
       return { ask: result, link: `ask/${result.id}` };
+    },
+  );
+  tool(
+    "team_recommend",
+    "Chief only: record your recommendation on an open ask whose asker recommended nothing (an older ask, or a Harbormaster decision without one). The owner's card shows \"Recommended: <option> because <why>\" and makes that option the primary button. It never answers the ask.",
+    z.object({
+      askId: z.string(),
+      option: z.string().describe("The option's id or its label"),
+      because: z.string().trim().min(1).max(160).describe("Why, as the words after \"because\""),
+    }),
+    (v, t) => {
+      const m = actor(t);
+      if (m.kind !== "lead") throw new Error("Only the chief records a recommendation on someone else's ask");
+      const ask = engine.recommend(v.askId, m.id, v.option, v.because);
+      return { ask: { id: ask.id, revision: ask.revision, chiefRecommends: ask.chiefRecommends } };
     },
   );
   tool(

@@ -342,17 +342,18 @@ test("A decision row offers the overview card's options and recommendation, or O
   });
   // The recommendation's prose names an option, or an option is flagged: the
   // same option the overview's card marks, moved first.
-  for (const d of [
-    decision({ options: ["Long", "Short"], recommendation: "Short: it fits on a phone." }),
-    decision({ options: ["Long", "Short"], optionDetails: [{ label: "Long" }, { label: "Short", recommended: true }], recommendation: "Keep it brief" }),
-  ]) {
-    assert.deepEqual(decisionOptions(d), { options: ["Short", "Long"], recommended: "Short" });
+  // Its reason is the recommendation's words after the option, if any.
+  for (const [d, because] of [
+    [decision({ options: ["Long", "Short"], recommendation: "Short: it fits on a phone." }), "it fits on a phone"],
+    [decision({ options: ["Long", "Short"], optionDetails: [{ label: "Long" }, { label: "Short", recommended: true }], recommendation: "Keep it brief" }), ""],
+  ] as const) {
+    assert.deepEqual(decisionOptions(d), { options: ["Short", "Long"], recommended: "Short", recommendedBecause: because });
     assert.equal(decisionOptions(d).recommended, decisionRecommended({ ...d, options: d.options!, recommendation: d.recommendation! }));
   }
   // No option named: the order stays and nothing is starred.
   assert.deepEqual(
     decisionOptions(decision({ options: ["Long", "Short"], recommendation: "Either works" })),
-    { options: ["Long", "Short"], recommended: null },
+    { options: ["Long", "Short"], recommended: null, recommendedBecause: "" },
   );
   // No options of its own (only a prose recommendation), too many or too long:
   // no cut-down choice, the row opens its chat.
@@ -361,7 +362,7 @@ test("A decision row offers the overview card's options and recommendation, or O
     decision({ options: Array.from({ length: 9 }, (_, i) => `Option ${i}`) }),
     decision({ options: ["Short", "x".repeat(201)] }),
   ]) {
-    assert.deepEqual(decisionOptions(d), { options: [], recommended: null });
+    assert.deepEqual(decisionOptions(d), { options: [], recommended: null, recommendedBecause: "" });
     const [row] = collectYourMove({ members: [], asks: [], decisions: [d] });
     assert.deepEqual(yourMoveAction(row!), { kind: "open-thread", threadId: "home-web" });
   }

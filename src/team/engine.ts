@@ -5,6 +5,7 @@ import {
   TEAM_SIDEBAR_LIMITS,
   assignmentInputSchema,
   askInputSchema,
+  becauseText,
   resultSchema,
   type Assignment,
   type AssignmentInput,
@@ -783,6 +784,7 @@ export class TeamEngine {
             verb: "Decide",
             title: `Continue ${a.title.slice(0, 50)}?`,
             unblocks: "Resuming the paused work",
+            recommendedBecause: "the work isn't finished, and another turn usually completes it",
             options: [
               {
                 id: "continue",
@@ -811,6 +813,9 @@ export class TeamEngine {
   createAsk(input: unknown): Ask {
     this.requireEnabled();
     const value = askInputSchema.parse(input);
+    value.recommendedBecause = value.options.some((o) => o.recommended)
+      ? becauseText(value.recommendedBecause)
+      : "";
     const member = this.store.get("member", value.memberId);
     // Every ask shows in a chat's strip: its member's home unless it names one.
     value.threadId ??= member.homeThreadId;
@@ -866,6 +871,7 @@ export class TeamEngine {
         state: "open",
         answer: null,
         closedReason: null,
+        chiefRecommends: null,
         work: null,
         after: {
           ranAt: null,
@@ -1161,6 +1167,31 @@ export class TeamEngine {
         throw new Error("This ask changed; review the merge again");
       assertOwnerConsent(consent, { kind: "task", taskId: ask.taskId, action: "merge", requestId });
       return this.apply(ask, { ...ask.answer, at: this.at(), consent });
+    });
+  }
+  /**
+   * The chief's recommendation on an open ask whose asker recommended
+   * nothing (team_recommend): the card shows it in place of the asker's. Only
+   * while it's open, so a confirm in progress keeps its token.
+   */
+  recommend(askId: string, chiefId: string, option: string, because: string) {
+    this.requireEnabled();
+    const chief = this.chief();
+    if (!chief || chief.id !== chiefId)
+      throw new Error("Only the chief records a recommendation on someone else's ask");
+    const a = this.store.get("ask", askId);
+    if (a.state !== "open")
+      throw new Error("This ask isn't open any more, so a recommendation can't change it");
+    const picked = a.options.find((o) => o.id === option || o.label === option);
+    if (!picked)
+      throw new Error(`Name one of this ask's options: ${a.options.map((o) => `${o.id} (${o.label})`).join(", ")}`);
+    const asker = a.options.find((o) => o.recommended);
+    if (asker)
+      throw new Error(`Its asker already recommends ${asker.label}; the card shows that`);
+    const reason = becauseText(because).slice(0, 160);
+    if (!reason) throw new Error("Say why, as the words after \"because\"");
+    return this.putAsk(a, {
+      chiefRecommends: { option: picked.id, because: reason, memberId: chief.id, at: this.at() },
     });
   }
   /** The plugin-read ship facts for the open confirm (src/team/consent.ts readShipWork). */

@@ -167,6 +167,7 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
   assert.equal(ask.unblocks, "boat deletes its stopped sandbox in about 4 days");
   assert.equal(ask.context, stale(task), "the full question is stored");
   assert.deepEqual(ask.options.map((o) => o.label), ["Ship it", "Let it go"]);
+  assert.ok(ask.options.every((o) => !o.recommended), "a recommendation that names no option marks none");
   assert.equal(
     state.members.find((m) => m.id === ask.memberId)?.name,
     "Web app lead",
@@ -227,7 +228,12 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
     `${stale("Fix the checkout total rounding on every pricing layout")}\n\n${context}`,
   );
   assert.equal(repaired.revision, cut.revision + 1);
-  assert.deepEqual(repaired.options, cut.options, "options and effects are unchanged");
+  assert.deepEqual(
+    repaired.options,
+    cut.options.map((o) => ({ ...o, recommended: o.label === "Ship it" })),
+    "options and effects are unchanged; the orchestrator's recommendation is marked",
+  );
+  assert.equal(repaired.recommendedBecause, "", "a bare recommendation gives no reason");
   assert.equal(repaired.state, "open");
   askSchema.parse(repaired);
   assert.deepEqual(

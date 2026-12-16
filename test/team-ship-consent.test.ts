@@ -111,7 +111,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     title,
     unblocks: "Shipping the sticky header to master",
     secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Push the sticky header to master. It can't be undone.", tier: "confirm" }],
+    options: [{ id: "approve", label: "Approve", effect: "Push the sticky header to master. It can't be undone.", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
     scope: { actionClass: "ship", targets: [task.id], members: [lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
     confirmLabel: "Ship to master",
   });

@@ -46,7 +46,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const create = async (targets: string[], uses: number) => {
     const result = (await harness.behavior.callAgentTool("team_create_ask", {
       memberId: lead.id, verb: "Approve", title: "Ship the web fixes", unblocks: "Shipping the web fixes", secondary: "Deny",
-      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm" }],
+      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
       scope: { actionClass: SHIP_ACTION, targets, members: [lead.id], uses, expiresAt: new Date(Date.now() + 86400000).toISOString() },
       confirmLabel: "Ship to main",
     }, { threadId: "home-web" })) as { content: { text: string }[] };
@@ -273,7 +273,7 @@ test("a ship or merge hold left from before a reload ends; a held send's stays",
   e.engine.holdEffect(ask.id);
   const send = e.engine.createAsk({
     memberId: e.lead.id, verb: "Approve", title: "Send the launch note", unblocks: "Sending it", secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Send it", tier: "confirm" }],
+    options: [{ id: "approve", label: "Approve", effect: "Send it", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
     scope: { actionClass: "external-send", targets: ["launch-note"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
   });
   e.engine.store.put("ask", { ...send, state: "answered", after: { ...send.after, heldUntil: new Date(Date.now() + 30_000).toISOString() } }, send.revision);

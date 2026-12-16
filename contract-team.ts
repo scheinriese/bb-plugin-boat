@@ -37,6 +37,48 @@ export const askInputSchema = z.object({
   confirmLabel: text(120).default("Apply this action"),
   legacyDecisionId: z.string().nullable().default(null),
   taskId: z.string().nullable().default(null),
+  /**
+   * Why the asker recommends its recommended option: the words after
+   * "because" on the card ("Recommended: Merge because its review approved
+   * it"). Empty: the card names the option only.
+   */
+  recommendedBecause: z.string().trim().max(160).default(""),
+});
+/**
+ * The words after "because": no leading "because", no closing full stop, and
+ * a sentence's capital dropped from a common first word ("The review passed"
+ * reads "the review passed"); names keep theirs.
+ */
+export const becauseText = (text: string) =>
+  text
+    .trim()
+    .replace(/^because\s+/i, "")
+    .replace(/\.$/, "")
+    .trim()
+    .replace(
+      /^(The|It|Its|It's|This|That|These|Those|There|They|We|You|A|An|No|Nothing|All|Both|Everything|Tests|Checks)\b/,
+      (word) => word.toLowerCase(),
+    );
+/**
+ * What an agent sends to team_create_ask (the engine stores askInputSchema):
+ * every option says whether it's the one the asker recommends, exactly one is
+ * (the tool refuses anything else), and recommendedBecause says why, so the
+ * owner's card always shows one recommended action.
+ */
+export const askToolInputSchema = askInputSchema.extend({
+  options: z
+    .array(
+      optionSchema.extend({
+        recommended: z
+          .boolean()
+          .describe("true on exactly one option: the one you would pick. Its button is the primary one on the owner's card."),
+      }),
+    )
+    .min(1)
+    .max(8),
+  recommendedBecause: text(160).describe(
+    "Why you recommend that option, as the words after \"because\" on the card, e.g. \"its review approved it and nothing changed since\".",
+  ),
 });
 export const memberSchema = z.object({
   id: z.string(),
@@ -179,6 +221,19 @@ export const askSchema = askInputSchema.extend({
    * closed state's usual line.
    */
   closedReason: z.string().max(400).nullable().default(null),
+  /**
+   * The chief's recommendation (team_recommend), for an ask whose asker
+   * recommended nothing: the card shows it instead. Null: none recorded.
+   */
+  chiefRecommends: z
+    .object({
+      option: z.string(),
+      because: z.string().max(160),
+      memberId: z.string(),
+      at: z.string(),
+    })
+    .nullable()
+    .default(null),
   /** A ship ask's plugin-read facts, shown on its confirm (shipWorkSchema). */
   work: z.array(shipWorkSchema).nullable().default(null),
   after: z.object({
@@ -268,6 +323,8 @@ export const yourMoveItemSchema = z.object({
   options: z.array(z.string().max(200)).max(8).default([]),
   /** The option the orchestrator recommends (a tap accepts its recommendation). */
   recommended: z.string().max(200).nullable().default(null),
+  /** Why, from its recommendation: the words after "because" on the row. */
+  recommendedBecause: z.string().max(160).default(""),
   /** shipped: its audit entry (Undo), and the project whose Delivery settings hold the kill switch. */
   autoShipId: z.string().nullable().default(null),
   projectId: z.string().nullable().default(null),

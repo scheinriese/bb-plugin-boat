@@ -60,7 +60,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
       secondary: "Deny",
       scope: { actionClass: input.actionClass, targets: input.targets, members: [input.memberId], expiresAt: input.expiresAt, uses: input.uses ?? 1 },
       confirmLabel: "Grant it", legacyDecisionId: null, taskId: null, tier: "confirm", state: input.state ?? "open",
-      answer: null, closedReason: null, work: null,
+      answer: null, closedReason: null, chiefRecommends: null, recommendedBecause: "", work: null,
       after: { ranAt: null, revocable: false, heldUntil: null, undoUntil: null, failure: null },
       deferredUntil: null, revision: 0, createdAt: ago(15), updatedAt: ago(15),
     });
@@ -68,7 +68,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const create = async (targets: string[], uses: number) => {
     const result = (await harness.behavior.callAgentTool("team_create_ask", {
       memberId: lead.id, verb: "Approve", title: "Ship the web fixes", unblocks: "Shipping the web fixes", secondary: "Deny",
-      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm" }],
+      options: [{ id: "approve", label: "Approve", effect: "Push to main. It can't be undone.", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
       scope: { actionClass: SHIP_ACTION, targets, members: [lead.id], uses, expiresAt: new Date(Date.now() + DAY).toISOString() },
       confirmLabel: "Ship to main",
     }, { threadId: "home-web" })) as { content: { text: string }[] };
@@ -110,7 +110,7 @@ test("older approvals that can't be used leave Your move and the tray with a pla
   const standing = await e.create(["t_sticky", "t_footer"], 2);
   const send = e.engine.createAsk({
     memberId: e.lead.id, verb: "Approve", title: "Send the release notes", unblocks: "Sending the notes", secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Send them", tier: "confirm" }],
+    options: [{ id: "approve", label: "Approve", effect: "Send them", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
     scope: { actionClass: "external-send", targets: ["newsletter"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
   });
 
@@ -185,7 +185,7 @@ test("a confirmed but unusable approval loses its grant when it's retired", asyn
   // An older approval to confirm again: answered, its grant without a consent record.
   const send = e.engine.createAsk({
     memberId: e.lead.id, verb: "Approve", title: "Send the release notes", unblocks: "Sending the notes", secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Send them", tier: "confirm" }],
+    options: [{ id: "approve", label: "Approve", effect: "Send them", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
     scope: { actionClass: "external-send", targets: ["newsletter"], members: [e.lead.id], uses: 1, expiresAt: later },
   });
   const chosen = tapAnswer(e.engine, { askId: send.id, revision: send.revision, option: "approve" }).ask;

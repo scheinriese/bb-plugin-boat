@@ -1,6 +1,8 @@
 // How a native Harbormaster decision (boat_needs_you) reads as a Team ask.
 // Pure, so the mapping can be tested directly and replayed in the preview.
 import type { Decision } from "../store.ts";
+import { becauseText } from "../../contract-team.ts";
+import { decisionRecommended, recommendationBecause } from "../../decision-choice.ts";
 
 /**
  * The stored ask's bounds (contract-team askInputSchema). They match 0.3.0,
@@ -123,4 +125,25 @@ export function nativeOption(question: string, option: string) {
     label,
     effect: `${boundText(body, NATIVE_ASK_LIMITS.effect - label.length - 1)}\n${label}`,
   };
+}
+
+/**
+ * The option a decision's orchestrator recommends, by its place in the
+ * adopted ask's options (their ids are those places), and why: the words of
+ * its recommendation after the option ("Ship it: the review passed" gives
+ * "the review passed"). Null when it recommends none of them.
+ */
+export function nativeRecommendation(
+  decision: Pick<Decision, "options" | "optionDetails" | "recommendation">,
+): { index: number; because: string } | null {
+  const text = oneLine(decision.recommendation);
+  const options = decision.options.length ? decision.options : text ? [text] : [];
+  const label = decisionRecommended({
+    options: decision.options,
+    optionDetails: decision.optionDetails,
+    recommendation: decision.recommendation,
+  });
+  const index = label === null ? -1 : options.indexOf(label);
+  if (index < 0 || index >= 8) return null;
+  return { index, because: boundText(becauseText(recommendationBecause(text, label!)), 160) };
 }

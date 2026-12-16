@@ -5,13 +5,14 @@
 // overview's ready and needs-you tasks across every orchestrator, and the last
 // setup reading); Today draws the rows, and the chief's tile and the nav badge
 // count them. Nothing here keeps state of its own.
-import type {
-  Ask,
-  Assignment,
-  Member,
-  YourMoveItem,
+import {
+  becauseText,
+  type Ask,
+  type Assignment,
+  type Member,
+  type YourMoveItem,
 } from "../../contract-team.ts";
-import { decisionRecommended } from "../../decision-choice.ts";
+import { decisionRecommended, recommendationBecause } from "../../decision-choice.ts";
 import { nativeAskText } from "./native-ask.ts";
 
 /** An open task as the overview board sees it (src/board.ts, toTaskDto). */
@@ -155,10 +156,11 @@ export function refusedAccess(error: string | null): boolean {
 export function decisionOptions(decision: YourMoveDecision): {
   options: string[];
   recommended: string | null;
+  recommendedBecause: string;
 } {
   const options = [...new Set(decision.options ?? [])].filter(Boolean);
   if (!options.length || options.length > 8 || options.some((o) => o.length > 200))
-    return { options: [], recommended: null };
+    return { options: [], recommended: null, recommendedBecause: "" };
   const recommended = decisionRecommended({
     options,
     optionDetails: decision.optionDetails,
@@ -168,6 +170,9 @@ export function decisionOptions(decision: YourMoveDecision): {
   return {
     options: first ? [first, ...options.filter((o) => o !== first)] : options,
     recommended: first,
+    recommendedBecause: first
+      ? becauseText(recommendationBecause(decision.recommendation ?? "", first)).slice(0, 160)
+      : "",
   };
 }
 
@@ -241,6 +246,7 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     open: null,
     options: [] as string[],
     recommended: null,
+    recommendedBecause: "",
     autoShipId: null,
     projectId: null,
   };

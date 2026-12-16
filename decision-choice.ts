@@ -42,6 +42,24 @@ export function decisionRecommended(decision: DecisionChoices): string | null {
 }
 
 /**
+ * Why the orchestrator recommends its option: the words of its recommendation
+ * after the option itself ("Ship it: the review passed" gives "the review
+ * passed"), without a leading "because" or a closing full stop. Empty when
+ * the recommendation is only the option, or doesn't start with it.
+ */
+export function recommendationBecause(recommendation: string, option: string): string {
+  const text = recommendation.replace(/\s+/g, " ").trim();
+  const named = option.replace(/\s+/g, " ").trim();
+  if (!named || !text.toLowerCase().startsWith(named.toLowerCase())) return "";
+  return text
+    .slice(named.length)
+    .replace(/^\s*(?:[:.—–-]\s*)+/, "")
+    .replace(/^because\s+/i, "")
+    .replace(/\.$/, "")
+    .trim();
+}
+
+/**
  * What a tap on an option sends (answerDecision): the recommended option
  * accepts the recommendation, any other option is the answer.
  */

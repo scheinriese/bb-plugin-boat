@@ -4,11 +4,19 @@ import {
   NATIVE_ASK_LIMITS,
   nativeAskText,
   nativeOption,
+  nativeRecommendation,
 } from "./native-ask.ts";
+import { reviewState } from "../board.ts";
 import type { Assignment, Ask, Member, Receipt } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import { deliveringDecision } from "../decision-answers.ts";
+
+/** A Review ask's Merge button, as its outcome: "Merge PR #12 into main". */
+export function mergeLabel(prUrl: string | null, baseBranch: string | null) {
+  const pr = prUrl?.match(/\/pull\/(\d+)/)?.[1];
+  return `Merge ${pr ? `PR #${pr}` : "the pull request"} into ${baseBranch ?? "its base branch"}`;
+}
 
 /** The monitor and Team actions mirror native records. Sidebar reads never do. */
 export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
@@ -213,18 +221,31 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
     for (const decision of decisions)
       guard("project decision", decision.id, () => {
         const text = nativeAskText(decision, taskTitle(decision));
+        // The orchestrator's own recommendation: its option is the primary
+        // button, with "Recommended: … because …" on the card.
+        const recommendation = nativeRecommendation(decision);
+        const recommends = (o: { id: string }) =>
+          recommendation !== null && o.id === String(recommendation.index);
         const adopted = byDecision.get(decision.id);
         if (adopted) {
-          // Asks adopted before this mapping were cut mid-word. Rewrite only the
-          // words of an ask still open; its options, answer and grants stay put,
-          // and the new revision turns any tap on the old wording stale.
+          // Asks adopted before this mapping were cut mid-word, or carried no
+          // recommendation. Rewrite only the words and the recommendation of an
+          // ask still open; its options, answer and grants stay put, and the
+          // new revision turns any tap on the old wording stale.
+          const because = recommendation?.because ?? "";
           if (
             adopted.state === "open" &&
             (adopted.title !== text.title ||
               adopted.unblocks !== text.unblocks ||
-              adopted.context !== text.context)
+              adopted.context !== text.context ||
+              adopted.recommendedBecause !== because ||
+              adopted.options.some((o) => o.recommended !== recommends(o)))
           ) {
-            const next = engine.putAsk(adopted, text);
+            const next = engine.putAsk(adopted, {
+              ...text,
+              recommendedBecause: because,
+              options: adopted.options.map((o) => ({ ...o, recommended: recommends(o) })),
+            });
             asks[asks.indexOf(adopted)] = next;
             byDecision.set(decision.id, next);
           }
@@ -246,8 +267,9 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
                 : String(i),
             ...nativeOption(decision.question, o),
             tier: "confirm",
-            recommended: false,
+            recommended: recommendation?.index === i,
           })),
+          recommendedBecause: recommendation?.because ?? "",
           secondary: "Not now",
           confirmLabel: "Apply this project decision",
           legacyDecisionId: decision.id,
@@ -406,6 +428,9 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
                 a.createdAt >= task.readyAt!,
             )
           ) {
+            // Merge is recommended only once the task's independent review approved it.
+            const approved =
+              reviewState(service.store.latestEvent(task.id, "review")?.text) === "approve";
             const ask = engine.createAsk({
               memberId: member.id,
               taskId: task.id,
@@ -418,11 +443,13 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
               options: [
                 {
                   id: "merge",
-                  label: "Merge",
+                  label: mergeLabel(task.prUrl, task.baseBranch),
                   effect: `Merge the pull request into ${task.baseBranch ?? "its base branch"}. It can't be undone.`,
                   tier: "confirm",
+                  recommended: approved,
                 },
               ],
+              recommendedBecause: approved ? "its independent review approved it" : "",
               secondary: "Send back",
               confirmLabel: "Merge the pull request",
             });

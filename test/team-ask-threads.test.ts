@@ -27,7 +27,7 @@ function grantAsk(engine: TeamEngine, member: Member, patch: Record<string, unkn
     title: "Let the video pipeline publish drafts",
     unblocks: "Publishing drafts without asking each time",
     secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Publish drafts for a week", tier: "confirm" }],
+    options: [{ id: "approve", label: "Approve", effect: "Publish drafts for a week", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
     scope: { actionClass: "external-send", targets: ["video-drafts"], members: [member.id], uses: 3, expiresAt: "2026-12-20T09:00:00Z" },
     ...patch,
   });
@@ -127,7 +127,7 @@ test("an ask shows only in its member's chats: its home, its open work, its live
   env.store.insert({ ...task, id: "t_done", status: "done", threadId: "chat-web-old", orchestratorThreadId: "home-web", error: null });
   const ask = (threadId: string | null, memberId = web.id) => ({
     memberId, threadId, verb: "Approve", title: "Ship the sticky header", unblocks: "Shipping it", secondary: "Deny",
-    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm" }],
+    options: [{ id: "approve", label: "Approve", effect: "Push to main", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
   });
   const call = async (input: unknown, threadId: string) => {
     const result = (await harness.behavior.callAgentTool("team_create_ask", input, { threadId })) as { content: { text: string }[] };
