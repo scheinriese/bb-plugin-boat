@@ -6,7 +6,7 @@ import {
   nativeOption,
   nativeRecommendation,
 } from "./native-ask.ts";
-import { reviewState } from "../board.ts";
+import { mergeRecommendation, reviewFacts, reviewKey } from "./review-recommendation.ts";
 import { optionLabel, type Assignment, type Ask, type Member, type Receipt } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
@@ -291,8 +291,12 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
       if (!tasksById.has(key)) versions.delete(key);
     for (const task of tasks) {
       if (task.role === "review" || historical.has(task.id)) continue;
+      // Its review: id, verdict and the head it approved, so a new verdict or
+      // new commits update its Review ask's recommendation.
+      const review = reviewFacts(service.store, task);
       // Include the few mutable display fields in case native updates share a millisecond.
       const version = JSON.stringify([
+        reviewKey(review),
         task.updatedAt,
         task.readyAt,
         task.status,
@@ -431,6 +435,28 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
           task.prUrl
         ) {
           const previous = asksByTask.get(task.id) ?? [];
+          // Merge is recommended only while the task's independent review
+          // approved the head it has now (src/team/review-recommendation.ts).
+          const recommendation = mergeRecommendation(review);
+          // Review asks already open follow the review: a later approval adds
+          // the recommendation, a newer verdict or new commits take it away.
+          for (const [index, open] of previous.entries())
+            if (
+              open.state === "open" &&
+              open.verb === "Review" &&
+              open.taskId === task.id &&
+              (open.recommendedBecause !== recommendation.because ||
+                open.options.some((o) => o.id === "merge" && o.recommended !== recommendation.recommended))
+            ) {
+              const next = engine.putAsk(open, {
+                options: open.options.map((o) => (o.id === "merge" ? { ...o, recommended: recommendation.recommended } : o)),
+                recommendedBecause: recommendation.because,
+              });
+              previous[index] = next;
+              // The ask pass below works from this list: keep it at the new revision.
+              const at = asks.indexOf(open);
+              if (at >= 0) asks[at] = next;
+            }
           if (
             !previous.some(
               (a) =>
@@ -438,9 +464,6 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
                 a.createdAt >= task.readyAt!,
             )
           ) {
-            // Merge is recommended only once the task's independent review approved it.
-            const approved =
-              reviewState(service.store.latestEvent(task.id, "review")?.text) === "approve";
             const ask = engine.createAsk({
               memberId: member.id,
               taskId: task.id,
@@ -456,10 +479,10 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
                   label: mergeLabel(task.prUrl, task.baseBranch),
                   effect: `Merge the pull request into ${task.baseBranch ?? "its base branch"}. It can't be undone.`,
                   tier: "confirm",
-                  recommended: approved,
+                  recommended: recommendation.recommended,
                 },
               ],
-              recommendedBecause: approved ? "its independent review approved it" : "",
+              recommendedBecause: recommendation.because,
               secondary: "Send back",
               confirmLabel: "Merge the pull request",
             });

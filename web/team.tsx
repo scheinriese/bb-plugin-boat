@@ -311,15 +311,18 @@ type AskActions = ReturnType<typeof useAskActions>;
 function AskButtons({
   ask,
   members,
+  stale,
   actions,
   small = false,
 }: {
   ask: Ask;
   members: readonly Member[];
+  /** Ship asks whose work changed since they were raised: no recommendation. */
+  stale: readonly string[];
   actions: AskActions;
   small?: boolean;
 }) {
-  const rec = askRecommendation(ask, members);
+  const rec = askRecommendation(ask, members, stale);
   const primary = primaryOptionId(ask, rec);
   return (
     <>
@@ -706,7 +709,7 @@ export function AskView({
       ) : answered ? (
         <AskReceipt ask={ask} member={member} actions={actions} now={now} grants={state.grants} reconfirm={reconfirm} />
       ) : ask.state === "open" ? (
-        <AskButtons ask={ask} members={state.members} actions={actions} />
+        <AskButtons ask={ask} members={state.members} stale={state.staleRecommendations} actions={actions} />
       ) : (
         <p className="team-receipt">{closedAskText(ask)}</p>
       )}
@@ -729,7 +732,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
   const dueText = dueLabel(ask, now);
   const meta = [member?.name ?? "Team", dueText].filter(Boolean).join(" · ");
   const reconfirm = needsReconfirm(ask, state.grants);
-  const rec = askRecommendation(ask, state.members);
+  const rec = askRecommendation(ask, state.members, state.staleRecommendations);
   if (ask.state !== "open")
     return (
       <div className="team-strip-box" data-state={ask.state}>
@@ -778,7 +781,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
             · {meta}
           </span>
         </span>
-        <AskButtons ask={ask} members={state.members} actions={actions} small />
+        <AskButtons ask={ask} members={state.members} stale={state.staleRecommendations} actions={actions} small />
       </div>
       {rec && (
         <p className="team-strip-recommends" data-chief={rec.chief ? "" : undefined}>

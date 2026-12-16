@@ -147,8 +147,17 @@ export interface AskRecommendation {
   by: Member | undefined;
   chief: boolean;
 }
-/** The asker's recommended option, else the one the chief recorded (team_recommend), else none. */
-export function askRecommendation(ask: Ask, members: readonly Member[]): AskRecommendation | null {
+/**
+ * The asker's recommended option, else the one the chief recorded
+ * (team_recommend), else none. None either for a ship ask whose work changed
+ * after it was raised (`stale`: TeamState.staleRecommendations).
+ */
+export function askRecommendation(
+  ask: Ask,
+  members: readonly Member[],
+  stale: readonly string[] = [],
+): AskRecommendation | null {
+  if (stale.includes(ask.id)) return null;
   const own = ask.options.find((o) => o.recommended);
   if (own)
     return { option: own, because: ask.recommendedBecause ?? "", by: members.find((m) => m.id === ask.memberId), chief: false };
@@ -221,7 +230,10 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
   const waiting = live.filter((a) => !isHeldSend(a, state.grants));
   const recommended =
     waiting
-      .map((ask) => ({ ask, rec: ask.state === "open" ? askRecommendation(ask, state.members) : null }))
+      .map((ask) => ({
+        ask,
+        rec: ask.state === "open" ? askRecommendation(ask, state.members, state.staleRecommendations ?? []) : null,
+      }))
       .find((r): r is { ask: Ask; rec: AskRecommendation } => r.rec !== null) ?? null;
   return {
     rows,

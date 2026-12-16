@@ -419,6 +419,12 @@ export const teamStateSchema = z.object({
    * and the strip leave them out, as Your move does.
    */
   finishedAsks: z.array(z.string()).max(2000).default([]),
+  /**
+   * Ship asks whose work changed after they were raised (a turn ran or runs
+   * on a task they name): the card shows no recommendation for them
+   * (src/team/review-recommendation.ts).
+   */
+  staleRecommendations: z.array(z.string()).max(2000).default([]),
 });
 export type TeamState = z.infer<typeof teamStateSchema>;
 export const TEAM_SIDEBAR_LIMITS = {
