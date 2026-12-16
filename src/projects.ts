@@ -5,6 +5,7 @@ import { z } from "zod";
 import { assertBranch, invalidBranchNames, normalizeRepo, parseBranchList } from "./providers/boat/api.ts";
 import { DEFAULT_PROTECTED_BRANCHES } from "./sandbox-repos.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
+import { autoPolicySchema, type AutoPolicy } from "../contract-consent.ts";
 
 /** Longest project instructions (they go into every brief of the project's tasks). */
 export const MAX_PROJECT_INSTRUCTIONS = 10_000;
@@ -63,8 +64,15 @@ export interface BoatProject {
   protocolPath: string | null;
   /** How workers run for this project's repos (chat = trusted: bb chats). */
   workerMode: "chat" | "boat";
-  /** How work lands: draft PRs (pr), or pushed to the base branch once you approve a preview (push). */
-  delivery: "pr" | "push";
+  /**
+   * How work lands: draft PRs (pr), pushed to the base branch once you
+   * approve a preview (push), or automatically after an independent review
+   * (auto: only with the owner's autoShip policy; its tasks land the
+   * policy's way, see landing()).
+   */
+  delivery: "pr" | "push" | "auto";
+  /** The owner's standing auto-ship policy (delivery auto); set only by setAutoPolicy. */
+  autoShip?: AutoPolicy | null;
   /** Branches no task may push to, on top of the base branches (and main, master and the extra ones from the settings). */
   protectedBranches: string[];
   /** Added to the brief of every task of this project ("" for none). */
@@ -138,7 +146,11 @@ export function normalizeProject(input: ProjectInput, existing?: BoatProject | n
     snapshot: clean(parsed.snapshot),
     protocolPath,
     workerMode: parsed.workerMode ?? existing?.workerMode ?? "chat",
-    delivery: parsed.delivery ?? existing?.delivery ?? "pr",
+    // saveProject can't turn auto on (its input has no "auto"); naming pr or
+    // push turns it off, and leaving delivery out keeps the owner's policy.
+    ...(parsed.delivery !== undefined || existing?.delivery !== "auto" || !existing.autoShip
+      ? { delivery: parsed.delivery ?? (existing?.delivery === "auto" ? (existing.autoShip?.landing ?? "push") : existing?.delivery) ?? "pr" }
+      : { delivery: "auto" as const, autoShip: existing.autoShip }),
     protectedBranches: protectedList,
     instructions: parsed.instructions !== undefined ? parsed.instructions.trim() : (existing?.instructions ?? ""),
     machineType: parsed.machineType !== undefined ? parsed.machineType : (existing?.machineType ?? null),
@@ -184,16 +196,39 @@ function providerPick(value: unknown): { sandboxProvider?: string } {
 
 type Row = Record<string, unknown>;
 
+/**
+ * auto only with a well-formed policy of this project's own (anything else
+ * falls back to the stricter push); pr and push carry no policy.
+ */
+function storedDelivery(project: Pick<BoatProject, "id" | "delivery" | "autoShip">): Pick<BoatProject, "delivery" | "autoShip"> {
+  if (project.delivery === "auto") {
+    const policy = autoPolicySchema.safeParse(project.autoShip);
+    return policy.success && policy.data.projectId === project.id ? { delivery: "auto", autoShip: policy.data } : { delivery: "push" };
+  }
+  return { delivery: project.delivery === "push" ? "push" : "pr" };
+}
+
+/** How this project's tasks land: auto lands its policy's way (pull requests merged, or commits shipped). */
+export function landing(project: Pick<BoatProject, "delivery" | "autoShip">): "pr" | "push" {
+  return project.delivery === "auto" ? (project.autoShip?.landing ?? "push") : project.delivery;
+}
+
+/** A saved project as save() takes it back (an auto project keeps its policy). */
+export function projectInput(project: BoatProject): ProjectInput {
+  const { autoShip: _policy, delivery, ...rest } = project;
+  return { ...rest, ...(delivery === "auto" ? {} : { delivery }) };
+}
+
 /** Projects saved before a field existed get its default. */
 function withDefaults(stored: BoatProject): BoatProject {
-  const { neverPaidClaude, sandboxProvider, ...project } = stored;
+  const { neverPaidClaude, sandboxProvider, autoShip: _autoShip, ...project } = stored;
   return {
     ...project,
     ...(neverPaidClaude === true ? { neverPaidClaude: true } : {}),
     ...providerPick(sandboxProvider),
     localBbProjectId: typeof project.localBbProjectId === "string" && project.localBbProjectId.length <= 200 ? project.localBbProjectId : null,
     workerMode: project.workerMode === "boat" ? "boat" : "chat",
-    delivery: project.delivery === "push" ? "push" : "pr",
+    ...storedDelivery(stored),
     protectedBranches: Array.isArray(project.protectedBranches) ? project.protectedBranches.filter((name) => typeof name === "string") : [],
     instructions: typeof project.instructions === "string" ? project.instructions : "",
     machineType: (MACHINE_TYPES as readonly unknown[]).includes(project.machineType) ? project.machineType : null,
@@ -250,6 +285,25 @@ export class ProjectStore {
     return project;
   }
 
+  /**
+   * The owner's auto-ship policy: only the owner channels call this (the
+   * Project settings handler and boat_delivery_policy's owner-message check,
+   * src/auto-ship.ts). null turns auto off and goes back to the policy's
+   * landing. Returns the saved project.
+   */
+  setAutoPolicy(id: string, policy: AutoPolicy | null): BoatProject {
+    const existing = this.get(id);
+    if (existing === null) throw new Error(`There is no project ${id}.`);
+    const parsed = policy === null ? null : autoPolicySchema.parse(policy);
+    if (parsed !== null && parsed.projectId !== id) throw new Error("This policy is for another project.");
+    const { autoShip: _old, ...rest } = existing;
+    const project: BoatProject = parsed === null
+      ? { ...rest, delivery: landing(existing), updatedAt: new Date().toISOString() }
+      : { ...rest, delivery: "auto", autoShip: parsed, updatedAt: new Date().toISOString() };
+    this.db().prepare(`UPDATE projects SET data = ?, updated_at = ? WHERE id = ?`).run(JSON.stringify(project), project.updatedAt, id);
+    return project;
+  }
+
   delete(id: string): boolean {
     const result = this.db().prepare(`DELETE FROM projects WHERE id = ?`).run(id) as { changes: number | bigint };
     return Number(result.changes) > 0;
@@ -289,7 +343,9 @@ export function toOrchestratorProject(project: BoatProject): OrchestratorProject
     snapshot: project.snapshot,
     protocolPath: project.protocolPath,
     workerMode: project.workerMode,
-    delivery: project.delivery,
+    // Thread metadata any agent can write never says auto: whether a ship
+    // goes automatically is read from the saved project (src/auto-ship.ts).
+    delivery: landing(project),
     protectedBranches: project.protectedBranches,
     instructions: project.instructions,
     reviewer: project.reviewer ?? null,

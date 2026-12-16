@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import type Database from "better-sqlite3";
 import plugin from "../server.ts";
 import { projectSchema, runsOnSchema, sandboxProvidersResultSchema, taskSchema, type SandboxProvidersResultDto } from "../contract.ts";
-import { ProjectStore } from "../src/projects.ts";
+import { ProjectStore, projectInput } from "../src/projects.ts";
 import { createProviderRegistry, unavailableProvider } from "../src/providers/registry.ts";
 import type { SandboxProvider } from "../src/providers/types.ts";
 import { PROVIDER_CATALOG, providerHandlers, providersView, runsOnOf, type BoatReading } from "../src/rpc-providers.ts";
@@ -249,7 +249,7 @@ test("setProjectRunsOn keeps an edit made while the providers were checked, and 
   projects.save(STOREFRONT);
   const pending = providerHandlers(runtime).setProjectRunsOn({ projectId: "storefront", provider: "instabox" });
   await instabox.checking;
-  projects.save({ ...projects.get("storefront")!, instructions: "Run the e2e tests too.", name: "Storefront web" });
+  projects.save({ ...projectInput(projects.get("storefront")!), instructions: "Run the e2e tests too.", name: "Storefront web" });
   instabox.release();
   const saved = await pending;
   assert.equal(saved.provider, "instabox");

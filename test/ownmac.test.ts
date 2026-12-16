@@ -35,7 +35,7 @@ import { BoatService } from "../src/service.ts";
 import { providerHandlers, runsOnOf } from "../src/rpc-providers.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { SshRequest } from "../src/providers/scaleway/ssh.ts";
-import { normalizeProject, toOrchestratorProject } from "../src/projects.ts";
+import { normalizeProject, projectInput, toOrchestratorProject } from "../src/projects.ts";
 import { runsOnLine } from "../web/providers-logic.ts";
 
 const local = { hardware: "a".repeat(64), user: "fake-owner", uid: 501 };
@@ -396,7 +396,7 @@ async function routingFixture(monthly = false, rentalId="fake-rental") {
   });
   const start = (provider = "ownmac", system: "macos" | "linux" = "macos") => {
     project = normalizeProject(
-      { ...project, sandboxProvider: provider, sandboxSystem: system },
+      { ...projectInput(project), sandboxProvider: provider, sandboxSystem: system },
       project,
     );
     return service.startTask({

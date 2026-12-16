@@ -1,4 +1,5 @@
 import { projectRpcMethods } from "./contract-projects.ts";
+import { autoPolicySchema } from "./contract-consent.ts";
 import { sidebarRpcMethods } from "./contract-sidebar.ts";
 import { queuedStartSchema } from "./contract-start-queue.ts";
 import { machinePowerSchema, sandboxInventorySchema, sandboxMacLeaseSchema } from "./contract-sandboxes.ts";
@@ -199,8 +200,13 @@ export const projectSchema = z.object({
   protocolPath: z.string().nullable(),
   /** chat: Run tasks as chats (only matters when How tasks run is As chats for projects or everywhere). */
   workerMode: z.enum(["chat", "boat"]),
-  /** pr: draft pull requests; push: ships to the base branch after you approve a preview. */
-  delivery: z.enum(["pr", "push"]),
+  /**
+   * pr: draft pull requests; push: ships to the base branch after you approve
+   * a preview; auto: ships automatically after an independent review (only
+   * with autoShip, set by the owner: never through saveProject).
+   */
+  delivery: z.enum(["pr", "push", "auto"]),
+  autoShip: autoPolicySchema.nullable().optional(),
   /** Branches no task may push to, on top of the base branches. */
   protectedBranches: z.array(z.string()),
   /** Added to the brief of every task of this project ("" for none). */
@@ -217,6 +223,15 @@ export const projectSchema = z.object({
   updatedAt: z.string(),
 });
 export type ProjectDto = z.infer<typeof projectSchema>;
+
+/**
+ * A project's delivery as saveProject takes it: auto isn't an input (only
+ * the owner's policy switch makes it), so an auto project's edits leave it out
+ * and keep the policy; naming pr or push turns auto off.
+ */
+export function keptDelivery(delivery: ProjectDto["delivery"]): "pr" | "push" | undefined {
+  return delivery === "auto" ? undefined : delivery;
+}
 
 // Same limits as the server's projects.ts schema, so the form gets field errors.
 export const projectInputSchema = z.object({

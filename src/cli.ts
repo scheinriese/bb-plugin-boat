@@ -20,7 +20,8 @@ import {
 } from "./format.ts";
 import { ConfigError, applyImport, changeCount, exportConfig, planImport, summarize, summaryText } from "./config.ts";
 import { listLocalProjects } from "./local-projects.ts";
-import { alwaysProtectedBranches, protectedBranches, toOrchestratorProject, type BoatProject } from "./projects.ts";
+import { alwaysProtectedBranches, projectInput, protectedBranches, toOrchestratorProject, type BoatProject } from "./projects.ts";
+import { keptDelivery } from "../contract.ts";
 import { parseProjectRef, type Runtime } from "./runtime.ts";
 import { TaskError, type ProjectAccess } from "./service.ts";
 import { renderSharedProtocol } from "./protocol.ts";
@@ -1628,7 +1629,7 @@ export function buildCli(runtime: Runtime) {
                 snapshot: value(options.snapshot, existing.snapshot),
                 protocolPath: existing.protocolPath,
                 workerMode: (options.workers as "chat" | "boat" | undefined) ?? existing.workerMode,
-                delivery: (options.delivery as "pr" | "push" | undefined) ?? existing.delivery,
+                delivery: (options.delivery as "pr" | "push" | undefined) ?? keptDelivery(existing.delivery),
                 ...(options["protected-branches"] !== undefined
                   ? { protectedBranches: options["protected-branches"].trim() === "none" ? [] : options["protected-branches"] }
                   : {}),
@@ -1718,7 +1719,7 @@ export function buildCli(runtime: Runtime) {
             if (!(PROVIDER_IDS as readonly string[]).includes(provider)) {
               throw new PluginCliError(`"${positionals.provider}" isn't a sandbox provider.`, { code: "invalid_value", hint: `Use one of: ${PROVIDER_IDS.join(", ")}.` });
             }
-            const saved = runtime.projects.save({ ...project, sandboxProvider: provider as ProviderId, sandboxSystem: projectSystem(provider, project.sandboxSystem) });
+            const saved = runtime.projects.save({ ...projectInput(project), sandboxProvider: provider as ProviderId, sandboxSystem: projectSystem(provider, project.sandboxSystem) });
             runtime.changed();
             const off = service.sandboxProviders.get(provider) === null;
             return out({ project: saved.id, runsOn: saved.sandboxProvider ?? DEFAULT_PROVIDER_ID, enabled: !off }, options.json, () =>

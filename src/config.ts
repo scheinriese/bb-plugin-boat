@@ -8,7 +8,7 @@
 // ignored, and settings that moved to the plugin's own storage go there.
 import type { PluginSettingDescriptor, PluginSettingValue } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { normalizeProject, projectInputSchema, slugify, type BoatProject, type ProjectInput, type ProjectStore } from "./projects.ts";
+import { landing, normalizeProject, projectInputSchema, slugify, type BoatProject, type ProjectInput, type ProjectStore } from "./projects.ts";
 import { MAX_PROTOCOL_CHARS, type ProtocolFile } from "./protocol.ts";
 import {
   LEGACY_WORKER_SETTINGS,
@@ -88,7 +88,9 @@ export async function exportConfig(deps: ConfigDeps, now = new Date()): Promise<
     version: CONFIG_VERSION,
     exportedAt: now.toISOString(),
     settings,
-    projects: deps.projects.list(),
+    // A file never carries the owner's auto-ship policy: an auto project is
+    // exported the way it lands, and turned on again in the bb it goes to.
+    projects: deps.projects.list().map(({ autoShip: _policy, ...project }) => ({ ...project, delivery: landing({ ...project, autoShip: _policy }) })),
     modelTiers: tiers.custom ? tiers.tiers : null,
     protocol: protocol.custom ? { text: protocol.text } : null,
   };
@@ -323,6 +325,8 @@ export async function planImport(deps: ConfigDeps, text: string, options: { repl
     const before = deps.projects.get(id);
     // A project is exported with Never continue on paid Claude only when it's on: absent means off.
     const input = { ...entry, id, neverPaidClaude: entry.neverPaidClaude ?? false } as ProjectInput & { id: string };
+    // Its own export doesn't turn an auto project off: the file says how it lands.
+    if (before?.delivery === "auto" && input.delivery === landing(before)) delete input.delivery;
     let normalized: BoatProject;
     try {
       normalized = normalizeProject(input, before);

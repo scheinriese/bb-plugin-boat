@@ -46,7 +46,7 @@ import { ChatRecoveryStore, createChatRecovery } from "./src/chat-recovery.ts";
 import { GOAL_EVENT_TYPES, type TurnEventRow } from "./src/steer-retry.ts";
 import { createConnectCheck } from "./src/connect.ts";
 import { createRepoFileReader, ghStatus } from "./src/github.ts";
-import { ProjectStore, parseOrchestratorProject } from "./src/projects.ts";
+import { ProjectStore, landing, parseOrchestratorProject } from "./src/projects.ts";
 import { ProtocolStore } from "./src/protocol.ts";
 import { createQuotaReader } from "./src/quota.ts";
 import { DEFAULT_LIMIT_MS, PROVIDER_OF_ID, createLimitTracker, limitFromErrorText, limitFromTurnFailure, limitWindowFromErrorText, limitWindowFromTurnFailure, type TurnFailure } from "./src/limits.ts";
@@ -416,7 +416,7 @@ export default async function plugin(bb: BbPluginApi) {
       const owners = projects.list().filter((project) => project.repos.some((entry) => entry.repo.toLowerCase() === lower && entry.baseBranch === baseBranch));
       if (owners.length === 0) return null;
       // The stricter one wins: if any project ships this repo's base after approval, workers only commit.
-      return owners.some((project) => project.delivery === "push") ? "push" : "pr";
+      return owners.some((project) => landing(project) === "push") ? "push" : "pr";
     },
     repoBaseBranches: (repo) => {
       // Every project with this repo protects its base branch and its own protected branches.

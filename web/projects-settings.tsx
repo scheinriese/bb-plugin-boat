@@ -16,7 +16,7 @@ import {
   experimental_useRpcQuery,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
-import { rpcContract, type ProjectDto } from "../contract";
+import { keptDelivery, rpcContract, type ProjectDto } from "../contract";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -73,6 +73,7 @@ type Delivery = ProjectDto["delivery"];
 const DELIVERY_LABEL: Record<Delivery, string> = {
   pr: "Draft pull requests",
   push: "Ship to the base branch after I approve",
+  auto: "Ships automatically after independent review",
 };
 
 /** A repo to start a new project from, e.g. one typed in the New task dialog. */
@@ -166,9 +167,11 @@ function LegacyProjectsSettings({ page }: { page: boolean }) {
                   </dd>
                   <dt className="text-muted-foreground">Work lands</dt>
                   <dd>
-                    {project.delivery === "push"
-                      ? "Ships to the base branch after your OK"
-                      : "Pull requests"}
+                    {project.delivery === "auto"
+                      ? DELIVERY_LABEL.auto
+                      : project.delivery === "push"
+                        ? "Ships to the base branch after your OK"
+                        : "Pull requests"}
                   </dd>
                   <dt className="text-muted-foreground">Sandbox</dt>
                   <dd>
@@ -299,6 +302,10 @@ function ProjectRow({
           {project.delivery === "push" ? (
             <span title="No pull requests: tasks commit, and you ship approved work to the base branch">
               ships after approval
+            </span>
+          ) : project.delivery === "auto" ? (
+            <span title="Ships without asking you, once an independent review approves the exact head and checks pass">
+              ships automatically
             </span>
           ) : null}
           {project.protectedBranches.length > 0 ? (
@@ -507,7 +514,7 @@ function ProjectForm({
         snapshot: snapshot.trim() || null,
         protocolPath: protocolPath.trim() || null,
         workerMode,
-        delivery,
+        delivery: keptDelivery(delivery),
         protectedBranches: protectedText,
         instructions: instructions.trim(),
         machineType,
@@ -713,7 +720,8 @@ function ProjectForm({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {(Object.keys(DELIVERY_LABEL) as Delivery[]).map((value) => (
+            {/* Auto is turned on in the project's Delivery settings only (an owner tap with a hold). */}
+            {(["pr", "push", ...(delivery === "auto" ? ["auto" as const] : [])] as Delivery[]).map((value) => (
               <SelectItem key={value} value={value}>
                 {DELIVERY_LABEL[value]}
               </SelectItem>

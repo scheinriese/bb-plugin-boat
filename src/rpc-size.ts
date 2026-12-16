@@ -2,6 +2,7 @@
 // dialog's facts, the move itself, and a project's size.
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
 import type { Runtime } from "./runtime.ts";
+import { projectInput } from "./projects.ts";
 
 /** Wraps a handler so expected failures reach the UI as refusals (rpc.ts refuse). */
 type Refuse = <T>(fn: () => Promise<T>) => Promise<T>;
@@ -33,7 +34,7 @@ export function sizeHandlers(runtime: Runtime, refuse: Refuse) {
       refuse(async () => {
         const project = runtime.projects.get(projectId);
         if (project === null) throw new experimental_PluginRpcRefusal({ code: "not_found", message: `No project "${projectId}".` });
-        const saved = runtime.projects.save({ ...project, machineType });
+        const saved = runtime.projects.save({ ...projectInput(project), machineType });
         runtime.changed();
         const verdict = await service.sizes.projectSizeVerdict(saved.machineType, service.sandboxProviders.forProject(saved));
         return { name: saved.name, machineType: saved.machineType, allowed: verdict.allowed, reason: verdict.reason };

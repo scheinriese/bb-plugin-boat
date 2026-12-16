@@ -21,7 +21,7 @@ import {
   type SandboxProvidersResultDto,
 } from "../contract-providers.ts";
 import { SIZE_SPECS } from "./memory.ts";
-import type { BoatProject } from "./projects.ts";
+import { projectInput, type BoatProject } from "./projects.ts";
 import type { BoatFacts } from "./providers/boat/setup.ts";
 import type { ProviderRegistry } from "./providers/registry.ts";
 import type { MachineType, SandboxProvider } from "./providers/types.ts";
@@ -434,7 +434,7 @@ export function providerHandlers(runtime: Runtime, now = Date.now) {
       }
       const macProvider = service.sandboxProviders.all.find(candidate => `${candidate.id}-macos` === provider || (candidate.id === provider && candidate.caps.os === "macos"));
       const providerId = macProvider?.id ?? provider;
-      const saved = runtime.projects.save({ ...project, sandboxProvider: providerId === service.sandboxProviders.default.id ? null : providerId, sandboxSystem: macProvider ? "macos" : "linux" });
+      const saved = runtime.projects.save({ ...projectInput(project), sandboxProvider: providerId === service.sandboxProviders.default.id ? null : providerId, sandboxSystem: macProvider ? "macos" : "linux" });
       runtime.changed();
       bb.rpc.experimental_invalidate([PROVIDERS_TAG]);
       return projectRow(saved, service.sandboxProviders);

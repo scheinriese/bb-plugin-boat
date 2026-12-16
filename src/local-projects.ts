@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { normalizeRepo } from "./providers/boat/api.ts";
-import { protectedBranches, type OrchestratorProject, type ProjectStore } from "./projects.ts";
+import { landing, protectedBranches, type OrchestratorProject, type ProjectStore } from "./projects.ts";
 
 export interface LocalProject {
   bbProjectId: string;
@@ -187,7 +187,7 @@ export function localToOrchestratorProject(local: LocalProject, projects: Projec
     protocolPath: match?.protocolPath ?? null,
     // Your own local checkout: trusted like a project, unless its project says otherwise.
     workerMode: match?.workerMode ?? "chat",
-    delivery: match?.delivery ?? "pr",
+    delivery: match ? landing(match) : "pr",
     protectedBranches: match?.protectedBranches ?? [],
     instructions: match?.instructions ?? "",
     source: "local",

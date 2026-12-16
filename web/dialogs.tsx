@@ -24,6 +24,7 @@ import {
   ORCHESTRATOR_EFFORT_VALUES,
   rpcContract,
   rpcErrorInfo,
+  keptDelivery,
   type LocalProjectDto,
   type OrchestratorChoicesDto,
   type OrchestratorEffortDto,
@@ -927,7 +928,7 @@ function SaveSnapshotForm({
           snapshot: saved.name,
           protocolPath: project.protocolPath,
           workerMode: project.workerMode,
-          delivery: project.delivery,
+          delivery: keptDelivery(project.delivery),
         });
         toast.success(
           `Saved ${saved.name}; ${project.name}'s tasks start from it`,

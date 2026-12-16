@@ -15,7 +15,7 @@ import {
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import { rpcContract, type ProjectDto } from "../contract";
+import { keptDelivery, rpcContract, type ProjectDto } from "../contract";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -530,7 +530,7 @@ export function ProjectEditor({
       project?.repos.map((repo) => `${repo.repo} · base ${repo.baseBranch}`) ??
       [],
   );
-  const [delivery, setDelivery] = useState(
+  const [delivery, setDelivery] = useState<ProjectDto["delivery"]>(
     initialState?.delivery ?? project?.delivery ?? "pr",
   );
   const [size, setSize] = useState(
@@ -625,7 +625,7 @@ export function ProjectEditor({
         ...(project ? { id: project.id } : {}),
         name: name.trim(),
         repos,
-        delivery,
+        delivery: keptDelivery(delivery),
         machineType: size,
         reviewer,
         protectedBranches: protectedText,
@@ -920,7 +920,7 @@ export function ProjectEditor({
           </>
         )}
         <FieldGroup label="How work lands">
-          <Segments<"pr" | "push">
+          <Segments<ProjectDto["delivery"]>
             name="project-delivery"
             value={delivery}
             onChange={setDelivery}

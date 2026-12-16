@@ -22,6 +22,10 @@ export const ownerConsentSchema = z.object({
     z.object({ kind: z.literal("task"), taskId: z.string(), action: z.enum(["ship", "merge"]), requestId: z.string() }),
     /** A Harbormaster decision's answer, as answerDecision delivers it. Never an OK to ship or discard by itself. */
     z.object({ kind: z.literal("decision"), decisionId: z.string(), answer: z.string() }),
+    /** A standing policy: this project ships automatically after an independent review. */
+    z.object({ kind: z.literal("policy"), projectId: z.string(), mode: z.literal("auto") }),
+    /** Undo of one automatic ship (a revert commit or a revert pull request). */
+    z.object({ kind: z.literal("undo"), auditId: z.string() }),
   ]),
   at: z.string(),
 });
@@ -61,3 +65,34 @@ export function answerSource(answer: { provenance: string; consent?: OwnerConsen
   if (answer.provenance === "typed reply") return "Typed reply";
   return null;
 }
+
+/**
+ * The owner's standing policy for one project: it ships automatically after
+ * an independent review (docs/team/SPEC.md §5.12). Made only by the owner's
+ * Project settings switch (a UI handler, its OwnerConsent's id in ref) or by
+ * the owner's own words in that project's orchestrator chat (a user-started
+ * turn, the message's id in ref). It ships nothing before effectiveAt (the
+ * 30 s hold), nor while paused; turning it off needs no check.
+ */
+export const autoPolicySchema = z.object({
+  id: z.string(),
+  kind: z.literal("policy"),
+  projectId: z.string(),
+  mode: z.literal("auto"),
+  source: z.enum(["settings", "chat"]),
+  /** settings: the OwnerConsent's id; chat: the owner's message (conversation outline id). */
+  ref: z.string(),
+  /** chat: the orchestrator chat and the owner's words. */
+  threadId: z.string().nullable(),
+  quote: z.string().nullable(),
+  at: z.string(),
+  effectiveAt: z.string(),
+  pausedAt: z.string().nullable(),
+  /**
+   * How its tasks land: push (commits the plugin ships to the base branch)
+   * or pr (pull requests the plugin merges); also the delivery it goes back
+   * to when turned off.
+   */
+  landing: z.enum(["pr", "push"]),
+});
+export type AutoPolicy = z.infer<typeof autoPolicySchema>;
