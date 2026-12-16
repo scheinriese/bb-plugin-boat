@@ -1,14 +1,16 @@
 // Entry points outside the Cloud agents page (web/entry-points.tsx): their
 // pure logic (web/entry-logic.ts) and the RPC behind them (threadRoles,
-// bbProjectRepo, setOrchestrator with a project, Ship from a task chat).
+// coordinateOffer, bbProjectRepo, setOrchestrator with a project, Ship from a
+// task chat).
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { SandboxSizeDto, TaskDto, ThreadRoleDto } from "../contract.ts";
+import { TAGS, type CoordinateOfferDto, type SandboxSizeDto, type TaskDto, type ThreadRoleDto } from "../contract.ts";
 import plugin from "../server.ts";
+import { COORDINATE_OFFER_KEY } from "../src/coordinate-offer.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import {
   CLOUD_AGENT_PREFIX,
@@ -21,6 +23,7 @@ import {
   unprefixDraft,
 } from "../web/entry-logic.ts";
 import { createTestHost } from "./fakes.ts";
+import { strictTeamSpawn } from "./team-spawn.ts";
 
 // ------------------------------------------------------------------ logic
 
@@ -133,7 +136,7 @@ async function setup() {
     const added = await harness.runCli(["project", "add", ...args]);
     assert.equal(added.exitCode, 0, added.stderr || added.stdout);
   }
-  return { harness, store, statePath };
+  return { bb, harness, store, statePath };
 }
 
 /** A task chat's task, as the store holds one (task chats need bb Connect, which tests don't have). */
@@ -194,6 +197,55 @@ test("setOrchestrator: a chat coordinates a project, task chats can't, and it ca
   const after = (await harness.callRpc("orchestrators", null)) as { orchestrators: { threadId: string }[] };
   assert.equal(after.orchestrators.some((entry) => entry.threadId === "thr_plain"), false);
   assert.deepEqual(((await harness.callRpc("threadRoles", { keys: ["thr_plain"] })) as Roles).thr_plain, { kind: "chat" });
+});
+
+type Offers = Record<string, CoordinateOfferDto>;
+
+test("coordinateOffer: plain chats that started 2+ tasks, never Team's chats, and a dismissal sticks", async (t) => {
+  const { bb, harness, store } = await setup();
+  t.after(() => harness.lifecycle.dispose());
+  const offers = async (...keys: string[]) => (await harness.callRpc("coordinateOffer", { keys })) as Offers;
+  const started = (id: string, from: string) =>
+    chatTask(store, { id, threadId: `thr_${id}`, branch: `boat/${id}`, sandboxId: `bx_${id}`, orchestratorThreadId: from });
+
+  started("t_one01", "thr_plain");
+  assert.deepEqual(await offers("thr_plain"), { thr_plain: null }, "one task isn't worth coordinating");
+  started("t_two02", "thr_plain");
+  started("t_three3", "thr_other");
+  started("t_four04", "thr_other");
+  assert.deepEqual(await offers("thr_plain", "thr_other", "thr_t_one01", "thr_new"), {
+    thr_plain: { tasks: 2 },
+    thr_other: { tasks: 2 },
+    thr_t_one01: null,
+    thr_new: null,
+  });
+
+  // The Team chief's home chat never gets it, with Team on or off.
+  harness.sdk.stub("threads.spawn", strictTeamSpawn(async () => ({ thread: { id: "home-chief" } })));
+  harness.sdk.stub("system.uiPreferences.list", async () => ({ preferences: {} }));
+  await harness.callRpc("teamSave", { enabled: true, name: "Chief" });
+  assert.equal(store.team.list("member").find((m) => m.kind === "lead")?.homeThreadId, "home-chief");
+  started("t_chief1", "home-chief");
+  started("t_chief2", "home-chief");
+  assert.deepEqual(await offers("home-chief", "thr_plain"), { "home-chief": null, thr_plain: { tasks: 2 } });
+  await harness.callRpc("teamSave", { enabled: false });
+  assert.deepEqual(await offers("home-chief"), { "home-chief": null });
+
+  // Dismissed in one chat: gone there for good (kept in the plugin's kv), still offered in the other.
+  const before = harness.inspection.experimental_rpcInvalidations.length;
+  assert.deepEqual(await harness.callRpc("dismissCoordinateOffer", { threadId: "thr_plain" }), { ok: true });
+  assert.ok(
+    harness.inspection.experimental_rpcInvalidations.slice(before).some((tags) => tags?.includes(TAGS.coordinateOffer)),
+    "open chats read it again",
+  );
+  assert.deepEqual(await bb.storage.kv.get(COORDINATE_OFFER_KEY), ["thr_plain"]);
+  started("t_five05", "thr_plain");
+  assert.deepEqual(await offers("thr_plain", "thr_other"), { thr_plain: null, thr_other: { tasks: 2 } }, "more tasks don't bring it back");
+  await assert.rejects(harness.callRpc("dismissCoordinateOffer", { threadId: "" }), /validation failed/);
+
+  // Not a setting, and not in a backup.
+  const exported = (await harness.callRpc("exportConfig", null)) as { text: string };
+  assert.doesNotMatch(exported.text, /coordinateOffer/i);
 });
 
 test("bbProjectRepo finds a bb project's repo and the project that has it", async (t) => {

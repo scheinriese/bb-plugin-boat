@@ -2,6 +2,7 @@
 // project coordination. Core owns the draft and selected environment.
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -361,20 +362,35 @@ function useHeaderData(input: PluginThreadActionDataInput) {
   };
 }
 
+/**
+ * Under the composer of a plain chat that started 2+ tasks: an offer to
+ * coordinate them from here. The server decides where (never in Team's chats,
+ * never again in a chat where it was dismissed: src/coordinate-offer.ts).
+ */
 function CoordinateOffer() {
   const composer = useComposer();
   const threadId =
     composer.scope.kind === "thread" ? composer.scope.threadId : "";
   const projectId = useBbContext().projectId;
-  const tasks = useThreadTasks(threadId);
-  const roles = useThreadRoles({ threadIds: [threadId] });
-  const [dismissed, setDismissed] = useState(false);
-  if (dismissed || tasks.length < 2 || roles?.[threadId]?.kind !== "chat")
-    return null;
+  const keys = useMemo(() => (threadId ? [threadId] : []), [threadId]);
+  const { data } = experimental_useRpcKeyedQuery({
+    contract: rpcContract,
+    method: "coordinateOffer",
+    keys,
+    enabled: keys.length > 0,
+  });
+  const dismiss = experimental_useRpcMutation({
+    contract: rpcContract,
+    method: "dismissCoordinateOffer",
+  });
+  // Hidden at once on click; the server keeps it hidden from then on.
+  const [hiddenIn, setHiddenIn] = useState<string | null>(null);
+  const offer = data?.[threadId] ?? null;
+  if (offer === null || hiddenIn === threadId) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
       <span className="min-w-0 flex-1 text-muted-foreground">
-        This chat has started {tasks.length} tasks. Coordinate their work from
+        This chat has started {offer.tasks} tasks. Coordinate their work from
         here?
       </span>
       <Button
@@ -390,7 +406,17 @@ function CoordinateOffer() {
       >
         Coordinate from here
       </Button>
-      <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          setHiddenIn(threadId);
+          dismiss.mutate({ threadId }).catch((error: unknown) => {
+            setHiddenIn(null);
+            showError(error);
+          });
+        }}
+      >
         Just this task
       </Button>
     </div>

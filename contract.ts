@@ -81,6 +81,8 @@ export const TAGS = {
   relay: "boat:relay",
   setup: "boat:setup",
   settings: "boat:settings",
+  /** The chats whose coordinate offer was dismissed (dismissCoordinateOffer). */
+  coordinateOffer: "boat:coordinate-offer",
 } as const;
 
 // ------------------------------------------------------------- setup checks
@@ -391,6 +393,10 @@ export const threadRoleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("chat") }),
 ]);
 export type ThreadRoleDto = z.infer<typeof threadRoleSchema>;
+
+/** A chat's offer to coordinate the tasks it started (rpc coordinateOffer); null: no offer. */
+export const coordinateOfferSchema = z.object({ tasks: z.number().int().nonnegative() }).nullable();
+export type CoordinateOfferDto = z.infer<typeof coordinateOfferSchema>;
 
 export const taskDetailSchema = taskSchema.extend({
   brief: z.string(),
@@ -1039,6 +1045,22 @@ export const rpcContract = defineRpcContract({
     input: z.object({ keys: z.array(z.string()) }),
     output: z.record(z.string(), threadRoleSchema),
     keyTags: () => [TAGS.tasks],
+  },
+  /**
+   * Keyed by thread id: whether the chat's composer offers to coordinate the
+   * tasks it started (src/coordinate-offer.ts), with how many it started; null
+   * when it doesn't: not a plain chat, under 2 tasks, one of Team's chats, or
+   * dismissed there.
+   */
+  coordinateOffer: {
+    input: z.object({ keys: z.array(z.string()) }),
+    output: z.record(z.string(), coordinateOfferSchema),
+    keyTags: () => [TAGS.tasks, TAGS.coordinateOffer, "boat:team"],
+  },
+  /** Don't offer it in this chat again (every device; the chat's menu still has it). */
+  dismissCoordinateOffer: {
+    input: z.object({ threadId: z.string().min(1).max(200) }),
+    output: ok,
   },
   // ------------------------------------------------------------- board
   /** The overview: one orchestrator's (threadId) or everything (null). */

@@ -19,6 +19,7 @@ import { resolveBoatBinary } from "./providers/boat/cli.ts";
 import { MACHINE_TYPES, PROVIDER_NAMES, ProviderError, autoStopHours, type ExplainedError, type MachineType, type SandboxInfo as Sandbox } from "./providers/types.ts";
 import { describeClose } from "./close-outcome.ts";
 import { uiStateHandlers } from "./ui-state.ts";
+import { coordinateOffers, createDismisser, readDismissed } from "./coordinate-offer.ts";
 import { orchestratorChoiceHandlers } from "./orchestrator-agent.ts";
 import { parseReport } from "./briefs.ts";
 import { resultExcerpt } from "./format.ts";
@@ -457,6 +458,7 @@ export function registerRpc(runtime: Runtime): void {
   }
 
   const projectSnapshots = projectSnapshotHandlers(runtime);
+  const dismissCoordinateOffer = createDismisser(bb.storage.kv);
   bb.rpc.register(rpcContract, {
     ...fidelityHandlers(runtime),
     ...projectSnapshots,
@@ -1084,6 +1086,20 @@ export function registerRpc(runtime: Runtime): void {
             : { kind: "chat" };
       }
       return result;
+    },
+
+    coordinateOffer: async ({ keys }) =>
+      coordinateOffers(keys.slice(0, 200), {
+        orchestrators: service.store.orchestratorThreadIds().current,
+        runsTask: (threadId) => service.store.byThread(threadId)?.runner === "chat",
+        started: (threadId) => service.store.list({ orchestratorThreadId: threadId, limit: 100 }).length,
+        team: service.store.team,
+        dismissed: new Set(await readDismissed(bb.storage.kv)),
+      }),
+    dismissCoordinateOffer: async ({ threadId }) => {
+      await dismissCoordinateOffer(threadId);
+      bb.rpc.experimental_invalidate([TAGS.coordinateOffer]);
+      return { ok: true as const };
     },
 
     refresh: async () => {
