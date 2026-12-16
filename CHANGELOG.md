@@ -373,6 +373,16 @@
   and comes back unanswered. Nothing is widened: a repo-wide target is
   never mapped onto tasks, a grant still left on such an ask is revoked,
   and per-task and standing ship grants work as before.
+- **An approval for work that already shipped leaves Your move too.** A
+  ship ask whose tasks all have their work on the base branch already
+  (shipped another way since their last turn, such as from the overview,
+  auto-ship or the chief's chat, or with nothing left off the base) closes
+  with "This work already shipped: its commits are on the base branch, so
+  this permission no longer applies. New work gets a new ask." One whose
+  tasks were closed unshipped says "This task was closed", and a pull
+  request's Review ask whose task merged says "This pull request already
+  merged". A task with a turn running is never judged, and an ask that
+  still has a task to ship stays.
 - **A ship confirm that can't read the commits says so and stays open.**
   When the plugin can't read the task's commits (a stopped sandbox), the
   confirm shows why in place of "Reading the task's commits…", once, with

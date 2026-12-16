@@ -1261,7 +1261,21 @@ when:
   project's orchestrator chat." A target is never mapped onto tasks;
 - its scope's expiry has passed, whatever its action class;
 - every member its scope names is inactive as the guard reads them: paused
-  (status or a pause requested), archived or gone.
+  (status or a pause requested), archived or gone;
+- it's a `ship` scope whose tasks all have their work on the base branch
+  already, as Harbormaster recorded it (`deliveryOf` in
+  `src/team/stale-asks.ts`, never a guess): shipped since the task's last
+  turn, nothing left off the base when that turn ended (`unshipped` 0, its
+  head already there), or its pull request merged: "This work already
+  shipped: its commits are on the base branch, so this permission no longer
+  applies. New work gets a new ask." When they were closed and not all
+  shipped: "This task was closed, so this permission no longer applies." A
+  task that's running or starting is never judged (it may still commit),
+  and a standing ask with any task still to ship stays.
+
+A pull request's Review ask already closes when its task is done; once the
+task merged, its card says "This pull request already merged, so there's
+nothing left to review."
 
 It leaves Your move, the tray and the strip; its confirm never opens, so
 `readShipWork` never runs for it. Retiring only narrows: a grant of the ask
