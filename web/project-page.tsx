@@ -37,11 +37,13 @@ import {
   useTask,
 } from "./hooks";
 import { ConfirmDialog, SaveSnapshotDialog } from "./dialogs";
+import { AutoShipDelivery } from "./auto-ship";
 import "./projects.css";
 
 import {
   readProjectEditorSession,
   retainProjectEditorDraft,
+  takeProjectDeliveryRequest,
   type EditorDraft,
   type ProjectEditing,
 } from "./project-editor-session";
@@ -117,6 +119,25 @@ export function ProjectsSurface({
   // Keep its committed draft outside either mount so resizing cannot discard it.
   const editorDraft = useRef<{ key: string; value: EditorDraft } | null>(null);
   const editorKey = editing === "new" ? "new" : (editing?.id ?? "");
+  // Your move's "Auto-ship settings": open that project's editor at Delivery.
+  const [deliveryFor, setDeliveryFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!projects.data) return;
+    const id = takeProjectDeliveryRequest();
+    const project = id ? projects.data.projects.find((item) => item.id === id) : undefined;
+    if (project) {
+      onEditingChange(project);
+      setDeliveryFor(project.id);
+    }
+  }, [projects.data]);
+  useEffect(() => {
+    if (deliveryFor === null || editorKey !== deliveryFor) return;
+    const timer = setTimeout(() => {
+      document.getElementById("project-delivery")?.scrollIntoView({ block: "center" });
+      setDeliveryFor(null);
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [deliveryFor, editorKey]);
   const closeEditor = () => {
     editorDraft.current = null;
     onEditingChange(null);
@@ -376,6 +397,73 @@ function CardLabel({ children }: { children: ReactNode }) {
 }
 function sizeLabel(size: string) {
   return size[0]!.toUpperCase() + size.slice(1);
+}
+/**
+ * Project settings → Delivery: pull requests, ship after your OK, or (an
+ * existing project) Ships automatically after independent review. Choosing
+ * automatic asks first; it turns on only with the panel's own button (the
+ * owner's tap), after a 30-second hold. Saving with pull request or ship
+ * turns it off.
+ */
+export function DeliveryField({
+  project,
+  delivery,
+  onChange,
+  base,
+}: {
+  project: ProjectDto | null;
+  delivery: ProjectDto["delivery"];
+  onChange(value: ProjectDto["delivery"]): void;
+  base: string;
+}) {
+  const landing = project?.delivery === "auto" ? (project.autoShip?.landing ?? "push") : (project?.delivery ?? "pr");
+  return (
+    <FieldGroup
+      label="Delivery"
+      hint={
+        project?.delivery === "auto" && delivery !== "auto"
+          ? "Saving turns auto-ship off."
+          : undefined
+      }
+    >
+      <div id="project-delivery" className="space-y-2">
+        <Segments<ProjectDto["delivery"]>
+          name="project-delivery"
+          value={delivery}
+          onChange={onChange}
+          roomy={!project}
+          options={[
+            {
+              value: "pr",
+              label: "Pull request",
+              hint: "review and merge on GitHub",
+            },
+            {
+              value: "push",
+              label: `Ship to ${base}`,
+              hint: "after your OK in the chat",
+            },
+            ...(project
+              ? [
+                  {
+                    value: "auto" as const,
+                    label: "Ships automatically",
+                    hint: "after independent review",
+                  },
+                ]
+              : []),
+          ]}
+        />
+        {project && delivery === "auto" && (
+          <AutoShipDelivery
+            project={project}
+            choosing={project.delivery !== "auto"}
+            onKeep={() => onChange(landing)}
+          />
+        )}
+      </div>
+    </FieldGroup>
+  );
 }
 function FieldGroup({
   label,
@@ -919,26 +1007,12 @@ export function ProjectEditor({
             </FieldGroup>
           </>
         )}
-        <FieldGroup label="How work lands">
-          <Segments<ProjectDto["delivery"]>
-            name="project-delivery"
-            value={delivery}
-            onChange={setDelivery}
-            roomy={!project}
-            options={[
-              {
-                value: "pr",
-                label: "Pull request",
-                hint: "review and merge on GitHub",
-              },
-              {
-                value: "push",
-                label: `Ship to ${project?.repos[0]?.baseBranch ?? base}`,
-                hint: "after your OK in the chat",
-              },
-            ]}
-          />
-        </FieldGroup>
+        <DeliveryField
+          project={project}
+          delivery={delivery}
+          onChange={setDelivery}
+          base={project?.repos[0]?.baseBranch ?? base}
+        />
         {project && (
           <FieldGroup label="Protected branches" hint="Tasks never push here.">
             <Input

@@ -59,3 +59,18 @@
 .docked-project-form[data-new="true"] fieldset > :not(legend) + :not(legend) {
   margin-top: 8px;
 }
+
+/* Project settings → Delivery: auto-ship's state (src/auto-ship.ts). */
+.boat-auto-ship-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #3fb950;
+}
+.boat-auto-ship-dot[data-state="starting"] {
+  background: #d29922;
+}
+.boat-auto-ship-dot[data-state="paused"] {
+  background: #8a8a8a;
+}
