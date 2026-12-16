@@ -882,3 +882,34 @@ test("action buttons wrap to a second line instead of cutting their label, in th
   // No surface appends "…" to an option's label any more.
   assert.doesNotMatch(readFileSync("web/team.tsx", "utf8"), /endsWith\("…"\)|`\$\{action\.label\}…`/);
 });
+
+test("a long label shows whole on the button, the recommendation, the folded line and the confirm", () => {
+  const t = calmTeam();
+  const outcome =
+    "Ship to Storefront checkout and pricing pages for the spring catalogue relaunch release/2027-spring-catalogue-checkout-pricing-and-localisation";
+  assert.ok(outcome.length > 120);
+  // Stored as the plugin stores it: bounded copies for 0.3.0, the whole label beside them.
+  const ask = t.engine.createAsk({
+    memberId: t.lead.id, verb: "Approve", title: "Ship the checkout relaunch", unblocks: "Shipping the relaunch",
+    secondary: "Deny", due: "2026-11-26T10:00:00Z",
+    options: [{ id: "approve", label: outcome, effect: "Push the task's commits.", tier: "confirm", recommended: true }],
+    recommendedBecause: "its review approved it",
+    scope: { actionClass: "ship", targets: ["t_checkout"], members: [t.lead.id], uses: 1, expiresAt: "2026-11-30T09:00:00Z" },
+    confirmLabel: outcome,
+  });
+  assert.ok(ask.options[0].label.length <= 100 && ask.confirmLabel.length <= 120, "0.3.0's copies");
+  assert.equal(ask.options[0].fullLabel, outcome);
+  assert.equal(ask.fullConfirmLabel, outcome);
+  const tray = render.renderTray(t.state(), at("09:00"));
+  const escaped = outcome.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  assert.match(tray, new RegExp(`data-kind="primary" data-recommended=""[^>]*>${escaped}<span[^>]*data-icon="Lock"`), "the recommended button, its whole label, branch included");
+  assert.ok(tray.includes(`Recommended: ${outcome} because its review approved it`));
+  assert.ok(!tray.includes(ask.options[0].label + "<"), "never the cut copy");
+  const folded = render.renderTray(t.state(), at("09:00"), {});
+  assert.ok(folded.includes(`· Web app lead recommends: ${outcome}</span>`));
+  const confirming = { ...t.state(), asks: t.state().asks.map((a) => (a.id === ask.id ? {
+    ...a, state: "confirming" as const,
+    answer: { option: "approve", text: "", at: "2026-11-26T09:00:00Z", surface: "tray", provenance: "owner tap" as const, consent: null },
+  } : a)) };
+  assert.equal(confirmButtonLabel(confirming.asks.find((a) => a.id === ask.id)!, t.lead), outcome);
+});

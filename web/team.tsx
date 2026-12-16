@@ -18,6 +18,7 @@ import {
   type ExperimentalBadge,
 } from "@get-bb/plugin-sdk/app";
 import {
+  optionLabel,
   teamRpcContract,
   type Ask,
   type Grant,
@@ -349,7 +350,7 @@ function AskButtons({
             disabled={actions.answering}
             onClick={() => void actions.choose(option.id)}
           >
-            {option.label}
+            {optionLabel(option)}
             {option.tier === "confirm" && (
               <Icon name="Lock" className="size-3" />
             )}
@@ -554,7 +555,8 @@ function AskReceipt({
   grants: readonly Grant[];
   reconfirm?: boolean;
 }) {
-  const label = ask.options.find((o) => o.id === ask.answer?.option)?.label;
+  const chosen = ask.options.find((o) => o.id === ask.answer?.option);
+  const label = chosen ? optionLabel(chosen) : undefined;
   const verb =
     ANSWERED_VERB[label ?? ""] ??
     (label
@@ -901,7 +903,7 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
           <span className="team-tray-count">{trayCountText(model.waiting)}</span>
           {folded && rec ? (
             <span className="team-tray-hint">
-              {`· ${rec.rec.by?.name ?? "The team"} recommends: ${rec.rec.option.label}`}
+              {`· ${rec.rec.by?.name ?? "The team"} recommends: ${optionLabel(rec.rec.option)}`}
             </span>
           ) : !folded && model.waiting > 1 ? (
             <span className="team-tray-hint">· most urgent first</span>

@@ -17,7 +17,7 @@ import { registerTools } from "../src/tools.ts";
 import { buildCli } from "../src/cli.ts";
 import { fidelityHandlers } from "../src/rpc-fidelity.ts";
 import type { Runtime } from "../src/runtime.ts";
-import { askSchema, type Ask, type TeamState } from "../contract-team.ts";
+import { askSchema, boundText, optionLabel, type Ask, type TeamState } from "../contract-team.ts";
 import {
   projectLeadInstructions,
   CONSENT,
@@ -275,6 +275,58 @@ test("adopted Harbormaster decisions read as concise asks with their full questi
   assert.ok(relay.input[0].text.includes(`Question: ${JSON.stringify(stale(task))}`));
   assert.match(relay.input[0].text, /Answer: "Ship it"/);
   assert.equal(e.store.decision(d.id)?.answer, "Ship it");
+});
+
+test("a decision's long option stays whole: on its button, in its confirm and in the answer the lead gets", async (t) => {
+  const e = setup(t);
+  e.store.addOrchestrator("lead-chat", { id: "web", name: "Web app" });
+  const long =
+    "Run the Safari check with WebKit in Iris's sandbox, attach screenshots of every breakpoint and post them to the release thread";
+  assert.ok(long.length > 100);
+  const d = e.store.addDecision({
+    question: "Where should the Safari check run?",
+    recommendation: `${long}: the release is tomorrow`,
+    options: [long, "Wait for the build Mac"],
+    taskIds: [],
+    orchestratorThreadId: "lead-chat",
+  });
+  // An ask 0.3.0 adopted with the option cut at 100 characters, still open.
+  const cutDecision = e.store.addDecision({
+    question: "Which layout?",
+    recommendation: "",
+    options: [long, "One table"],
+    taskIds: [],
+    orchestratorThreadId: "lead-chat",
+  });
+  await e.harness.behavior.callRpc("teamSave", { enabled: true });
+  const members = e.team.engine.store.list("member");
+  const lead = members.find((m) => m.homeThreadId === "lead-chat")!;
+  const old = e.team.engine.store.list("ask").find((a) => a.legacyDecisionId === cutDecision.id)!;
+  const cut = e.team.engine.putAsk(old, {
+    options: old.options.map((o) => ({ ...o, fullLabel: null, label: o.id === "0" ? boundText(long, 100) : o.label })),
+  });
+  assert.equal(optionLabel(cut.options[0]), boundText(long, 100), "as 0.3.0 left it");
+  await e.team.prepare();
+  const repaired = e.team.engine.store.get("ask", cut.id);
+  assert.equal(optionLabel(repaired.options[0]), long, "the whole option is back");
+  assert.ok(repaired.options[0].label.length <= 100, "0.3.0 still reads its copy");
+
+  const ask = e.team.engine.store.list("ask").find((a) => a.legacyDecisionId === d.id)!;
+  assert.equal(optionLabel(ask.options[0]), long);
+  assert.ok(ask.options[0].label.length <= 100);
+  assert.equal(ask.options[0].recommended, true);
+  assert.equal(ask.recommendedBecause, "the release is tomorrow");
+  askSchema.parse(ask);
+  assert.ok(ask.options[0].effect.endsWith(`\n${long}`), "the confirm restates the whole option");
+  assert.equal(lead.id, ask.memberId);
+  const chosen = tapAnswer(e.team.engine, { askId: ask.id, revision: ask.revision, option: "0", text: "", surface: "tray" }).ask;
+  const { confirmToken } = e.team.engine.openConfirm(ask.id, chosen.revision);
+  tapConfirm(e.team.engine, ask.id, chosen.revision, confirmToken);
+  await e.team.prepare();
+  await e.team.settle();
+  const relay = e.sent.find((m) => m.input[0].text.includes(ask.id))!;
+  assert.ok(relay.input[0].text.includes(`Answer: ${JSON.stringify(long)}`), "the lead gets the whole option");
+  assert.equal(e.store.decision(d.id)?.answer, long, "and so does the decision");
 });
 
 test("Team decision answers are durably queued once and relayed with provenance; uncertain sends are visible", async (t) => {

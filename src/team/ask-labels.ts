@@ -4,12 +4,8 @@
 // and on the confirm, never cut off and never a placeholder such as "Apply
 // this action". Pure, so the runtime, its one-time relabel pass and the
 // preview share it.
-import type { Ask } from "../../contract-team.ts";
+import { askConfirmLabel, CONFIRM_LABEL_MAX, labelFields, optionLabel, type Ask } from "../../contract-team.ts";
 import { SHIP_ACTION } from "./consent.ts";
-
-/** The labels bound the schema keeps (contract-team optionSchema, askInputSchema). */
-const LABEL_MAX = 100;
-const CONFIRM_MAX = 120;
 
 /** One task a ship ask covers: its project's name (else its repo) and its base branch. */
 export interface ShipTarget {
@@ -17,47 +13,51 @@ export interface ShipTarget {
   baseBranch: string | null;
 }
 
-const clip = (text: string, max: number) =>
-  text.length <= max ? text : text.slice(0, max - 1).trimEnd() + "…";
 /** "Web app main": where the work lands, as the owner names it. */
 const place = (target: ShipTarget) =>
   [target.project, target.baseBranch].filter(Boolean).join(" ") || "its base branch";
 
 /**
- * The outcome of a ship ask's approval: "Ship to Web app main" for one task;
- * "Ship 3 tasks to Web app main" when they land in one place, else "Ship 3
- * tasks to their base branches".
+ * The outcome of a ship ask's approval, whole however long its project or
+ * branch: "Ship to Web app main" for one task; "Ship 3 tasks to Web app main"
+ * when they land in one place, else "Ship 3 tasks to their base branches".
  */
 export function shipOutcome(targets: readonly ShipTarget[]): string {
-  if (targets.length <= 1) return clip(`Ship to ${place(targets[0] ?? { project: null, baseBranch: null })}`, LABEL_MAX);
+  if (targets.length <= 1) return `Ship to ${place(targets[0] ?? { project: null, baseBranch: null })}`;
   const places = new Set(targets.map(place));
-  return clip(
-    places.size === 1
-      ? `Ship ${targets.length} tasks to ${[...places][0]}`
-      : `Ship ${targets.length} tasks to their base branches`,
-    LABEL_MAX,
-  );
+  return places.size === 1
+    ? `Ship ${targets.length} tasks to ${[...places][0]}`
+    : `Ship ${targets.length} tasks to their base branches`;
 }
 
-type Labelled = Pick<Ask, "scope" | "options" | "confirmLabel">;
+type LabelledOption = { label: string; fullLabel?: string | null; tier: string; action: string };
+type Labelled = Pick<Ask, "scope" | "confirmLabel"> & {
+  options: readonly LabelledOption[];
+  fullConfirmLabel?: string | null;
+};
 
 /**
  * A ship ask's labels as the plugin writes them: its one Confirm-tier answer
- * option and its confirm button say the outcome. Null when it isn't a ship
- * ask, has no single such option, or already says it.
+ * option and its confirm button say the outcome, whole (`fullLabel`,
+ * `fullConfirmLabel`), with the bounded copies 0.3.0 reads. Null when it
+ * isn't a ship ask, has no single such option, or already says it.
  */
 export function shipLabels<T extends Labelled>(
   ask: T,
   targets: readonly ShipTarget[],
-): Pick<T, "options" | "confirmLabel"> | null {
+): { options: T["options"]; confirmLabel: string; fullConfirmLabel: string | null } | null {
   if (ask.scope?.actionClass !== SHIP_ACTION || targets.length === 0) return null;
   const approving = ask.options.filter((o) => o.tier === "confirm" && o.action === "answer");
   if (approving.length !== 1) return null;
   const outcome = shipOutcome(targets);
-  const confirmLabel = clip(outcome, CONFIRM_MAX);
-  if (approving[0].label === outcome && ask.confirmLabel === confirmLabel) return null;
+  if (optionLabel(approving[0]) === outcome && askConfirmLabel(ask) === outcome) return null;
+  const option = labelFields(outcome);
+  const confirm = labelFields(outcome, CONFIRM_LABEL_MAX);
   return {
-    options: ask.options.map((o) => (o === approving[0] ? { ...o, label: outcome } : o)) as T["options"],
-    confirmLabel,
+    options: ask.options.map((o) =>
+      o === approving[0] ? { ...o, label: option.label, fullLabel: option.full } : o,
+    ) as T["options"],
+    confirmLabel: confirm.label,
+    fullConfirmLabel: confirm.full,
   };
 }

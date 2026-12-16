@@ -3,7 +3,7 @@
 // within the bounds 0.3.0 reads. Fictional fixtures from docs/team/EXAMPLE-DAY.md.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askInputSchema } from "../contract-team.ts";
+import { askInputSchema, optionLabel } from "../contract-team.ts";
 import {
   boundText,
   GENERIC_NATIVE_UNBLOCKS,
@@ -221,15 +221,27 @@ test("the stored text stays within the bounds 0.3.0 reads, trimming context befo
   assert.equal(boundText("one two three four", 12), "one two…");
 });
 
-test("option labels and effects stay within their bounds and always name the option", () => {
+test("option labels and effects stay within their bounds and always name the whole option", () => {
   const option = nativeOption(stale("Fix the checkout total rounding"), "Ship it");
   assert.deepEqual(option, {
     label: "Ship it",
+    fullLabel: null,
     effect: `${stale("Fix the checkout total rounding")}\nShip it`,
   });
   const long = nativeOption("q ".repeat(3000), "Let it go");
   assert.ok(long.effect.length <= NATIVE_ASK_LIMITS.effect);
   assert.ok(long.effect.endsWith("…\nLet it go"));
+  // A long option: a bounded copy for 0.3.0 in label, the whole option for
+  // the owner in fullLabel, and the confirm restates the whole option.
+  const sentence =
+    "Run it with WebKit in Iris's sandbox, attach screenshots of every breakpoint, then post them to the release thread";
+  assert.ok(sentence.length > 100);
+  const whole = nativeOption("Which?", sentence);
+  assert.ok(whole.label.length <= NATIVE_ASK_LIMITS.label);
+  assert.equal(whole.fullLabel, sentence);
+  assert.equal(optionLabel(whole), sentence);
+  assert.ok(whole.effect.endsWith(`\n${sentence}`));
   assert.equal(nativeOption("Which?", "x".repeat(200)).label.length, 100);
+  assert.equal(nativeOption("Which?", "x".repeat(200)).fullLabel, "x".repeat(200));
   assert.equal(nativeOption("Which?", "   ").label, "Answer in your own words");
 });

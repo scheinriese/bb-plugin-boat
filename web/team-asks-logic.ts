@@ -1,6 +1,14 @@
 // Pure rules for the ask surfaces beside a chat's composer (HANDOFF §3.4–3.6,
 // §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
-import type { Ask, Grant, Member, TeamState, YourMoveItem } from "../contract-team";
+import {
+  askConfirmLabel,
+  optionLabel,
+  type Ask,
+  type Grant,
+  type Member,
+  type TeamState,
+  type YourMoveItem,
+} from "../contract-team.ts";
 import { needsReconfirm } from "../contract-consent.ts";
 
 /** The tray shows the first three rows; Show all goes to Today. */
@@ -157,7 +165,7 @@ export function askRecommendation(ask: Ask, members: readonly Member[]): AskReco
 /** "Recommended: Merge PR #126 into main because its review approved it"; the chief's says it's hers. */
 export function recommendationText(rec: AskRecommendation): string {
   const who = rec.chief ? `Recommended by ${rec.by?.name ?? "the chief"}` : "Recommended";
-  return `${who}: ${rec.option.label}${rec.because ? ` because ${rec.because}` : ""}`;
+  return `${who}: ${optionLabel(rec.option)}${rec.because ? ` because ${rec.because}` : ""}`;
 }
 /**
  * The one primary button: the recommended option. Without a recommendation,
@@ -176,10 +184,11 @@ const GENERIC_CONFIRM = new Set(["apply this action", "apply this project decisi
  * adopted Harbormaster decision, whose answer goes to its lead's chat).
  */
 export function confirmButtonLabel(ask: Ask, member: Member | undefined): string {
-  if (!GENERIC_CONFIRM.has(ask.confirmLabel.trim().toLowerCase())) return ask.confirmLabel;
+  if (!GENERIC_CONFIRM.has(ask.confirmLabel.trim().toLowerCase())) return askConfirmLabel(ask);
   const option = ask.options.find((o) => o.id === ask.answer?.option);
   if (!option) return "Confirm";
-  return ask.legacyDecisionId ? `Send “${option.label}” to ${member?.name ?? "its lead"}` : option.label;
+  const label = optionLabel(option);
+  return ask.legacyDecisionId ? `Send “${label}” to ${member?.name ?? "its lead"}` : label;
 }
 
 export interface TrayModel {

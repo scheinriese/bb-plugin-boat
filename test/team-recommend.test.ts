@@ -16,7 +16,17 @@ import { SHIP_ACTION, shipReadError } from "../src/team/consent.ts";
 import { shipLabels, shipOutcome } from "../src/team/ask-labels.ts";
 import { nativeRecommendation } from "../src/team/native-ask.ts";
 import { mergeLabel } from "../src/team/mirror.ts";
-import { becauseText, type Ask, type Member } from "../contract-team.ts";
+import {
+  askConfirmLabel,
+  askSchema,
+  becauseText,
+  CONFIRM_LABEL_MAX,
+  LABEL_MAX,
+  optionLabel,
+  type Ask,
+  type Member,
+} from "../contract-team.ts";
+import { confirmButtonLabel } from "../web/team-asks-logic.ts";
 import type { Runtime } from "../src/runtime.ts";
 
 const DAY = 86_400_000;
@@ -121,13 +131,24 @@ test("a ship ask's buttons say where the work lands; older open ones are relabel
   assert.equal(e.engine.store.get("ask", open.id).revision, relabelled.revision);
 });
 
-test("ship outcomes: one task, several in one place, several places; long names never cut the schema", () => {
+/** A long project name (the project schema's 80 characters at most) and a long release branch (fictional). */
+const LONG_PROJECT = "Storefront checkout and pricing pages for the spring catalogue relaunch";
+const LONG_BRANCH = "release/2027-spring-catalogue-checkout-pricing-and-localisation";
+
+test("ship outcomes: one task, several in one place, several places; whole however long the names", () => {
   assert.equal(shipOutcome([{ project: "Web app", baseBranch: "main" }]), "Ship to Web app main");
   assert.equal(shipOutcome([{ project: null, baseBranch: "master" }]), "Ship to master");
   assert.equal(shipOutcome([{ project: null, baseBranch: null }]), "Ship to its base branch");
   assert.equal(shipOutcome([{ project: "Web app", baseBranch: "main" }, { project: "Web app", baseBranch: "main" }]), "Ship 2 tasks to Web app main");
   assert.equal(shipOutcome([{ project: "Web app", baseBranch: "main" }, { project: "Docs", baseBranch: "main" }]), "Ship 2 tasks to their base branches");
-  assert.ok(shipOutcome([{ project: "x".repeat(200), baseBranch: "main" }]).length <= 100);
+  // Never clipped: the destination branch always ends it.
+  const outcome = shipOutcome([{ project: LONG_PROJECT, baseBranch: LONG_BRANCH }]);
+  assert.equal(outcome, `Ship to ${LONG_PROJECT} ${LONG_BRANCH}`);
+  assert.ok(outcome.length > 120);
+  assert.equal(
+    shipOutcome([{ project: LONG_PROJECT, baseBranch: LONG_BRANCH }, { project: LONG_PROJECT, baseBranch: LONG_BRANCH }]),
+    `Ship 2 tasks to ${LONG_PROJECT} ${LONG_BRANCH}`,
+  );
   const base = {
     scope: { actionClass: SHIP_ACTION, targets: ["t_1"], members: ["m"], expiresAt: "", uses: 1 },
     options: [
@@ -139,6 +160,56 @@ test("ship outcomes: one task, several in one place, several places; long names 
   assert.equal(shipLabels(base, [{ project: "Web app", baseBranch: "main" }]), null, "two approving options keep their own words");
   assert.equal(shipLabels({ ...base, scope: { ...base.scope, actionClass: "external-send" } }, [{ project: "Web app", baseBranch: "main" }]), null);
   assert.equal(shipLabels({ ...base, options: [base.options[0]] }, []), null, "unknown tasks: no label");
+  // The whole outcome for the owner; bounded copies only where 0.3.0 reads.
+  const labels = shipLabels({ ...base, options: [base.options[0]] }, [{ project: LONG_PROJECT, baseBranch: LONG_BRANCH }])!;
+  assert.equal(optionLabel(labels.options[0]), outcome);
+  assert.equal((labels.options[0] as { fullLabel?: string | null }).fullLabel, outcome);
+  assert.ok(labels.options[0].label.length <= LABEL_MAX);
+  assert.equal(askConfirmLabel(labels), outcome);
+  assert.ok(labels.confirmLabel.length <= CONFIRM_LABEL_MAX);
+});
+
+test("long labels stay whole end to end: the tool, the stored ask, the relabel and what the owner reads", async (t) => {
+  const e = await setup(t);
+  answerHeads(e.env, () => HEAD_A);
+  e.env.store.addOrchestrator("home-store", { id: "storefront", name: LONG_PROJECT });
+  const task = await insertShipTask(e.env, "t_relaunch", "home-web", "Checkout relaunch");
+  e.env.store.update(task.id, { boatProject: "storefront", baseBranch: LONG_BRANCH });
+  const outcome = `Ship to ${LONG_PROJECT} ${LONG_BRANCH}`;
+  const created = (JSON.parse(
+    await e.tool("team_create_ask", {
+      memberId: e.lead.id, verb: "Approve", title: "Ship the checkout relaunch", unblocks: "Shipping it", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push to the release branch.", tier: "confirm", recommended: true }],
+      recommendedBecause: "its review approved it",
+      scope: { actionClass: SHIP_ACTION, targets: [task.id], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+    }),
+  ) as { ask: Ask }).ask;
+  const approve = created.options.find((o) => o.id === "approve")!;
+  assert.equal(optionLabel(approve), outcome, "the button's whole outcome, branch included");
+  assert.equal(askConfirmLabel(created), outcome, "and the confirm's");
+  // What a 0.3.0 install reads stays within its bounds.
+  assert.ok(approve.label.length <= LABEL_MAX && created.confirmLabel.length <= CONFIRM_LABEL_MAX);
+  askSchema.parse(e.engine.store.get("ask", created.id));
+  // An agent's own long label (a Decide option) is kept whole too.
+  const sentence = "Run the Safari check with WebKit in Iris's sandbox, attach screenshots of every breakpoint and post them in the thread";
+  const decide = (JSON.parse(
+    await e.tool("team_create_ask", ask(e.lead.id, [option("webkit", sentence, true), option("wait", "Wait for the build Mac", false)], { recommendedBecause: "the release is tomorrow" })),
+  ) as { ask: Ask }).ask;
+  assert.equal(optionLabel(decide.options[0]), sentence);
+  assert.ok(decide.options[0].label.length <= LABEL_MAX);
+  // An older open ship ask is relabelled with the whole outcome.
+  const older = e.engine.createAsk({
+    memberId: e.lead.id, verb: "Approve", title: "Ship the checkout relaunch again", unblocks: "Shipping it", secondary: "Deny",
+    options: [{ id: "approve", label: "Ship", effect: "Push.", tier: "confirm" }],
+    scope: { actionClass: SHIP_ACTION, targets: [task.id], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + DAY).toISOString() },
+  });
+  await e.team.prepare();
+  const relabelled = e.engine.store.get("ask", older.id);
+  assert.equal(optionLabel(relabelled.options[0]), outcome);
+  assert.equal(askConfirmLabel(relabelled), outcome);
+  // The tray's button and the confirm say it whole.
+  const tapped = (await e.rpc<{ ask: Ask }>("answerAsk", { askId: created.id, revision: created.revision, option: "approve", surface: "tray" })).ask;
+  assert.equal(confirmButtonLabel(tapped, e.lead), outcome);
 });
 
 test("the chief recommends on an ask whose asker recommended nothing; the card shows it, nothing is answered", async (t) => {

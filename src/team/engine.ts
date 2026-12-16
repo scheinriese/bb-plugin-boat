@@ -6,6 +6,8 @@ import {
   assignmentInputSchema,
   askInputSchema,
   becauseText,
+  optionLabel,
+  splitLongLabels,
   resultSchema,
   type Assignment,
   type AssignmentInput,
@@ -574,7 +576,7 @@ export class TeamEngine {
       at = this.at();
     const answer =
       ask.answer?.text.trim() ||
-      ask.options.find((o) => o.id === ask.answer?.option)?.label ||
+      optionLabel(ask.options.find((o) => o.id === ask.answer?.option) ?? { label: "" }) ||
       "Answered";
     this.store.put("receipt", {
       id: receiptId,
@@ -812,7 +814,7 @@ export class TeamEngine {
   }
   createAsk(input: unknown): Ask {
     this.requireEnabled();
-    const value = askInputSchema.parse(input);
+    const value = askInputSchema.parse(splitLongLabels(input));
     value.recommendedBecause = value.options.some((o) => o.recommended)
       ? becauseText(value.recommendedBecause)
       : "";
@@ -855,6 +857,7 @@ export class TeamEngine {
       value.options.push({
         id: "secondary",
         label: value.secondary,
+        fullLabel: null,
         effect: value.secondary,
         tier: "contained",
         recommended: false,
@@ -980,7 +983,7 @@ export class TeamEngine {
   stale(a: Ask, revision: number) {
     if (a.revision !== revision || a.state !== "open")
       return a.answer && a.state === "answered"
-        ? `Already answered ${teamTime(a.answer.at)} in ${answerSurface(a.answer.surface)}: ${a.options.find((o) => o.id === a.answer!.option)?.label ?? "Answered"}`
+        ? `Already answered ${teamTime(a.answer.at)} in ${answerSurface(a.answer.surface)}: ${optionLabel(a.options.find((o) => o.id === a.answer!.option) ?? { label: "Answered" })}`
         : "This ask changed; check it again";
     return null;
   }
@@ -1182,12 +1185,12 @@ export class TeamEngine {
     const a = this.store.get("ask", askId);
     if (a.state !== "open")
       throw new Error("This ask isn't open any more, so a recommendation can't change it");
-    const picked = a.options.find((o) => o.id === option || o.label === option);
+    const picked = a.options.find((o) => o.id === option || o.label === option || optionLabel(o) === option);
     if (!picked)
-      throw new Error(`Name one of this ask's options: ${a.options.map((o) => `${o.id} (${o.label})`).join(", ")}`);
+      throw new Error(`Name one of this ask's options: ${a.options.map((o) => `${o.id} (${optionLabel(o)})`).join(", ")}`);
     const asker = a.options.find((o) => o.recommended);
     if (asker)
-      throw new Error(`Its asker already recommends ${asker.label}; the card shows that`);
+      throw new Error(`Its asker already recommends ${optionLabel(asker)}; the card shows that`);
     const reason = becauseText(because).slice(0, 160);
     if (!reason) throw new Error("Say why, as the words after \"because\"");
     return this.putAsk(a, {
@@ -1458,7 +1461,7 @@ export class TeamEngine {
             resumed,
             "answer",
             work.threadId,
-            `Answer to ${safe(a.title)}: ${safe(option.label)}. Provenance: ${answerSource(answer) ?? "an older tap in bb"}. Check team_board; risky actions still require team_grant_use.`,
+            `Answer to ${safe(a.title)}: ${safe(optionLabel(option))}. Provenance: ${answerSource(answer) ?? "an older tap in bb"}. Check team_board; risky actions still require team_grant_use.`,
           );
       }
     }

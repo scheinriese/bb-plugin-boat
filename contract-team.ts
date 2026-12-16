@@ -12,9 +12,21 @@ export const scopeSchema = z.object({
   expiresAt: z.string().datetime(),
   uses: z.number().int().min(1).max(10).default(1),
 });
+/**
+ * The label bounds 0.3.0 reads: an option's `label` and an ask's
+ * `confirmLabel` never exceed them, so a downgraded install still reads every
+ * ask. A longer label is kept whole beside them (`fullLabel`,
+ * `fullConfirmLabel`), and every surface shows the whole one.
+ */
+export const LABEL_MAX = 100;
+export const CONFIRM_LABEL_MAX = 120;
+/** The most a whole label keeps: far past any button, so in practice never cut. */
+export const FULL_LABEL_MAX = 1000;
 export const optionSchema = z.object({
   id: text(60),
-  label: text(100),
+  label: text(LABEL_MAX),
+  /** The whole label when it's longer than `label`, the copy 0.3.0 reads. */
+  fullLabel: z.string().trim().max(FULL_LABEL_MAX).nullable().default(null),
   effect: text(4000),
   tier: z.enum(["contained", "confirm"]),
   recommended: z.boolean().default(false),
@@ -34,7 +46,9 @@ export const askInputSchema = z.object({
   options: z.array(optionSchema).min(1).max(8),
   secondary: text(60),
   scope: scopeSchema.nullable().default(null),
-  confirmLabel: text(120).default("Apply this action"),
+  confirmLabel: text(CONFIRM_LABEL_MAX).default("Apply this action"),
+  /** The whole confirm label when it's longer than `confirmLabel`, the copy 0.3.0 reads. */
+  fullConfirmLabel: z.string().trim().max(FULL_LABEL_MAX).nullable().default(null),
   legacyDecisionId: z.string().nullable().default(null),
   taskId: z.string().nullable().default(null),
   /**
@@ -60,15 +74,61 @@ export const becauseText = (text: string) =>
       (word) => word.toLowerCase(),
     );
 /**
+ * Bound stored text at a word boundary and mark the cut with an ellipsis: the
+ * copy of a long label 0.3.0 reads, and long bodies (context, effects).
+ */
+export function boundText(text: string, max: number) {
+  if (text.length <= max) return text;
+  const room = text.slice(0, max - 1);
+  const space = room.search(/\s\S*$/);
+  return (space > max / 2 ? room.slice(0, space) : room).trimEnd() + "…";
+}
+/** An option's label as the owner reads it: always the whole one. */
+export const optionLabel = (option: { label: string; fullLabel?: string | null }) =>
+  option.fullLabel || option.label;
+/** An ask's confirm label as the owner reads it: always the whole one. */
+export const askConfirmLabel = (ask: { confirmLabel: string; fullConfirmLabel?: string | null }) =>
+  ask.fullConfirmLabel || ask.confirmLabel;
+/** A whole label as stored: the copy 0.3.0 reads, and the whole one when that copy is cut. */
+export function labelFields(whole: string, max = LABEL_MAX): { label: string; full: string | null } {
+  const text = boundText(whole.trim(), FULL_LABEL_MAX);
+  return text.length <= max ? { label: text, full: null } : { label: boundText(text, max), full: text };
+}
+/**
+ * Raw ask input with every long label split as it's stored: an option's
+ * `label` over 100 characters (or a `confirmLabel` over 120) keeps the whole
+ * text in `fullLabel` (`fullConfirmLabel`) and a word-bounded copy for 0.3.0.
+ * Anything that isn't an ask's shape passes through for the schema to refuse.
+ */
+export function splitLongLabels(input: unknown): unknown {
+  if (!input || typeof input !== "object") return input;
+  const ask = { ...(input as Record<string, unknown>) };
+  if (Array.isArray(ask.options))
+    ask.options = ask.options.map((option: unknown) => {
+      if (!option || typeof option !== "object") return option;
+      const o = option as Record<string, unknown>;
+      if (typeof o.label !== "string" || o.label.trim().length <= LABEL_MAX) return o;
+      const { label, full } = labelFields(o.label);
+      return { ...o, label, fullLabel: o.fullLabel ?? full };
+    });
+  if (typeof ask.confirmLabel === "string" && ask.confirmLabel.trim().length > CONFIRM_LABEL_MAX) {
+    const { label, full } = labelFields(ask.confirmLabel, CONFIRM_LABEL_MAX);
+    ask.fullConfirmLabel = ask.fullConfirmLabel ?? full;
+    ask.confirmLabel = label;
+  }
+  return ask;
+}
+/**
  * What an agent sends to team_create_ask (the engine stores askInputSchema):
  * every option says whether it's the one the asker recommends, exactly one is
  * (the tool refuses anything else), and recommendedBecause says why, so the
  * owner's card always shows one recommended action.
  */
-export const askToolInputSchema = askInputSchema.extend({
+export const askToolInputSchema = askInputSchema.omit({ fullConfirmLabel: true }).extend({
   options: z
     .array(
-      optionSchema.extend({
+      optionSchema.omit({ fullLabel: true }).extend({
+        label: text(FULL_LABEL_MAX).describe("The outcome in a few words; the owner's button shows it whole"),
         recommended: z
           .boolean()
           .describe("true on exactly one option: the one you would pick. Its button is the primary one on the owner's card."),
@@ -76,6 +136,7 @@ export const askToolInputSchema = askInputSchema.extend({
     )
     .min(1)
     .max(8),
+  confirmLabel: text(FULL_LABEL_MAX).default("Apply this action"),
   recommendedBecause: text(160).describe(
     "Why you recommend that option, as the words after \"because\" on the card, e.g. \"its review approved it and nothing changed since\".",
   ),

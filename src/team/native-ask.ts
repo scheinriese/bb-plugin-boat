@@ -1,7 +1,7 @@
 // How a native Harbormaster decision (boat_needs_you) reads as a Team ask.
 // Pure, so the mapping can be tested directly and replayed in the preview.
 import type { Decision } from "../store.ts";
-import { becauseText } from "../../contract-team.ts";
+import { becauseText, boundText, labelFields } from "../../contract-team.ts";
 import { decisionRecommended, recommendationBecause } from "../../decision-choice.ts";
 
 /**
@@ -41,15 +41,11 @@ function firstSentence(text: string) {
 
 /**
  * Bound stored text to the schema at a word boundary and mark the cut with an
- * ellipsis. For long bodies (context, effects, labels) and the task in a
- * "Decide: <task>" title; never for a decision's own question as a title.
+ * ellipsis (contract-team.ts). For long bodies (context, effects), a long
+ * label's copy for 0.3.0 and the task in a "Decide: <task>" title; never for
+ * a decision's own question as a title, nor a label the owner reads.
  */
-export function boundText(text: string, max: number) {
-  if (text.length <= max) return text;
-  const room = text.slice(0, max - 1);
-  const space = room.search(/\s\S*$/);
-  return (space > max / 2 ? room.slice(0, space) : room).trimEnd() + "…";
-}
+export { boundText };
 
 /** Harbormaster's stale-sandbox question (service.ts warnBeforeRetention). */
 const STALE_SANDBOX =
@@ -115,15 +111,20 @@ function nativeContext(decision: Pick<Decision, "question" | "context">) {
     : boundText(question, max);
 }
 
-/** An option's button label and what confirming it does. */
+/**
+ * An option's button label and what confirming it does. The label is the
+ * whole option: one longer than 0.3.0's 100 characters keeps a bounded copy
+ * in `label` and the whole text in `fullLabel`, which every surface shows,
+ * and the confirm restates the whole option.
+ */
 export function nativeOption(question: string, option: string) {
-  const label =
-    boundText(oneLine(option), NATIVE_ASK_LIMITS.label) ||
-    "Answer in your own words";
+  const { label, full } = labelFields(oneLine(option) || "Answer in your own words", NATIVE_ASK_LIMITS.label);
+  const whole = full ?? label;
   const body = question.trim();
   return {
     label,
-    effect: `${boundText(body, NATIVE_ASK_LIMITS.effect - label.length - 1)}\n${label}`,
+    fullLabel: full,
+    effect: `${boundText(body, NATIVE_ASK_LIMITS.effect - whole.length - 1)}\n${whole}`,
   };
 }
 

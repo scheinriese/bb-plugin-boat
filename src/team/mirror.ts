@@ -7,7 +7,7 @@ import {
   nativeRecommendation,
 } from "./native-ask.ts";
 import { reviewState } from "../board.ts";
-import type { Assignment, Ask, Member, Receipt } from "../../contract-team.ts";
+import { optionLabel, type Assignment, type Ask, type Member, type Receipt } from "../../contract-team.ts";
 import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import { deliveringDecision } from "../decision-answers.ts";
@@ -226,6 +226,12 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         const recommendation = nativeRecommendation(decision);
         const recommends = (o: { id: string }) =>
           recommendation !== null && o.id === String(recommendation.index);
+        // Each option whole (labels cut at 100 by 0.3.0 get their full text back).
+        const native = (o: { id: string; label: string }) => {
+          const index = Number(o.id);
+          const text = decision.options[index];
+          return Number.isInteger(index) && text !== undefined ? nativeOption(decision.question, text) : null;
+        };
         const adopted = byDecision.get(decision.id);
         if (adopted) {
           // Asks adopted before this mapping were cut mid-word, or carried no
@@ -239,12 +245,16 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
               adopted.unblocks !== text.unblocks ||
               adopted.context !== text.context ||
               adopted.recommendedBecause !== because ||
-              adopted.options.some((o) => o.recommended !== recommends(o)))
+              adopted.options.some(
+                (o) =>
+                  o.recommended !== recommends(o) ||
+                  (native(o) !== null && (o.fullLabel ?? null) !== native(o)!.fullLabel),
+              ))
           ) {
             const next = engine.putAsk(adopted, {
               ...text,
               recommendedBecause: because,
-              options: adopted.options.map((o) => ({ ...o, recommended: recommends(o) })),
+              options: adopted.options.map((o) => ({ ...o, ...(native(o) ?? {}), recommended: recommends(o) })),
             });
             asks[asks.indexOf(adopted)] = next;
             byDecision.set(decision.id, next);
@@ -520,9 +530,10 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
             decision.orchestratorThreadId,
             boundText(decision.question.trim(), NATIVE_ASK_LIMITS.effect),
           );
+        // The whole option the owner chose, never its 0.3.0 copy.
         const answer =
           ask.answer?.text.trim() ||
-          ask.options.find((o) => o.id === ask.answer?.option)?.label ||
+          optionLabel(ask.options.find((o) => o.id === ask.answer?.option) ?? { label: "" }) ||
           "Answered";
         service.store.resolveDecision(decision.id, "answered", answer, true);
       });
