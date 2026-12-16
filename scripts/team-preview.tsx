@@ -338,8 +338,9 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
 
 /**
  * Project settings → <project> → Delivery (fictional project): Ships
- * automatically after independent review, asked for, in its hold, on with
- * recent activity and a ship in its hold, and paused by Pause all.
+ * automatically after independent review, asked for (it goes on only from the
+ * owner's words in the orchestrator chat), in its hold, on with recent
+ * activity and ships on their way, and paused by Pause all.
  */
 function renderDelivery(scene: string) {
   const now = Date.now();
@@ -347,8 +348,8 @@ function renderDelivery(scene: string) {
   const on = scene !== "delivery-asking";
   const policy = {
     id: "pol_preview", kind: "policy" as const, projectId: "web", mode: "auto" as const,
-    source: scene === "delivery-on" ? ("chat" as const) : ("settings" as const), ref: "msg_preview",
-    threadId: scene === "delivery-on" ? "home-web" : null, quote: scene === "delivery-on" ? "turn on auto-ship for the web app" : null,
+    source: "chat" as const, ref: "msg_preview", threadId: "home-web", quote: "turn on auto-ship for the web app",
+    scope: [{ repo: "acme/web", baseBranch: "main" }],
     at: at(scene === "delivery-starting" ? -9 : -7200), effectiveAt: at(scene === "delivery-starting" ? 21 : -7170),
     pausedAt: scene === "delivery-paused" ? at(-300) : null, landing: "push" as const,
   };
@@ -356,23 +357,30 @@ function renderDelivery(scene: string) {
     id, projectId: "web", kind, at: at(seconds), by: "plugin", taskId: null, title, repo: "acme/web", baseBranch: "main", head: null, base: null,
     landedSha: null, prUrl: null, reviewTaskId: null, checks: null, policyId: "pol_preview", ref: null, detail: null, undoneAt: null, undoRef: null, ...extra,
   });
+  const ran = [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "none" }];
   const entries = scene === "delivery-on"
     ? [
-        entry("as_3", "shipped", -720, "Sticky header on mobile", { head: "4f2c9a1".padEnd(40, "0"), reviewTaskId: "t_rev_sticky" }),
+        entry("as_4", "failed", -240, "Search filters", { reviewTaskId: "t_rev_search", detail: "Not shipped: the checks the plugin ran failed: test exited 1 (2 failing)." }),
+        entry("as_3", "shipped", -720, "Sticky header on mobile", { head: "4f2c9a1".padEnd(40, "0"), reviewTaskId: "t_rev_sticky", checks: ran }),
         entry("as_2", "undone", -3400, "Promo banner copy"),
-        entry("as_1", "shipped", -5400, "Promo banner copy"),
+        entry("as_1", "shipped", -5400, "Promo banner copy", { checks: ran }),
         entry("as_0", "on", -7200, null, { by: "chat", detail: "“turn on auto-ship for the web app”" }),
       ]
     : scene === "delivery-paused"
-      ? [entry("as_p", "paused-all", -300, null, { by: "settings", projectId: "*" }), entry("as_1", "shipped", -5400, "Promo banner copy")]
+      ? [entry("as_p", "paused-all", -300, null, { by: "settings", projectId: "*", detail: "1 project paused" }), entry("as_1", "shipped", -5400, "Promo banner copy", { checks: ran })]
       : [];
   const state: AutoShipState = {
-    pausedAll: scene === "delivery-paused" ? at(-300) : null,
     holdSeconds: 30,
     projects: [{
       projectId: "web", name: "Web app", baseBranch: "main", landing: "push", policy: on ? policy : null,
       state: !on ? "off" : scene === "delivery-starting" ? "starting" : scene === "delivery-paused" ? "paused" : "on",
-      held: scene === "delivery-on" ? [{ taskId: "t_cart", title: "Cart drawer totals", projectId: "web", until: at(18) }] : [],
+      held: scene === "delivery-on"
+        ? [
+            { taskId: "t_cart", title: "Cart drawer totals", projectId: "web", phase: "hold", until: at(18) },
+            { taskId: "t_nav", title: "Keyboard focus in the nav", projectId: "web", phase: "checks", until: null },
+          ]
+        : [],
+      orchestratorThreadId: "home-web",
     }],
     entries,
   };

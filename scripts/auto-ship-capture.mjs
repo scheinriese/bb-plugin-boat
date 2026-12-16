@@ -14,10 +14,11 @@ const base = process.argv[4] ?? "http://127.0.0.1:4174";
 mkdirSync(output, { recursive: true });
 const says = {
   "today-auto-shipped": [/Shipped automatically: Sticky header on mobile/, /Shipped automatically: Footer links on every docs page/, /Auto-ship failed: Cart drawer totals/, /Undo/, /Auto-ship settings/],
-  "delivery-asking": [/Ships automatically after independent review/, /Turn on auto-ship/, /Keep asking me/, /Pause all auto-ships/],
+  // Nothing in settings turns it on or resumes it: the page says how, and links to the chat.
+  "delivery-asking": [/Ships automatically after independent review/, /\(Harbormaster runs them itself\)/, /To turn it on, tell Web app's orchestrator in its chat, in your own words: Turn on auto-ship/, /This page can only turn it off/, /Open its chat/, /Keep asking me/, /Pause all auto-ships/],
   "delivery-starting": [/Auto-ship turns on in \d+ s/, /Cancel/],
-  "delivery-on": [/Auto-ship is on: work ships to main after independent review/, /Shipping in \d+ s: Cart drawer totals/, /Pause/, /Turn off/, /turn on auto-ship for the web app/],
-  "delivery-paused": [/Paused: all auto-ships are paused/, /Resume all/],
+  "delivery-on": [/Auto-ship is on: work ships to main after independent review/, /Shipping in \d+ s: Cart drawer totals/, /Running the checks: Keyboard focus in the nav/, /Pause/, /Turn off/, /turn on auto-ship for the web app/, /Auto-ship failed: Search filters/],
+  "delivery-paused": [/Auto-ship is paused/, /To resume it, say so in the orchestrator's chat, in your own words: “Resume auto-ship”/, /Open its chat/, /Pause all auto-ships/],
 };
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN ?? "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox"] });
 const results = [];
@@ -41,6 +42,8 @@ try {
         results.push({ name, overflow: facts.overflow });
         assert.ok(facts.overflow <= 1, `${name}: no horizontal overflow`);
         for (const pattern of says[scene]) assert.match(facts.text, pattern, `${name}: ${pattern}`);
+        // No button turns it on or resumes it.
+        if (scene.startsWith("delivery")) assert.equal(await page.getByRole("button", { name: /^(turn on|enable|resume)/i }).count(), 0, `${name}: no turn-on button`);
       }
   assert.deepEqual(errors, [], "no page errors");
 } finally {
