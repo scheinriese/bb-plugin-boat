@@ -9,7 +9,7 @@ import {
 import { mergeRpcContract } from "../contract-merge";
 import { answerSource, needsReconfirm } from "../contract-consent.ts";
 import { teamAvatars } from "./team-avatars";
-import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   experimental_useRpcQuery,
   experimental_useRpcMutation,
@@ -371,6 +371,13 @@ function AskButtons({
   );
 }
 function AskConfirm({ ask, member, actions }: { ask: Ask; member?: Member; actions: AskActions }) {
+  // A confirm opens in place, maybe at the bottom of a tray that scrolls on a
+  // phone: its buttons (or its one Try again) come into view.
+  const buttons = useRef<HTMLDivElement>(null);
+  const ready = !!actions.token;
+  useEffect(() => {
+    buttons.current?.scrollIntoView?.({ block: "nearest" });
+  }, [actions.openError, ready]);
   if (ask.taskId) return (
     <div className="team-confirm">
       <p>Review the merge in the task chat.</p>
@@ -400,7 +407,7 @@ function AskConfirm({ ask, member, actions }: { ask: Ask; member?: Member; actio
       {actions.openError ? (
         // Harbormaster already tried to fix it (woke a stopped sandbox): one
         // button to try again, and a quiet way out.
-        <div className="team-actions">
+        <div className="team-actions" ref={buttons}>
           <Button
             size="sm"
             data-kind="primary"
@@ -419,7 +426,7 @@ function AskConfirm({ ask, member, actions }: { ask: Ask; member?: Member; actio
           </Button>
         </div>
       ) : (
-        <div className="team-actions">
+        <div className="team-actions" ref={buttons}>
           <Button
             size="sm"
             data-kind="primary"
