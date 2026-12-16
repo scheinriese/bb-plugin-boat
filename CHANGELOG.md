@@ -41,8 +41,11 @@
     their outcome. For an older ask with none, the chief can record one
     with the new `team_recommend` ("Recommended by Nora: …"). An adopted
     Harbormaster decision takes the orchestrator's own recommendation and
-    reason, and a pull request's review recommends the merge once its
-    independent review approved it.
+    reason. A pull request's Review ask recommends the merge only while its
+    independent review approved the head the pull request has now; it
+    follows the review each time Team syncs, so a later approval adds the
+    recommendation and new commits or a newer verdict take it away. A ship
+    ask whose task ran a turn after it was raised shows no recommendation.
   - **Harbormaster fixes it instead of handing you homework.** When a
     ship confirm can't read the task's commits because its sandbox is
     stopped, it resumes the sandbox and reads again. Only if that fails
