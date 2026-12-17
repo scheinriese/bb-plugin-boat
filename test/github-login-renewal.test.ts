@@ -189,3 +189,75 @@ test("a push GitHub refuses on an expired login says which sandbox to stop and r
   env.boat.ship = ship;
   await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => error instanceof TaskError && error.code === "ship_push" && /Invalid username or token/.test(error.message));
 });
+
+const BUSY_BUILD = { live: true, sampledAt: new Date().toISOString(), processes: [{ pid: 4242, command: "node build.js", cpuPercent: 90, memoryMb: 300, commandId: null }] };
+const IDLE = { live: true, sampledAt: new Date().toISOString(), processes: [] };
+
+test("a process reading that fails, or isn't live, never lets a renewal stop the sandbox", async () => {
+  const cases: { what: string; read: () => Promise<typeof IDLE> }[] = [
+    { what: "the read throws", read: async () => { throw new Error("boat ps: timed out"); } },
+    { what: "a stored sample", read: async () => ({ ...IDLE, live: false as never }) },
+    { what: "live not said", read: async () => ({ ...IDLE, live: null as never }) },
+  ];
+  for (const { what, read } of cases) {
+    const { env, task, sandboxId, lifecycle } = await finishedTask();
+    env.boat.processes = read;
+    let caught: TaskError | undefined;
+    await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => {
+      caught = error as TaskError;
+      return error instanceof TaskError && error.code === "github_token_expired";
+    });
+    assert.match(caught!.message, /Harbormaster didn't renew it with a stop and resume of the sandbox: Harbormaster couldn't read what runs in it, so it can't tell that nothing would be cut off\./, what);
+    assert.match(caught!.hint ?? "", new RegExp(`\`bb boat sandbox stop ${sandboxId}\`, then \`bb boat sandbox wake ${sandboxId}\``), what);
+    assert.deepEqual(lifecycle(), [], `${what}: nothing stopped`);
+    assert.equal(env.boat.ships.length, 0, `${what}: nothing pushed`);
+  }
+});
+
+test("a cached idle reading doesn't hide a build that started since: the renewal reads the processes again and doesn't stop", async () => {
+  const { env, task, sandboxId, lifecycle } = await finishedTask();
+  env.boat.processSamples.set(sandboxId, IDLE);
+  assert.equal(await env.service.processesBusy(sandboxId), "no");
+  // A build starts; the idle reading is still cached (processesBusy's callers keep theirs).
+  env.boat.processSamples.set(sandboxId, BUSY_BUILD);
+  assert.equal(await env.service.processesBusy(sandboxId), "no", "the cache is as it was");
+  await assert.rejects(
+    env.service.shipTask(task.id, { approval: "test" }),
+    (error: unknown) => error instanceof TaskError && error.code === "github_token_expired" && /processes are still working in it/.test(error.message),
+  );
+  assert.deepEqual(lifecycle(), []);
+  assert.equal(env.boat.ships.length, 0);
+});
+
+test("work that starts on the sandbox while the renewal reads it keeps the sandbox up", async () => {
+  // Another task's turn starts during the process read: the check right before the stop sees it.
+  {
+    const { env, task, sandboxId, lifecycle } = await finishedTask();
+    env.boat.login = fresh();
+    const { task: review } = await env.service.launchTask({ ...(await env.service.reviewInput(task.id)), sandbox: "same" }, 5_000);
+    env.boat.finish(review.conversationId!, "=== REVIEW ===\nVERDICT: approve\n=== END REVIEW ===");
+    await env.service.sweep();
+    assert.notEqual(env.store.get(review.id)!.status, "running");
+    env.boat.login = EXPIRED;
+    env.boat.processes = async () => {
+      env.store.update(review.id, { status: "running" });
+      return IDLE;
+    };
+    await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => error instanceof TaskError && /another task is working in it/.test(error.message));
+    assert.deepEqual(lifecycle(), []);
+    assert.equal(env.boat.ships.length, 0);
+  }
+  // A follow-up on the task itself is on its way: neither the stop nor the push happens.
+  {
+    const { env, task, lifecycle } = await finishedTask();
+    let followup: Promise<unknown> | null = null;
+    env.boat.processes = async () => {
+      followup ??= env.service.followup(task.id, "One more thing.").catch((error: unknown) => error);
+      return IDLE;
+    };
+    await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => error instanceof TaskError && /a turn started on the task/.test(error.message));
+    await followup;
+    assert.deepEqual(lifecycle(), []);
+    assert.equal(env.boat.ships.length, 0);
+  }
+});

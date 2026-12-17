@@ -2023,12 +2023,7 @@ export class BoatService {
     const sandboxId = task.sandboxId!;
     const provider = this.sandboxProvider(task);
     const refused = (why: string) => ({ why, stopped: false });
-    const tasks = [task, ...this.store.liveSandboxTasks(sandboxId).filter((other) => other.id !== task.id)];
-    if (tasks.some((other) => other.id !== task.id && (other.status === "running" || other.status === "starting"))) return refused("another task is working in it");
-    if (this.isMovingSandbox(sandboxId) || (await this.hooks.wakes?.moving?.(sandboxId))) return refused("it's being moved");
-    if (await this.machineBusy(tasks)) return refused("a chat or background work runs on its machine");
     const hostId = this.hooks.chat === undefined ? null : this.store.hostForSandbox(sandboxId);
-    if (hostId === null && (await this.processesBusy(sandboxId)) !== "no") return refused("processes are still working in it");
     // The resume is a boat start: only an included one, never a paid extra start.
     const { limits } = await this.capacity(signal, sandboxId).catch(() => ({ limits: null }));
     const start = startCheck(limits, false);
@@ -2039,6 +2034,9 @@ export class BoatService {
           : "the resume could be a paid extra start, and Harbormaster never starts one on its own",
       );
     }
+    // Last before the stop: what works in the sandbox, read now.
+    const busy = await this.busyForRenewal(task, signal);
+    if (busy !== null) return refused(busy);
     this.store.addEvent(task.id, "sandbox", `Stopping and resuming sandbox ${sandboxId} to renew its expired GitHub login (boat.dev puts a fresh one in at a resume)`);
     try {
       if (hostId !== null && this.hooks.chat !== undefined) {
@@ -2047,6 +2045,9 @@ export class BoatService {
         this.hooks.machineSuspended?.(hostId, false);
       } else {
         await this.trimBeforeStop(sandboxId, signal);
+        // The trim took a while: a task that started meanwhile keeps the sandbox up.
+        const late = this.workingForRenewal(task);
+        if (late !== null) return refused(late);
         const report = await provider.stop(sandboxId, signal);
         if (report.error) return refused(`boat didn't stop it (${clip(report.error, 200)})`);
         this.hooks.sandboxStopped?.(sandboxId);
@@ -2074,6 +2075,40 @@ export class BoatService {
       return { why: clip(errorText(error), 300).replace(/\.$/, ""), stopped: true };
     }
     return null;
+  }
+
+  /**
+   * Why a renewal mustn't stop the task's sandbox now, or null: a task on it
+   * at work or about to be (this one too: a follow-up), a move, a chat or
+   * background work on its machine, or processes computing there. The
+   * processes are read fresh (not processesBusy's cached reading), and a
+   * reading that fails or isn't live counts as busy. Nothing is awaited
+   * between the last of these checks and the stop.
+   */
+  private async busyForRenewal(task: Task, signal?: AbortSignal): Promise<string | null> {
+    const sandboxId = task.sandboxId!;
+    const before = this.workingForRenewal(task);
+    if (before !== null) return before;
+    if (await this.hooks.wakes?.moving?.(sandboxId)) return "it's being moved";
+    const tasks = [task, ...this.store.liveSandboxTasks(sandboxId).filter((other) => other.id !== task.id)];
+    if (await this.machineBusy(tasks)) return "a chat or background work runs on its machine";
+    const sample = await this.sandboxProvider(task).processes(sandboxId, signal).catch(() => null);
+    if (sample === null || sample.live !== true) return "Harbormaster couldn't read what runs in it, so it can't tell that nothing would be cut off";
+    if (busyProcesses(sample).length > 0) return "processes are still working in it";
+    return this.workingForRenewal(task);
+  }
+
+  /** busyForRenewal's part from the plugin's own records: a task on the sandbox at work or about to be, or a move. */
+  private workingForRenewal(task: Task): string | null {
+    const sandboxId = task.sandboxId!;
+    const tasks = this.store.liveSandboxTasks(sandboxId);
+    if (!tasks.some((entry) => entry.id === task.id)) tasks.push(this.store.get(task.id) ?? task);
+    for (const entry of tasks) {
+      if (entry.status === "running" || entry.status === "starting" || this.sending.has(entry.id) || this.moves.has(entry.id)) {
+        return entry.id === task.id ? "a turn started on the task" : "another task is working in it";
+      }
+    }
+    return this.isMovingSandbox(sandboxId) ? "it's being moved" : null;
   }
 
   /** The task's sandbox got the uploader (or tried to): its prompts ask for uploads. */

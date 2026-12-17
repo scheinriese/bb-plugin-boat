@@ -15,7 +15,9 @@
   sandboxes upgraded"). Before a ship's checks, the plugin now stops and
   resumes the sandbox once to renew a login that ran out, then pushes
   exactly the approved head. When that isn't safe (other work in the
-  sandbox, or the resume could be a paid start) or doesn't help, the ship
+  sandbox, read fresh right before the stop, and a process reading that
+  fails counts as busy; or the resume could be a paid start) or doesn't
+  help, the ship
   stops with the sandbox's id and the commands that fix it:
   `bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`. A
   checkout that finds the login expired names its sandbox and gives the
