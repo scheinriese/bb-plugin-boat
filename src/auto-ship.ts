@@ -1075,12 +1075,14 @@ function describeChecks(checks: readonly ProjectCheck[]): string {
 }
 
 /**
- * The checkouts a ship's checks run in: each reviewed head with the repo
- * checked out there (the task's own, or one of its extra repos), so the
- * project's checks that name a repo run only in its checkout.
+ * The checkouts a ship's checks run in: each reviewed head, the base it
+ * lands on (a repo whose commit has no package.json runs none only when
+ * that base has none either), and the repo checked out there (the task's
+ * own, or one of its extra repos), so the project's checks that name a repo
+ * run only in its checkout.
  */
-export function checkTargets(task: Pick<Task, "repo" | "repoPath" | "extraRepos">, heads: readonly Pick<RepoHead, "path" | "head">[]): CheckTarget[] {
-  return heads.map(({ path, head }) => ({ path, head, repo: path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === path)?.repo ?? null) }));
+export function checkTargets(task: Pick<Task, "repo" | "repoPath" | "extraRepos">, heads: readonly Pick<RepoHead, "path" | "head" | "base">[]): CheckTarget[] {
+  return heads.map(({ path, head, base }) => ({ path, head, base, repo: path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === path)?.repo ?? null) }));
 }
 
 /** Which checks a project's ships run (those the plugin checks itself), for a notice. */

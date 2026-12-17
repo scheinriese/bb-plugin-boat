@@ -758,13 +758,15 @@ test("checks per repo: a task across two repos ships when one has no package.jso
   // The sandbox: both heads; and each repo's part of the check run as the script asks for it: the project's checks
   // it names there, else package.json's (acme/web has one, acme/docs has none).
   const previous = e.env.boat.execResult;
+  /** Whether acme/web's commit has a package.json (else neither repo has checks unless the project gives some). */
+  let webPackage = true;
   e.env.boat.execResult = (script) => {
     if (script.includes("BOAT_HEAD")) return { exitCode: 0, stdout: `BOAT_HEAD 0 ${HEAD_A} ${BASE_1} boat/sticky 2\nBOAT_HEAD 1 ${HEAD_B} ${BASE_2} boat/sticky 1\n`, stderr: "" };
     if (!script.includes("BOAT_CHECKS_DONE")) return previous(script);
     const parts = [0, 1].map((i) => {
       const own = new RegExp(`^echo "BOAT_CHECK_REQUIRED ${i} ([^"$]+)"$`, "m").exec(script)?.[1];
       if (own) return `BOAT_CHECK_REQUIRED ${i} ${own}\n${own.split(" ").map((name) => `BOAT_CHECK ${i} ${name} 0`).join("\n")}`;
-      return i === 0 ? "BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none" : "BOAT_CHECK_NONE_DEFINED 1";
+      return i === 0 && webPackage ? "BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none" : `BOAT_CHECK_NONE_DEFINED ${i}`;
     });
     return { exitCode: 0, stdout: `${parts.join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
   };
@@ -781,6 +783,7 @@ test("checks per repo: a task across two repos ships when one has no package.jso
   assert.deepEqual(e.env.boat.ships.at(-1)?.targets.map((target) => target.path), [PATH, DOCS]);
   const run = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
   assert.ok(run.includes(`'${HEAD_A}'`) && run.includes(`'${HEAD_B}'`), "each repo at its reviewed head");
+  assert.ok(run.includes(`BASE='${BASE_1}'`) && run.includes(`BASE='${BASE_2}'`), "each on the base its review recorded, which must have no package.json either");
   const shipped = e.autoShip.log.list({ kinds: ["shipped"] });
   assert.ok(shipped.length > 0);
   for (const entry of shipped)

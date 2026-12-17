@@ -26,8 +26,9 @@
 // src/projects.ts) runs those instead of package.json's, every one of them,
 // in order, with the same verification before each and after the last; the
 // checkout never decides which run. A repo with none of the project's checks
-// and no package.json in the pin's verified tree runs none ("no checks
-// defined for <repo>"), after the same verification before and after.
+// and no package.json in the pin's verified tree, nor in the base's it lands
+// on, runs none ("no checks defined for <repo>"), after the same
+// verification before and after; a commit that deletes package.json refuses.
 import { createHash } from "node:crypto";
 import { checkEntry } from "../contract-consent.ts";
 import { shellQuote } from "./providers/shell.ts";
@@ -84,6 +85,12 @@ export interface CheckTarget {
   path: string;
   head: string;
   /**
+   * The commit the ship lands on there (the reviewed base): a repo whose
+   * commit has no package.json runs no checks only when this has none
+   * either. Needed for that repo; without it, it refuses.
+   */
+  base?: string | null;
+  /**
    * The repo checked out there (owner/name): the project's checks that name
    * a repo run only in its checkout. Needed whenever one of them names one.
    */
@@ -139,12 +146,15 @@ export const PINNED_GIT_CONFIG = [
 /**
  * Run with the pinned commit, the checkout's path, the fresh index built
  * from the pin (git read-tree) and the run's own folder as its arguments,
- * and optionally a file to write the pin's package.json to and a file to
- * create when the pin's verified root tree has no package.json at all (the
- * only word a repo's "no checks defined" rests on): exits 0 when
- * the checkout the checks run in is exactly that commit, else prints a kind
- * (worktree, objects, manifest, changed, submodule, excluded, ignorefile,
- * verify) and a detail on two lines and exits 1. It reads the commit and
+ * and optionally a file to write the pin's package.json to, a file to
+ * create when the pin's verified root tree has no package.json at all, and
+ * the base the ship lands on, whose root tree (read raw and hashed the same
+ * way) must have none either (the only word a repo's "no checks defined"
+ * rests on; a commit that deletes package.json refuses as removed): exits 0
+ * when the checkout the checks run in is exactly that commit, else prints a
+ * kind (worktree, objects, manifest, changed, submodule, excluded,
+ * ignorefile, removed, nobase, base, verify) and a detail on two lines and
+ * exits 1. It reads the commit and
  * every tree under it raw (git cat-file --batch) and hashes each against its
  * ID itself: git checks a commit's root tree, but not a subtree or blob it
  * reads, so a forged loose object would otherwise pass. The fresh index must
@@ -175,7 +185,7 @@ const path = require("path");
 const crypto = require("crypto");
 const zlib = require("zlib");
 const say = (kind, detail) => { process.stdout.write(kind + "\n" + String(detail).replace(/\s+/g, " ").slice(0, 300) + "\n"); process.exit(1); };
-const [pin, target, index, scratch, manifest, absent] = process.argv.slice(1);
+const [pin, target, index, scratch, manifest, absent, onto] = process.argv.slice(1);
 if (!pin || !target || !index || !scratch) say("verify", "no commit, checkout, index or run folder");
 // Every git call names this checkout's own git dir and work tree (no GIT_* variable or core.worktree moves it) and reads the fresh index built from the pin, never the checkout's own.
 const pinned = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
@@ -202,50 +212,60 @@ try {
   const algorithm = git("rev-parse", "--show-object-format").toString().trim() === "sha256" ? "sha256" : "sha1";
   const width = algorithm === "sha256" ? 32 : 20;
   // Objects read raw and hashed here against their IDs, never taken on git's word.
-  const objects = (oids) => {
+  const objects = (oids, kind = "objects") => {
     if (oids.length === 0) return [];
     const out = execFileSync("git", [...base, "cat-file", "--batch"], { cwd: target, env, input: oids.join("\n") + "\n", maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "pipe"] });
     let at = 0;
     return oids.map((oid) => {
       const eol = out.indexOf(10, at);
       const [id, type, size] = out.toString("latin1", at, eol < 0 ? out.length : eol).split(" ");
-      if (eol < 0 || id !== oid || !/^[0-9]+$/.test(size || "")) say("objects", oid + " is missing");
+      if (eol < 0 || id !== oid || !/^[0-9]+$/.test(size || "")) say(kind, oid + " is missing");
       const body = out.subarray(eol + 1, eol + 1 + Number(size));
       at = eol + 1 + Number(size) + 1;
       const hash = crypto.createHash(algorithm).update(type + " " + body.length + "\0").update(body).digest("hex");
-      if (body.length !== Number(size) || hash !== oid) say("objects", type + " " + oid + " doesn't match its ID");
+      if (body.length !== Number(size) || hash !== oid) say(kind, type + " " + oid + " doesn't match its ID");
       return { type, body };
     });
   };
-  const [commit] = objects([pin]);
-  const rootTree = commit.type === "commit" ? /^tree ([0-9a-f]+)\n/.exec(commit.body.toString("latin1")) : null;
-  if (!rootTree || rootTree[1].length !== width * 2) say("objects", pin + " isn't a commit with a tree");
-  // Every tree under the pin, a level at a time; modes as git gives them (canonical).
+  // A tree's entries as git wrote them; modes as git gives them (canonical).
+  const treeEntries = (oid, body, kind = "objects") => {
+    const entries = [];
+    for (let at = 0; at < body.length; ) {
+      const space = body.indexOf(32, at);
+      const nul = space < 0 ? -1 : body.indexOf(0, space);
+      if (nul < 0 || nul + 1 + width > body.length) say(kind, "tree " + oid + " can't be read");
+      const raw = parseInt(body.toString("latin1", at, space), 8);
+      const type = raw & 0o170000;
+      const mode = type === 0o40000 ? "040000" : type === 0o120000 ? "120000" : type === 0o160000 ? "160000" : type === 0o100000 ? (raw & 0o100 ? "100755" : "100644") : say(kind, "tree " + oid + " has an unknown mode");
+      entries.push({ mode, name: body.toString("utf8", space + 1, nul), sha: body.toString("hex", nul + 1, nul + 1 + width) });
+      at = nul + 1 + width;
+    }
+    return entries;
+  };
+  // A commit's root tree, both read raw and hashed against their IDs.
+  const rootOf = (oid, kind) => {
+    const [commit] = objects([oid], kind);
+    const tree = commit.type === "commit" ? /^tree ([0-9a-f]+)\n/.exec(commit.body.toString("latin1")) : null;
+    if (!tree || tree[1].length !== width * 2) say(kind, oid + " isn't a commit with a tree");
+    return tree[1];
+  };
+  const pinTree = rootOf(pin, "objects");
+  // Every tree under the pin, a level at a time.
   const trees = new Map();
-  for (let level = [rootTree[1]]; level.length > 0; ) {
+  for (let level = [pinTree]; level.length > 0; ) {
     const unread = [...new Set(level)].filter((oid) => !trees.has(oid));
     level = [];
     objects(unread).forEach(({ type, body }, i) => {
       if (type !== "tree") say("objects", unread[i] + " isn't a tree");
-      const entries = [];
-      for (let at = 0; at < body.length; ) {
-        const space = body.indexOf(32, at);
-        const nul = space < 0 ? -1 : body.indexOf(0, space);
-        if (nul < 0 || nul + 1 + width > body.length) say("objects", "tree " + unread[i] + " can't be read");
-        const raw = parseInt(body.toString("latin1", at, space), 8);
-        const kind = raw & 0o170000;
-        const mode = kind === 0o40000 ? "040000" : kind === 0o120000 ? "120000" : kind === 0o160000 ? "160000" : kind === 0o100000 ? (raw & 0o100 ? "100755" : "100644") : say("objects", "tree " + unread[i] + " has an unknown mode");
-        entries.push({ mode, name: body.toString("utf8", space + 1, nul), sha: body.toString("hex", nul + 1, nul + 1 + width) });
-        if (mode === "040000") level.push(entries.at(-1).sha);
-        at = nul + 1 + width;
-      }
+      const entries = treeEntries(unread[i], body);
+      for (const { mode, sha } of entries) if (mode === "040000") level.push(sha);
       trees.set(unread[i], entries);
     });
   }
   // The pin's files, in the order git ls-tree -r lists them.
   const files = [];
   const walk = (oid, prefix) => { for (const { mode, name, sha } of trees.get(oid)) mode === "040000" ? walk(sha, prefix + name + "/") : files.push({ mode, sha, file: prefix + name }); };
-  walk(rootTree[1], "");
+  walk(pinTree, "");
   // git read-tree doesn't check the subtrees it reads either: the fresh index must hold exactly these files.
   const expected = new Map(files.map(({ mode, sha, file }) => [file, mode + " " + sha + " 0"]));
   const staged = git("ls-files", "-s", "-z").toString("utf8").split("\0").filter((entry) => entry !== "");
@@ -327,8 +347,17 @@ try {
   }
   const hidden = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").toString("utf8").split("\0").find((file) => /(^|\/)\.gitignore$/.test(file));
   if (hidden !== undefined) say("ignorefile", hidden);
-  // No entry named package.json (file, link, folder or submodule) in the root tree just hashed against its ID: the commit has none.
-  if (absent && !trees.get(rootTree[1]).some(({ name }) => name === "package.json")) fs.writeFileSync(absent, "", { flag: "wx", mode: 0o600 });
+  // No entry named package.json (file, link, folder or submodule) in the root tree just hashed against its ID: the commit
+  // has none. Nor may the base it lands on, its root tree read and hashed the same way: a commit that deletes package.json
+  // doesn't skip the checks.
+  if (absent && !trees.get(pinTree).some(({ name }) => name === "package.json")) {
+    if (!onto || !/^[0-9a-f]+$/.test(onto) || onto.length !== width * 2) say("nobase", onto || "none");
+    const ontoTree = rootOf(onto, "base");
+    const [{ type, body }] = objects([ontoTree], "base");
+    if (type !== "tree") say("base", ontoTree + " isn't a tree");
+    if (treeEntries(ontoTree, body, "base").some(({ name }) => name === "package.json")) say("removed", onto);
+    fs.writeFileSync(absent, "", { flag: "wx", mode: 0o600 });
+  }
 } catch (error) {
   say("verify", error && error.message ? error.message : error);
 }
@@ -372,8 +401,8 @@ export function checksPerRepo(targets: readonly CheckTarget[], checks: readonly 
  * (`checks`, checksPerRepo), or else the required checks from the pinned
  * manifest's bytes that check just hashed (written to the run's own folder,
  * hashed again with git hash-object against the pin's tree entry), or none
- * when the pin's verified tree has no package.json; each one after the same
- * checks; then those checks again.
+ * when neither the pin's verified tree nor its base's has a package.json;
+ * each one after the same checks; then those checks again.
  */
 export function checksScript(targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null = null): string {
   const perRepo = checksPerRepo(targets, checks);
@@ -383,13 +412,16 @@ export function checksScript(targets: readonly CheckTarget[], checks: readonly P
   const manifestChecks = (index: number) => `# The required checks, once the checkout is the pin: from the package.json bytes VERIFY just hashed against the
 # pin's verified tree, hashed again here against the tree's entry; never a blob from git's object store.
 rm -f "$MANIFEST" "$ABSENT"
-pinned "$MANIFEST" "$ABSENT"
+pinned "$MANIFEST" "$ABSENT" "$BASE"
 if [ -f "$ABSENT" ]; then
-  # VERIFY found no package.json in the pin's verified root tree, and none of the project's checks run here: no checks.
-  # git must agree, listing that root tree itself (ls-tree checks the root tree it reads against its ID; any error refuses).
+  # VERIFY found no package.json in the pin's verified root tree nor in the base's it lands on, and none of the project's
+  # checks run here: no checks. git must agree, listing both root trees itself (ls-tree checks the root tree it reads
+  # against its ID; any error refuses).
   rm -f "$ABSENT"
-  ROOT=$(G ls-tree -z --name-only "$PIN" 2>/dev/null | tr '\\0' '\\n') || fail ${index} unverified
-  if printf '%s\\n' "$ROOT" | grep -qxF package.json; then fail ${index} unverified; fi
+  for REF in "$PIN" "$BASE"; do
+    ROOT=$(G ls-tree -z --name-only "$REF" 2>/dev/null | tr '\\0' '\\n') || fail ${index} unverified
+    if printf '%s\\n' "$ROOT" | grep -qxF package.json; then fail ${index} unverified; fi
+  done
   echo "BOAT_CHECK_NONE_DEFINED ${index}"
 else
   command -v npm >/dev/null 2>&1 || fail - nonpm
@@ -454,6 +486,7 @@ cd "$T" || fail ${index} missing
 unset $(git rev-parse --local-env-vars 2>/dev/null)
 export GIT_NO_REPLACE_OBJECTS=1
 PIN=${shellQuote(target.head)}
+BASE=${shellQuote(target.base ?? "")}
 # git for this checkout only: its own .git and work tree, whatever the environment or core.worktree say,
 # and the fresh index built from the pin (never the checkout's own .git/index).
 G() { GIT_INDEX_FILE="$IDX" git --git-dir="$T/.git" --work-tree="$T" ${PINNED_GIT_CONFIG.map((setting) => `-c ${setting}`).join(" ")} "$@"; }
@@ -478,6 +511,11 @@ echo "BOAT_CHECKS_DONE"
 `;
 }
 
+/** Refusals that are a whole reason by themselves, the repo named after them. */
+const REFUSALS: Record<string, string> = {
+  removed: "package.json removed; checks can't be skipped by deleting it",
+};
+
 const ERRORS: Record<string, string> = {
   nonode: "the sandbox has no node, so the plugin can't run the checks",
   nonpm: "the sandbox has no npm, so the plugin can't run the checks",
@@ -496,6 +534,8 @@ const ERRORS: Record<string, string> = {
   index: "the plugin couldn't build a fresh index from the approved commit",
   tmp: "the sandbox has no temporary folder for the check run",
   nopackage: "the approved commit has no package.json, so the plugin has no test script to run",
+  nobase: "the approved commit has no package.json, and the plugin doesn't know the base it lands on, so it can't tell whether the commit removed it",
+  base: "the plugin couldn't read the base the approved commit lands on (its commit and root tree must match their IDs), so it can't tell whether the commit removed package.json",
   badpackage: "the approved commit's package.json can't be read",
 };
 
@@ -504,9 +544,9 @@ const ERRORS: Record<string, string> = {
  * the project's own checks run (`checks`, as checksScript ran them, through
  * checksPerRepo): every one of them ran there and passed. Elsewhere: every
  * check the pinned manifest requires ran and passed (tests are always
- * required), and none of them was skipped; or, only when the run said the
- * pin has no package.json, nothing ran there ("no checks defined"). Each repo
- * says which of these it is exactly once.
+ * required), and none of them was skipped; or, only when the run said
+ * neither the pin nor its base has a package.json, nothing ran there ("no
+ * checks defined"). Each repo says which of these it is exactly once.
  */
 export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null, checks: readonly ProjectCheck[] | null = null): ChecksOutcome {
   let perRepo: (readonly ProjectCheck[] | null)[];
@@ -530,6 +570,8 @@ export function parseChecks(stdout: string, targets: readonly CheckTarget[], exi
   if (error) {
     const target = error[1] === "-" ? null : targets[Number(error[1])];
     const detail = [...stdout.matchAll(/^BOAT_CHECK_DETAIL (.*)$/gm)].map((line) => line[1]!.trim()).filter(Boolean);
+    const refusal = REFUSALS[error[2]!];
+    if (refusal && target) return { ok: false, runs, reason: `${refusal} (in ${target.repo?.trim() || target.path})` };
     return { ok: false, runs, reason: `the plugin couldn't run the checks${target ? ` in ${target.path}` : ""}: ${ERRORS[error[2]!] ?? error[2]}${detail.length ? ` (${detail.at(-1)})` : ""}` };
   }
   // The run ends with its marker and exits 0: lines a check's process wrote into the run's own output before killing it don't count.

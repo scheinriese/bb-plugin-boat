@@ -139,7 +139,7 @@ function project(scripts: Record<string, string> | null, files: Record<string, s
   for (const [name, content] of Object.entries(files)) writeFileSync(join(worker, name), content);
   git(worker, "add", ".");
   git(worker, "commit", "--quiet", "--allow-empty", "-m", "Project");
-  return { worker, head: git(worker, "rev-parse", "HEAD") };
+  return { worker, head: git(worker, "rev-parse", "HEAD"), base: git(worker, "rev-parse", "origin/main") };
 }
 const checksAt = (path: string, head: string, env: NodeJS.ProcessEnv = ENV) => {
   const targets = [{ path, head }];
@@ -173,9 +173,10 @@ test("the plugin's own check run refuses when it can't run at the pinned commit:
   assert.match((checksAt(ok.worker, "f".repeat(40)) as { reason: string }).reason, /couldn't run the checks in .*: HEAD isn't the approved commit/);
   writeFileSync(join(ok.worker, "stray.txt"), "x\n");
   assert.match((checksAt(ok.worker, ok.head) as { reason: string }).reason, /the checkout has uncommitted changes/);
-  // No package.json at all: no checks defined there (below), never a refusal by itself.
+  // No package.json at all: no checks defined there (below), on a base without one that the plugin knows.
   const bare = project(null, { "README.md": "two\n" });
-  const unchecked = checksAt(bare.worker, bare.head);
+  assert.match(reasonOf(checksAt(bare.worker, bare.head)), /the approved commit has no package\.json, and the plugin doesn't know the base it lands on/);
+  const unchecked = runAt([{ path: bare.worker, head: bare.head, base: bare.base }]);
   assert.equal(unchecked.ok, true, reasonOf(unchecked));
   assert.deepEqual(checkStates(unchecked.runs), [{ name: "worker", state: `no checks defined for ${bare.worker}` }]);
   const bad = project(null, { "package.json": "{ not json" });
@@ -249,7 +250,7 @@ function pinnedProject(files: Record<string, string>) {
   }
   git(worker, "add", ".");
   git(worker, "commit", "--quiet", "-m", "Pinned");
-  return { worker, head: git(worker, "rev-parse", "HEAD") };
+  return { worker, head: git(worker, "rev-parse", "HEAD"), base: git(worker, "rev-parse", "origin/main") };
 }
 const reasonOf = (run: ReturnType<typeof checksAt>) => (run.ok ? "" : run.reason);
 
@@ -743,8 +744,8 @@ test("a project's own checks: the run must report each of them once, never none,
   assert.equal(checksTimeoutMs(Array.from({ length: 5 }, (_, i) => ({ name: `c${i}`, command: "x" }))), (5 * 50 + 5) * 60_000);
 });
 
-/** Checkouts of a task across repos, each pinned at its HEAD and named by its repo, as auto-ship passes them. */
-const repoTargets = (...repos: [repo: string, checkout: { worker: string; head: string }][]) => repos.map(([repo, { worker, head }]) => ({ path: worker, head, repo }));
+/** Checkouts of a task across repos, each pinned at its HEAD, on the base it lands on, and named by its repo, as auto-ship passes them. */
+const repoTargets = (...repos: [repo: string, checkout: { worker: string; head: string; base?: string | null }][]) => repos.map(([repo, { worker, head, base }]) => ({ path: worker, head, base, repo }));
 const runAt = (targets: CheckTarget[], checks: ProjectCheck[] | null = null, env: NodeJS.ProcessEnv = ENV) => {
   const result = spawnSync("bash", ["-c", checksScript(targets, checks)], { env, encoding: "utf8" });
   return { ...parseCheckRun(result.stdout, targets, result.status, checks), stdout: result.stdout };
@@ -777,10 +778,10 @@ test("checks per repo: a two-repo task where one repo has no package.json ships,
 test("checks per repo: the repo with none is still verified (pin, HEAD, every file, a clean tree) before and after", () => {
   const SOURCE = { "README.md": "graphs\n", "src/graph.py": "print(1)\n" };
   const web = pinnedProject({ "package.json": JSON.stringify({ scripts: PASS_TEST }) });
-  const at = (docs: { worker: string; head: string }) => reasonOf(runAt(repoTargets(["acme/web", web], ["acme/docs", docs])));
+  const at = (docs: { worker: string; head: string; base: string }) => reasonOf(runAt(repoTargets(["acme/web", web], ["acme/docs", docs])));
   // Another HEAD.
   const moved = pinnedProject(SOURCE);
-  assert.match(at({ worker: moved.worker, head: "f".repeat(40) }), /couldn't run the checks in .*: HEAD isn't the approved commit/);
+  assert.match(at({ ...moved, head: "f".repeat(40) }), /couldn't run the checks in .*: HEAD isn't the approved commit/);
   // A dirty tree: an untracked file, and one hidden from git status.
   const stray = pinnedProject(SOURCE);
   writeFileSync(join(stray.worker, "stray.txt"), "x\n");
@@ -804,7 +805,34 @@ test("checks per repo: the repo with none is still verified (pin, HEAD, every fi
   symlinkSync("README.md", join(linked.worker, "package.json"));
   git(linked.worker, "add", ".");
   git(linked.worker, "commit", "--quiet", "-m", "Link");
-  assert.match(at({ worker: linked.worker, head: git(linked.worker, "rev-parse", "HEAD") }), /the approved commit's package\.json can't be read/);
+  assert.match(at({ ...linked, head: git(linked.worker, "rev-parse", "HEAD") }), /the approved commit's package\.json can't be read/);
+});
+
+test("checks per repo: deleting package.json never skips the checks; the base must have none either, and the plugin must be able to read it", () => {
+  const web = pinnedProject({ "package.json": JSON.stringify({ scripts: PASS_TEST }) });
+  // The repo's tests fail; the task's commit deletes its package.json, on a base that has one.
+  const docs = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(1)\"" } }), "README.md": "graphs\n" });
+  const withPackage = docs.head;
+  git(docs.worker, "rm", "--quiet", "package.json");
+  git(docs.worker, "commit", "--quiet", "-m", "Drop package.json");
+  const dropped = { worker: docs.worker, head: git(docs.worker, "rev-parse", "HEAD"), base: withPackage };
+  const run = runAt(repoTargets(["acme/web", web], ["acme/docs", dropped]));
+  assert.equal(reasonOf(run), "package.json removed; checks can't be skipped by deleting it (in acme/docs)");
+  assert.doesNotMatch(run.stdout, /BOAT_CHECK_NONE_DEFINED/);
+  // Either order, and alone.
+  assert.equal(reasonOf(runAt(repoTargets(["acme/docs", dropped], ["acme/web", web]))), "package.json removed; checks can't be skipped by deleting it (in acme/docs)");
+  // The same commit on a base without package.json (the repo never had one there): no checks defined, as for any such repo.
+  assert.equal(runAt(repoTargets(["acme/web", web], ["acme/docs", { ...dropped, base: docs.base }])).ok, true);
+  // With the project's checks for that repo, they run there whatever package.json the commit or its base has.
+  const own = runAt(repoTargets(["acme/web", web], ["acme/docs", dropped]), [{ name: "lint", command: "test -f README.md", repo: "acme/docs" }]);
+  assert.equal(own.ok, true, reasonOf(own));
+  // A base the plugin doesn't know, or can't read and verify, refuses.
+  assert.match(reasonOf(runAt(repoTargets(["acme/web", web], ["acme/docs", { ...dropped, base: null }]))), /couldn't run the checks in .*: the approved commit has no package\.json, and the plugin doesn't know the base it lands on/);
+  assert.match(reasonOf(runAt(repoTargets(["acme/web", web], ["acme/docs", { ...dropped, base: "main" }]))), /doesn't know the base it lands on/);
+  assert.match(reasonOf(runAt(repoTargets(["acme/web", web], ["acme/docs", { ...dropped, base: "f".repeat(40) }]))), /the plugin couldn't read the base the approved commit lands on/);
+  // The run's word alone never says so: the parse reads the refusal as the whole reason.
+  const w = [{ path: "/w", head: "a", repo: "acme/web" }, { path: "/d", head: "b", repo: "acme/docs" }];
+  assert.equal(reasonOf(parseCheckRun("BOAT_CHECK_ERROR 1 removed\nBOAT_CHECK_DETAIL cafe\n", w, 3)), "package.json removed; checks can't be skipped by deleting it (in acme/docs)");
 });
 
 // A test that leaves a process behind which keeps creating the run's "no package.json" marker in its folder (found
