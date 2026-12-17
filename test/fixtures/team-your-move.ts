@@ -158,9 +158,28 @@ export const LONG_OPTIONS = [
   "Name every plan and its price, even when it wraps on a phone",
   "Keep the current headline until legal has reviewed the new plans, their prices and the comparison table",
 ];
+/**
+ * Checks the Web app lead proposed for its project (fictional), waiting for
+ * the owner's approval: the tray and Your move show them with their commands.
+ */
+export const CHECK_PROPOSAL = {
+  id: "cp_web_checks",
+  projectId: "web",
+  projectName: "Web app",
+  checks: [
+    { name: "lint", command: "pnpm lint" },
+    { name: "unit", command: "pnpm test:unit --run src/checkout" },
+    { name: "e2e", command: "pnpm e2e --grep 'checkout drawer'" },
+  ],
+  current: [],
+  hash: "5d0c7a1b2e9f4c3d8a6b0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d",
+  at: "2026-11-26T14:12:00.000Z",
+  heldUntil: null as string | null,
+};
+
 export function yourMoveScene(
   until = "14:30",
-  { longOptions = false, autoShips = false, chiefShips = false }: { longOptions?: boolean; autoShips?: boolean; chiefShips?: boolean } = {},
+  { longOptions = false, autoShips = false, chiefShips = false, checks = false }: { longOptions?: boolean; autoShips?: boolean; chiefShips?: boolean; checks?: boolean } = {},
 ) {
   let now = new Date("2026-11-26T08:00:00Z");
   const engine = new TeamEngine(
@@ -216,6 +235,9 @@ export function yourMoveScene(
           ],
         }
       : {}),
+    ...(checks
+      ? { checkProposals: [{ id: CHECK_PROPOSAL.id, projectId: CHECK_PROPOSAL.projectId, projectName: CHECK_PROPOSAL.projectName, names: CHECK_PROPOSAL.checks.map((check) => check.name), at: CHECK_PROPOSAL.at }] }
+      : {}),
     blockers: [
       {
         key: "blocker:setup:signed-in",
@@ -235,6 +257,6 @@ export function yourMoveScene(
     items,
     member,
     now: () => now.getTime(),
-    state: () => engine.state(false, items),
+    state: () => engine.state(false, items, [], [], checks ? [CHECK_PROPOSAL] : []),
   };
 }

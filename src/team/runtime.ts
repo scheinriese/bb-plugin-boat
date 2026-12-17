@@ -31,6 +31,7 @@ import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { staleRecommendations } from "./review-recommendation.ts";
 import { sameHeads } from "../review-heads.ts";
 import { approvalsCovering, approvalsHold, NEW_OWNER_WORDS, OWNER_APPROVE_TOOL, ownerApprove } from "./chief-consent.ts";
+import { checkProposalViews } from "../check-proposals.ts";
 import { ownerWroteIn } from "../turn-origins.ts";
 import { TaskError } from "../service.ts";
 /** Bound the cause chain without losing the HTTP/SDK error that explains setup failure. */
@@ -412,6 +413,8 @@ export function createTeamRuntime(runtime: Runtime) {
         // From the tasks themselves, also those from before Team (no board entry).
         finishedAsks(engine.store.list("ask"), (id) => taskWorkFacts(service.store, id)),
         staleRecommendations(engine.store.list("ask"), (id) => service.store.get(id)),
+        // Projects' proposed checks, with their exact commands, for the tray's and Your move's taps.
+        engine.enabled() ? checkProposalViews(runtime) : [],
       );
       // Then check the sign-ins again, in the background (at most once a minute).
       if (engine.enabled()) void refreshSetup();

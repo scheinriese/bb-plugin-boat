@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ownerConsentSchema } from "./contract-consent.ts";
+import { checkProposalSchema } from "./contract-auto.ts";
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 const defineRpcContract = ((contract: unknown) =>
   contract) as typeof DefineRpcContract;
@@ -393,10 +394,13 @@ export type Receipt = z.infer<typeof receiptSchema>;
  * the Nora tile and the nav badge count these rows.
  */
 export const yourMoveItemSchema = z.object({
-  /** Stable per thing waiting: `ask:<id>`, `ship:<task>`, `merge:<task>`, `decision:<id>`, `blocker:…`, `shipped:<audit id>`. */
+  /** Stable per thing waiting: `ask:<id>`, `ship:<task>`, `merge:<task>`, `decision:<id>`, `blocker:…`, `shipped:<audit id>`, `checks:<proposal id>`. */
   key: z.string().max(300),
-  /** shipped: an automatic ship or merge (auto delivery), or one the owner OK'd in the chief's chat, with Undo; it doesn't wait on the owner, so it isn't counted. */
-  kind: z.enum(["ask", "ship", "merge", "decision", "blocker", "shipped"]),
+  /**
+   * shipped: an automatic ship or merge (auto delivery), or one the owner OK'd in the chief's chat, with Undo; it doesn't wait on the owner, so it isn't counted.
+   * checks: a project's proposed checks, waiting for the owner's approval (proposalId; the commands are in TeamState.checkProposals).
+   */
+  kind: z.enum(["ask", "ship", "merge", "decision", "blocker", "shipped", "checks"]),
   /** The full title; surfaces truncate it to one line and keep it in the tooltip. */
   title: z.string().max(400),
   /** Who is waiting on you: a member's name, or Harbormaster for its own setup. */
@@ -430,6 +434,8 @@ export const yourMoveItemSchema = z.object({
   /** shipped: its audit entry (Undo), and the project whose Delivery settings hold the kill switch. */
   autoShipId: z.string().nullable().default(null),
   projectId: z.string().nullable().default(null),
+  /** checks: the proposal it approves. */
+  proposalId: z.string().nullable().default(null),
 });
 export type YourMoveItem = z.infer<typeof yourMoveItemSchema>;
 export const beforeTeamTaskSchema = z.object({
@@ -466,6 +472,12 @@ export const teamStateSchema = z.object({
    * (src/team/review-recommendation.ts).
    */
   staleRecommendations: z.array(z.string()).max(2000).default([]),
+  /**
+   * Projects' proposed checks waiting for the owner, with their exact
+   * commands: the tray and Your move show each, with its tap
+   * (src/check-proposals.ts). Oldest first.
+   */
+  checkProposals: z.array(checkProposalSchema).max(100).default([]),
 });
 export type TeamState = z.infer<typeof teamStateSchema>;
 export const TEAM_SIDEBAR_LIMITS = {

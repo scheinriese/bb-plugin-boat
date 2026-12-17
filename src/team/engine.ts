@@ -327,6 +327,7 @@ export class TeamEngine {
     yourMove?: YourMoveItem[],
     finishedAsks: string[] = [],
     staleRecommendations: string[] = [],
+    checkProposals: TeamState["checkProposals"] = [],
   ): TeamState {
     this.expireConfirmations();
     return {
@@ -348,6 +349,7 @@ export class TeamEngine {
       yourMove: yourMove ?? this.yourMove(),
       finishedAsks,
       staleRecommendations,
+      checkProposals,
     };
   }
   /** `yourMove`: the rows Today draws, so the chief's tile counts exactly those. */

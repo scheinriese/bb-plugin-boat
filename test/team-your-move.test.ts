@@ -21,7 +21,7 @@ import {
   yourMoveGroups,
   yourMoveMeta,
 } from "../web/team-asks-logic.ts";
-import { yourMoveItemSchema, type YourMoveItem } from "../contract-team.ts";
+import { teamStateSchema, yourMoveItemSchema, type YourMoveItem } from "../contract-team.ts";
 
 const mixed = () => yourMoveScene();
 const keys = (items: YourMoveItem[]) => items.map((i) => i.key);
@@ -383,4 +383,35 @@ test("A decision row offers the overview card's options and recommendation, or O
     decisionOutcome("Short", { ok: false, delivered: false, closed: "answered" }),
     "The decision was answered elsewhere in the meantime. Your answer wasn't sent.",
   );
+});
+
+test("a project's proposed checks wait in Your move and the tray, with its lead, until the owner approves them", () => {
+  const scene = yourMoveScene("14:30", { checks: true });
+  const row = byKey(scene.items, "checks:cp_web_checks")!;
+  assert.deepEqual(
+    [row.kind, row.title, row.asker, row.project, row.projectId, row.proposalId, row.at],
+    ["checks", "Approve checks for Web app", "Web app lead", "Web app", "web", "cp_web_checks", "2026-11-26T14:12:00.000Z"],
+  );
+  assert.equal(row.detail, "The plugin would run lint, unit, e2e before the ships it checks itself, instead of what it runs now");
+  assert.equal(row.leadId, scene.member("Web app lead").id);
+  assert.deepEqual(yourMoveAction(row), { kind: "checks", proposalId: "cp_web_checks" });
+  assert.doesNotThrow(() => yourMoveItemSchema.parse(row));
+  // Counted like anything else waiting on the owner.
+  assert.equal(yourMoveCount(scene.state()), yourMoveCount(yourMoveScene("14:30").state()) + 1);
+  // The tray, above the chief's composer, shows it with its commands, before the asks, and counts it.
+  const state = scene.state();
+  assert.deepEqual(state.checkProposals.map((proposal) => [proposal.id, proposal.checks.map((check) => `${check.name}: ${check.command}`)]), [
+    ["cp_web_checks", ["lint: pnpm lint", "unit: pnpm test:unit --run src/checkout", "e2e: pnpm e2e --grep 'checkout drawer'"]],
+  ]);
+  const tray = trayModel(state, scene.now())!;
+  const without = trayModel(yourMoveScene("14:30").state(), scene.now())!;
+  assert.deepEqual(tray.proposals.map((proposal) => proposal.id), ["cp_web_checks"]);
+  assert.equal(tray.waiting, without.waiting + 1);
+  // With nothing else waiting, the tray still shows it.
+  const alone = trayModel({ ...state, asks: [], checkProposals: state.checkProposals }, scene.now());
+  assert.ok(alone);
+  assert.equal(alone!.waiting, 1);
+  // The schema keeps a long command whole (8 checks, 2000 characters each).
+  const long = { ...state.checkProposals[0]!, checks: Array.from({ length: 8 }, (_, i) => ({ name: `c${i}`, command: "x".repeat(2000) })) };
+  assert.doesNotThrow(() => teamStateSchema.parse({ ...state, checkProposals: [long] }));
 });

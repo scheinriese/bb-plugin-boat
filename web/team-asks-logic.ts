@@ -213,6 +213,8 @@ export interface TrayModel {
   recommended: { ask: Ask; rec: AskRecommendation } | null;
   /** Something waiting is overdue: the dot turns amber. */
   overdue: boolean;
+  /** Projects' proposed checks waiting for the owner's tap: above the asks, all of them, and counted. */
+  proposals: TeamState["checkProposals"];
 }
 export function trayModel(state: TeamState, now: number): TrayModel | null {
   // An older approval to confirm again stays a row until it's done.
@@ -227,7 +229,8 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
     .filter((h) => isHeldSend(h.ask, state.grants));
   // An answered row keeps its place for its receipt; the others stay put.
   const all = sortAsks([...live, ...receipts], now);
-  if (!all.length && !held.length) return null;
+  const proposals = state.checkProposals ?? [];
+  if (!all.length && !held.length && !proposals.length) return null;
   const rows = all.slice(0, TRAY_VISIBLE);
   const waiting = live.filter((a) => !isHeldSend(a, state.grants));
   const recommended =
@@ -245,9 +248,10 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
         ? { ask: live[0], then: live.length - 1 }
         : null,
     held,
-    waiting: waiting.length,
+    waiting: waiting.length + proposals.length,
     recommended,
     overdue: waiting.some((a) => isOverdue(a, now)),
+    proposals,
   };
 }
 /** The tray's one line: "3 things could use you", or that nothing does. */
@@ -477,6 +481,7 @@ export function yourMoveGroups(
       recommendedBecause: "",
       autoShipId: null,
       projectId: null,
+      proposalId: null,
     }));
   const chief = chiefOf(state);
   const leadName = (row: YourMoveItem) =>
@@ -557,6 +562,8 @@ export type YourMoveAction =
   | { kind: "merge"; taskId: string; label: string }
   /** An automatic ship: Undo (the owner's tap), and the project's Delivery settings (its kill switch). */
   | { kind: "undo"; autoShipId: string; projectId: string | null }
+  /** A project's proposed checks: Approve (the owner's tap) or Not now, under its commands. */
+  | { kind: "checks"; proposalId: string }
   | { kind: "open-thread"; threadId: string }
   | { kind: "open-task"; taskId: string }
   | { kind: "open-sign-in" };
@@ -572,6 +579,7 @@ export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
     };
   if (row.kind === "shipped" && row.autoShipId)
     return { kind: "undo", autoShipId: row.autoShipId, projectId: row.projectId };
+  if (row.kind === "checks" && row.proposalId) return { kind: "checks", proposalId: row.proposalId };
   if (row.kind === "ship" && row.taskId)
     return {
       kind: "ship",
@@ -598,6 +606,8 @@ export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
  */
 export function yourMoveActionsBelow(row: YourMoveItem, ask?: Ask): boolean {
   if (row.kind === "decision") return row.options.length > 0;
+  // Under its commands, which the owner reads before tapping.
+  if (row.kind === "checks") return true;
   if (!ask) return false;
   if (ask.state !== "open") return true;
   if (ask.verb === "Decide" || ask.options.some((o) => o.id === "free-text"))

@@ -63,6 +63,15 @@ export interface YourMoveAutoShip {
   detail: string | null;
   orchestratorThreadId: string | null;
 }
+/** A project's proposed checks, waiting for the owner's approval (src/check-proposals.ts). */
+export interface YourMoveCheckProposal {
+  id: string;
+  projectId: string;
+  projectName: string;
+  /** How many checks it sets (0: back to package.json's), for the row's detail. */
+  names: string[];
+  at: string;
+}
 /** An open Harbormaster decision (boat_needs_you, wake retries, retention warnings). */
 export interface YourMoveDecision {
   id: string;
@@ -102,6 +111,8 @@ export interface YourMoveSources {
   blockers?: YourMoveBlocker[];
   projects?: YourMoveProject[];
   autoShips?: YourMoveAutoShip[];
+  /** Projects' proposed checks waiting for the owner's approval. */
+  checkProposals?: YourMoveCheckProposal[];
   /** Asks whose work is already done (src/team/finished-asks.ts): no row. */
   finishedAsks?: readonly string[];
 }
@@ -256,6 +267,7 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     recommendedBecause: "",
     autoShipId: null,
     projectId: null,
+    proposalId: null,
   };
 
   const finished = new Set(sources.finishedAsks ?? []);
@@ -412,6 +424,29 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       detail: entry.kind === "merged"
         ? `Merged ${pr ? `PR #${pr}` : "its pull request"} into ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim() + said
         : `Pushed ${entry.head?.slice(0, 7) ?? "its commits"} to ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim() + said,
+    });
+  }
+
+  // A project's proposed checks: only the owner's approval applies them (its exact commands are on the row).
+  // With its project's lead (by the project's orchestrator chat), else the chief.
+  const threadOfProject = new Map(projects.flatMap((p) => (p.projectId ? [[p.projectId, p.threadId] as const] : [])));
+  for (const proposal of sources.checkProposals ?? []) {
+    const lead = leadFor(threadOfProject.get(proposal.projectId) ?? null, proposal.projectId);
+    items.push({
+      ...base,
+      key: `checks:${proposal.id}`,
+      kind: "checks",
+      title: `Approve checks for ${proposal.projectName}`,
+      asker: lead?.name ?? "Harbormaster",
+      memberId: lead?.id ?? null,
+      leadId: lead?.id ?? null,
+      project: proposal.projectName,
+      at: proposal.at,
+      detail: proposal.names.length
+        ? `The plugin would run ${proposal.names.join(", ")} before the ships it checks itself, instead of what it runs now`
+        : "The plugin would run the approved commit's package.json scripts again before the ships it checks itself",
+      projectId: proposal.projectId,
+      proposalId: proposal.id,
     });
   }
 

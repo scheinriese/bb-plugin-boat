@@ -53,6 +53,7 @@ import {
   recommendationText,
   rowRecommendationText,
   trayCountText,
+  ageText,
   foldedSummary,
   trayFoldKey,
   trayFolded,
@@ -71,6 +72,8 @@ import {
 import { PANEL_PATH, taskSubPath } from "./format";
 import { useDecisionAnswer, useMergeRequest, useShipRequest } from "./owner-actions";
 import { useAutoShipUndo, useOpenDelivery } from "./auto-ship";
+import { CheckProposalLines, checksHeldSeconds, checksNowText, useCheckProposal } from "./check-proposals";
+import type { CheckProposalView } from "../contract-auto";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
@@ -806,7 +809,10 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
 function useTeamTick(state: TeamState) {
   const [, bump] = useState(0);
   const now = teamClock();
-  const held = state.asks.some((a) => isHeldSend(a, state.grants));
+  // A held send, or a tapped approval of proposed checks in its hold: tick each second.
+  const held =
+    state.asks.some((a) => isHeldSend(a, state.grants)) ||
+    (state.checkProposals ?? []).some((p) => p.heldUntil !== null && Date.parse(p.heldUntil) > now);
   const upcoming = state.asks
     .flatMap((a) => [
       receiptExpiresAt(a),
@@ -929,6 +935,16 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
         ))}
       {!folded && (
         <div className="team-tray-rows">
+          {model.proposals.map((proposal) => (
+            <CheckProposalCard
+              key={proposal.id}
+              proposal={proposal}
+              state={state}
+              now={now}
+              // Its Your move row says whose project it is (the lead), as on Today.
+              row={state.yourMove?.find((row) => row.proposalId === proposal.id)}
+            />
+          ))}
           {model.rows.map((ask) => (
             <Fragment key={ask.id}>
               <AskView ask={ask} state={state} surface="tray" />
@@ -999,6 +1015,88 @@ function useMinuteTick() {
   return teamClock();
 }
 /**
+ * A project's proposed checks, in the tray and in Your move: the exact
+ * commands, what they replace, and the owner's Approve (a UI handler that
+ * mints consent for exactly this proposal) or Not now (withdraws it).
+ */
+function CheckProposalCard({
+  proposal,
+  state,
+  now,
+  row,
+}: {
+  proposal: CheckProposalView;
+  state: TeamState;
+  now: number;
+  row?: YourMoveItem;
+}) {
+  const actions = useCheckProposal();
+  const held = checksHeldSeconds(proposal, now);
+  const member = row ? state.members.find((m) => m.id === row.memberId) : undefined;
+  const asker = row?.asker ?? "Harbormaster";
+  const title = `Approve checks for ${proposal.projectName}`;
+  return (
+    <article
+      className="team-ask"
+      data-state="open"
+      data-move={row ? "" : undefined}
+      data-kind="checks"
+      data-actions="below"
+      aria-label={title}
+    >
+      <div className="team-ask-heading">
+        <TeamAvatar name={asker} member={member} />
+        <div className="min-w-0 flex-1">
+          <h3 title={`${title} · ${checksNowText(proposal)}`}>
+            <span className="team-ask-title">{title}</span>
+          </h3>
+          <p>{[asker, proposal.projectName, ageText(proposal.at, now)].join(" · ")}</p>
+        </div>
+      </div>
+      <CheckProposalLines proposal={proposal} />
+      {held !== null ? (
+        // Approved with a tap: it applies when the hold ends, unless it's cancelled first.
+        <div className="team-tray-held team-checks-held">
+          <Icon name="Clock" className="size-3.5" />
+          <span className="team-held-count" role="timer" aria-live="off">
+            Applies in {held} s
+          </span>
+          <span>·</span>
+          <button
+            type="button"
+            className="team-link team-send-cancel"
+            disabled={actions.pending}
+            onClick={() => void actions.cancel(proposal)}
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <div className="team-actions">
+          <Button
+            size="sm"
+            data-kind="primary"
+            disabled={actions.pending}
+            onClick={() => void actions.approve(proposal)}
+          >
+            {actions.pending ? "Approving…" : "Approve checks"}
+            <Icon name="Lock" className="size-3" />
+          </Button>
+          <Button
+            size="sm"
+            data-kind="secondary"
+            variant="outline"
+            disabled={actions.pending}
+            onClick={() => void actions.decline(proposal)}
+          >
+            Not now
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}
+/**
  * One Your move row that isn't a Team ask: Ship or Merge (the owner's own
  * request, the same as the overview's buttons: it opens the confirmation in the
  * task's chat), or Open for a blocker that needs the owner elsewhere.
@@ -1019,6 +1117,10 @@ function YourMoveRow({
   const openDelivery = useOpenDelivery();
   const member = state.members.find((m) => m.id === row.memberId);
   const action = yourMoveAction(row);
+  if (action?.kind === "checks") {
+    const proposal = state.checkProposals?.find((entry) => entry.id === action.proposalId);
+    return proposal ? <CheckProposalCard proposal={proposal} state={state} now={now} row={row} /> : null;
+  }
   const open = (target: YourMoveAction) => {
     if (target.kind === "open-thread") navigate.toThread(target.threadId);
     else if (target.kind === "open-task")

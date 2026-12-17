@@ -892,3 +892,45 @@
   line-height: 16px;
   color: var(--tt-amber);
 }
+/* A project's proposed checks (Approve checks for …): each one exactly as it
+   would run, in order, then what it runs now. Indented past the face, as the
+   buttons are; a long command scrolls sideways instead of wrapping. */
+.team-ask[data-kind="checks"] .team-checks {
+  display: grid;
+  gap: 2px;
+  margin: 8px 0 0 30px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 16px;
+}
+.team-ask[data-kind="checks"] .team-checks li {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.team-ask[data-kind="checks"] .team-check-name {
+  flex-shrink: 0;
+  color: var(--tt-secondary);
+}
+.team-ask[data-kind="checks"] .team-checks code {
+  min-width: 0;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--tt-ink);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.team-ask[data-kind="checks"] > .team-notice {
+  margin: 6px 0 0 30px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--tt-meta);
+}
+.team-ask[data-kind="checks"] > .team-actions {
+  margin: 8px 0 0 30px;
+}
+.team-ask[data-kind="checks"] > .team-checks-held {
+  margin: 8px 0 0 30px;
+  padding: 0;
+}

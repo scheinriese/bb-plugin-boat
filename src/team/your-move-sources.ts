@@ -20,6 +20,7 @@ import {
   type YourMoveTask,
 } from "./your-move.ts";
 import { autoProjectFor } from "../auto-ship.ts";
+import { checkProposalViews } from "../check-proposals.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 
 /** How long an automatic ship stays in Your move (with Undo) or a failed one waits there. */
@@ -90,7 +91,7 @@ export function setupBlockers(setup: SetupStatus | null): YourMoveBlocker[] {
 }
 
 export function readYourMoveSources(
-  runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"]; autoShip?: Runtime["autoShip"]; projects?: Runtime["projects"] },
+  runtime: Pick<Runtime, "service"> & { setup?: Runtime["setup"]; autoShip?: Runtime["autoShip"]; projects?: Runtime["projects"]; checkProposals?: Runtime["checkProposals"] },
   engine: TeamEngine,
 ): YourMoveSources {
   const { service } = runtime;
@@ -156,6 +157,7 @@ export function readYourMoveSources(
     blockers,
     projects: service.store.orchestrators(),
     autoShips: readAutoShips(runtime),
+    checkProposals: checkProposalViews(runtime).map((proposal) => ({ id: proposal.id, projectId: proposal.projectId, projectName: proposal.projectName, names: proposal.checks.map((check) => check.name), at: proposal.at })),
   };
 }
 
@@ -212,7 +214,7 @@ export const YOUR_MOVE_REUSE_MS = 15_000;
  * the Team page and the sidebar poll never break on it.
  */
 export function yourMoveReader(
-  runtime: Pick<Runtime, "service" | "generation"> & { setup?: Runtime["setup"]; autoShip?: Runtime["autoShip"]; projects?: Runtime["projects"] },
+  runtime: Pick<Runtime, "service" | "generation"> & { setup?: Runtime["setup"]; autoShip?: Runtime["autoShip"]; projects?: Runtime["projects"]; checkProposals?: Runtime["checkProposals"] },
   engine: TeamEngine,
   now: () => number = Date.now,
 ) {

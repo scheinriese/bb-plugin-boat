@@ -4,7 +4,7 @@ import { setTeamClock } from "../web/team-asks-logic";
 import { memoryStore } from "../test/fakes";
 import { TeamEngine } from "../src/team/engine";
 import { replayDay } from "../test/fixtures/team-day";
-import { yourMoveScene } from "../test/fixtures/team-your-move";
+import { CHECK_PROPOSAL, yourMoveScene } from "../test/fixtures/team-your-move";
 import { setAutoShipFixture, setTeamFixture } from "../test/fixtures/team-preview-sdk";
 import { DeliveryField } from "../web/project-page";
 import type { AutoShipEntry, AutoShipState } from "../contract-auto";
@@ -88,14 +88,20 @@ export const TEAM_PREVIEW_SCENES = [
   "confirm",
   "confirm-retired",
   "confirm-shipped",
+  // A project's proposed checks (fictional): in Your move, in the tray, and approved with a tap, in its hold.
+  "today-checks",
+  "tray-checks",
+  "tray-checks-held",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   if (scene.startsWith("delivery-")) return renderDelivery(scene);
   // Today: Your move with every lead's waiting work, Harbormaster's included.
-  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped" || scene === "today-chief-shipped";
+  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped" || scene === "today-chief-shipped" || scene === "today-checks";
+  // The proposed checks' scenes, the tray's included, read the same day with Your move's rows.
+  const checks = scene === "today-checks" || scene.startsWith("tray-checks");
   const moves =
-    today && !fixture
-      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options", autoShips: scene === "today-auto-shipped", chiefShips: scene === "today-chief-shipped" })
+    (today || checks) && !fixture
+      ? yourMoveScene("14:30", { longOptions: scene === "today-long-options", autoShips: scene === "today-auto-shipped", chiefShips: scene === "today-chief-shipped", checks })
       : null;
   let now = new Date("2026-11-26T08:00:00Z");
   const engine =
@@ -299,9 +305,16 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       legacyDecisionId: "d_preview_stale",
     });
   }
+  // The Web app lead's proposed checks: waiting, or approved with a tap 8 s ago (it applies in 22 s unless cancelled).
+  const checkProposals =
+    scene === "today-checks" || scene === "tray-checks"
+      ? [CHECK_PROPOSAL]
+      : scene === "tray-checks-held"
+        ? [{ ...CHECK_PROPOSAL, heldUntil: new Date(moment + 22_000).toISOString() }]
+        : [];
   const state =
     fixture ??
-    engine.state(false, moves?.items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null));
+    engine.state(false, moves?.items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null), [], checkProposals);
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
