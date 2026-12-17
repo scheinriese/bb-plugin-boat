@@ -55,8 +55,11 @@ test("approved commits land on top of the latest base branch", () => {
   git(base, "commit", "--quiet", "-m", "other change");
   git(base, "push", "--quiet", "origin", "HEAD:master");
 
+  const onto = git(origin, "rev-parse", "master");
   const out = ship(worker);
-  assert.match(out, /^BOAT_SHIPPED 0 [0-9a-f]{40} 1$/m);
+  // What landed, how many commits, and the base it went onto (read before the push, which moves origin/master too).
+  assert.match(out, new RegExp(`^BOAT_SHIPPED 0 [0-9a-f]{40} 1 ${onto}$`, "m"));
+  assert.notEqual(git(origin, "rev-parse", "master"), onto);
   assert.match(out, /BOAT_SHIP_DONE/);
   // Linear history: the worker's commit on top of the other one; nothing was lost.
   assert.deepEqual(git(origin, "log", "--format=%s", "master").split("\n"), ["worker change", "other change", "first"]);

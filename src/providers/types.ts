@@ -338,8 +338,8 @@ export interface ShipPin {
 }
 
 export interface ShipResult {
-  /** Repos whose commits landed, with the new head and how many commits. */
-  shipped: { path: string; baseBranch: string; sha: string; commits: number }[];
+  /** Repos whose commits landed, with the new head, how many commits, and the base they went onto (when the ship script said). */
+  shipped: { path: string; baseBranch: string; sha: string; commits: number; base?: string }[];
 }
 
 /** What a ship's rebase stopped on (the ship script's conflict detail). */

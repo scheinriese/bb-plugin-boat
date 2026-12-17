@@ -124,10 +124,12 @@ test("a pinned ship pushes the literal approved commit when the base is its ance
   assert.notEqual(git(origin, "rev-parse", "main"), approved);
   // Back at A: exactly A lands, as a fast-forward.
   git(worker, "reset", "--quiet", "--hard", approved);
+  const onto = git(origin, "rev-parse", "main");
   const out = run(shipScript([{ path: worker, baseBranch: "main", expect: { head: approved, base: null } }]));
   const parsed = parseShipOutput(out, [{ path: worker, baseBranch: "main" }]);
   assert.equal(parsed.failure, null);
-  assert.deepEqual(parsed.shipped.map((entry) => [entry.sha, entry.commits]), [[approved, 1]]);
+  // The base it went onto, as the script read it before the push (Undo reverts to it).
+  assert.deepEqual(parsed.shipped.map((entry) => [entry.sha, entry.commits, entry.base]), [[approved, 1, onto]]);
   assert.equal(git(origin, "rev-parse", "main"), approved);
   assert.equal(git(worker, "rev-parse", "HEAD"), approved);
 });

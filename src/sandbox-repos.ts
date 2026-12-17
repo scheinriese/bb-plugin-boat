@@ -208,6 +208,10 @@ export function parseGithubAccess(
  * the pinned commit, the fetched base must be its ancestor (and the reviewed
  * base, when one is pinned), and the push sends that literal SHA as a
  * fast-forward. A base that moved past it, or any other head, pushes nothing.
+ *
+ * Each repo that landed prints what it pushed, how many commits, and the
+ * base it went onto: the fetched base, read before the push (a push moves
+ * origin/<base> too), which an Undo reverts to.
  */
 export function shipScript(targets: ShipTarget[]): string {
   const each = (body: (target: ShipTarget, index: number) => string) => targets.map(body).join("\n");
@@ -239,7 +243,8 @@ OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${
 [ "$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}
 git merge-base --is-ancestor ${shellQuote(`origin/${target.baseBranch}`)} ${shellQuote(target.expect.head)} || fail ${index} diverged "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}`)}
 ${each((target, index) => `cd ${shellQuote(target.path)}
-AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${target.expect ? shellQuote(target.expect.head) : "HEAD"})${target.expect ? "" : `
+AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${target.expect ? shellQuote(target.expect.head) : "HEAD"})
+ONTO_${index}=$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})${target.expect ? "" : `
 if [ "$AHEAD_${index}" != "0" ]; then
   if ! git rebase --quiet ${shellQuote(`origin/${target.baseBranch}`)} >/dev/null 2>&1; then
     UNMERGED=$(git -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null)
@@ -250,9 +255,9 @@ fi`}`)}
 ${each((target, index) => `cd ${shellQuote(target.path)}
 if [ "$AHEAD_${index}" != "0" ]; then${target.expect ? `
   OUT=$(git push --no-verify --quiet origin ${shellQuote(`${target.expect.head}:refs/heads/${target.baseBranch}`)} 2>&1) || fail ${index} push "$OUT"
-  echo "BOAT_SHIPPED ${index} ${target.expect.head} $AHEAD_${index}"` : `
+  echo "BOAT_SHIPPED ${index} ${target.expect.head} $AHEAD_${index} $ONTO_${index}"` : `
   OUT=$(git push --no-verify --quiet origin ${shellQuote(`HEAD:refs/heads/${target.baseBranch}`)} 2>&1) || fail ${index} push "$OUT"
-  echo "BOAT_SHIPPED ${index} $(git rev-parse HEAD) $AHEAD_${index}"`}
+  echo "BOAT_SHIPPED ${index} $(git rev-parse HEAD) $AHEAD_${index} $ONTO_${index}"`}
 fi`)}
 echo "BOAT_SHIP_DONE"
 `;
@@ -263,9 +268,9 @@ export function parseShipOutput(
   stdout: string,
   targets: ShipTarget[],
 ): ShipResult & { failure: { target: ShipTarget | null; reason: string; detail: string[]; conflict: ShipConflict | null } | null } {
-  const shipped = [...stdout.matchAll(/BOAT_SHIPPED (\d+) ([0-9a-f]{7,40}) (\d+)/g)].map((match) => {
+  const shipped = [...stdout.matchAll(/BOAT_SHIPPED (\d+) ([0-9a-f]{7,40}) (\d+)(?: ([0-9a-f]{7,64}))?/g)].map((match) => {
     const target = targets[Number(match[1])]!;
-    return { path: target.path, baseBranch: target.baseBranch, sha: match[2]!, commits: Number(match[3]) };
+    return { path: target.path, baseBranch: target.baseBranch, sha: match[2]!, commits: Number(match[3]), ...(match[4] ? { base: match[4] } : {}) };
   });
   const failed = stdout.match(/BOAT_SHIP_ERROR (\d+) (\w+)/);
   const detail = [...stdout.matchAll(/^BOAT_SHIP_DETAIL (.*)$/gm)].map((match) => match[1]!.trim()).filter(Boolean);
