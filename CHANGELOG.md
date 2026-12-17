@@ -53,9 +53,11 @@
   task still stop it before the push. A second ship of a task that's
   already shipping, from the chat, the CLI, the chief or your Ship click,
   answers "Already shipping, started <time>" instead of starting another
-  run, even from a second copy of the plugin during a reload. A ship a
-  restart cut off is reported as "interrupted, ship again" once the
-  plugin is back, before anything else ships that task.
+  run, even from a second copy of the plugin during a reload; a copy that
+  loses a ship's record to another stops it before its push, with nothing
+  pushed or spent. A ship a restart cut off is reported as "interrupted,
+  ship again" once the plugin is back, before anything else ships that
+  task.
 - **Auto-ship works in repos whose `.gitattributes` convert files on
   checkout.** A file like `gradlew.bat` under `*.bat text eol=crlf` is
   written with CRLF, so its bytes never matched its blob, and every

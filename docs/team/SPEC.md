@@ -1872,13 +1872,26 @@ not the run's memory: a record another run still beats for (a reload's
 other half, which bb can have up at once, or a run that stopped moments
 ago) refuses it ("still on record from another run … Try again
 shortly"), so two runs never both ship a task. A record no run has beaten
-for in three beats is a ship a restart cut off: the run that takes it
-over (one `DELETE … RETURNING`, so only one does) reports it first, at
-its start or before a new ship of the task: its chat, Your move and the
-task's history say "interrupted … Ship again"; one cut off while pushing
-says some of it may have landed and to check the base first, or that it
-shipped, when the task's history says so. Records still beating at the
-start are looked at again until they end or go stale. A failed row
+for in two minutes (twelve beats, so a slow event loop doesn't lose a live
+run its lock) is a ship a restart cut off: the run that takes it over (one
+`DELETE … RETURNING`, so only one does) reports it first, at its start or
+before a new ship of the task: its chat, Your move and the task's history
+say "interrupted … Ship again"; one cut off while pushing says some of it
+may have landed and to check the base first, or that it shipped, when the
+task's history says so. Records still beating at the start are looked at
+again until they end or go stale. Every write a run makes to a record
+names the task and the run (`WHERE task_id = ? AND instance = ?`): a
+heartbeat or a move between phases that updates no row means another run
+took the record over, and the ship stops at once ("it lost its ship lock
+to another run of Harbormaster"), its chat told, nothing pushed and no
+consent spent. The last step before the push is the ship's own last word,
+ahead of its guard's (which spends consent: an approval, a grant's use,
+the policy's last check) in the same synchronous step, with nothing
+awaited before the push: a background ship's task still open, and the
+record moved to `pushing` with one such UPDATE; anything but exactly one
+row refuses it. A Team grant's use is spent there too, in its guard's last
+word, after its hold and checks; a hold it waited out without spending
+ends with the ship. A failed row
 in Your move is settled by a later ship of the task by any path.
 
 **Hard limits auto never overrides.**
