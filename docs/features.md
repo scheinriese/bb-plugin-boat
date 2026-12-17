@@ -592,8 +592,8 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     that commit: every file of the commit is compared byte for byte and by
     its exec bit, so an edit hidden from git status counts, and no file
     that isn't in the commit may be there; a file the commit's own
-    `.gitattributes` convert on checkout, like a `.bat` file with CRLF,
-    counts when it's exactly what git's checkout writes). After a rebase or new commits, a new approving
+    `.gitattributes` give other line endings on checkout, like a `.bat`
+    file with CRLF, counts when it's exactly what git's checkout writes). After a rebase or new commits, a new approving
     review is enough. Each ship waits 30 seconds first, then pushes
     exactly the reviewed commit.
   - It never goes past branch protection or required reviews, never

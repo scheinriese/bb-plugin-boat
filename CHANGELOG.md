@@ -8,12 +8,16 @@
   automatic ship of such a repo stopped with "a tracked file isn't the
   approved commit's". Now such a file counts as the commit's when it's
   exactly what git's own checkout writes for that blob under the commit's
-  own `.gitattributes`, worked out in a scratch repo from blobs the plugin
-  hashed itself, with no git config, attributes or filter of the
-  checkout's or the sandbox's. Any other difference still stops the ship:
-  an edit, LFS, a filter in the sandbox's git config, or a conversion the
-  commit doesn't ask for (`core.autocrlf`, the checkout's
-  `.git/info/attributes`).
+  own `.gitattributes` and only its line endings differ, worked out in a
+  scratch repo from blobs the plugin hashed itself, with no git config,
+  attributes or filter of the checkout's or the sandbox's. Any other
+  difference still stops the ship: an edit, LFS, a filter in the sandbox's
+  git config, a conversion the commit doesn't ask for (`core.autocrlf`, the
+  checkout's `.git/info/attributes`), or one that can change what the code
+  means (`working-tree-encoding`, `ident`).
+- **A check run counts only if it ends on its own.** The run must end with
+  its marker and exit 0, so lines a check's process writes into the run's
+  output before killing it no longer pass a ship.
 - **A project's own checks.** When package.json's scripts aren't a
   project's real gates (a full build that can't run in a sandbox, tests
   that need other tooling), set the checks yourself, from your terminal:
@@ -26,8 +30,10 @@
   list` shows them, and a backup carries them. Only you set them: an
   agent's chat is refused, the settings page and agent tools can't, auto-ship
   covers exactly the checks it was turned on with (a change turns it off
-  and tells you), an OK in the chief's chat covers them as they were when
-  you wrote, and any other change sends "Checks changed for <project>".
+  and tells you, and words written before it don't turn it on), an OK in
+  the chief's chat covers the checks of every project on that base as they
+  were when you wrote, and every change, a removal included, sends "Checks
+  changed for <project>" with the commands.
 - **Manage tasks from this chat** replaces Coordinate from this chat. The
   strip under the composer ("Coordinate their work from here?") is gone: a
   chat that started two or more tasks now ends its task strip with **Manage

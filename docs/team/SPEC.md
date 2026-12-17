@@ -1648,8 +1648,9 @@ orchestrator chat:
   `.gitignore` ignores (build output, `node_modules`) stay allowed. A file
   whose bytes aren't its blob's passes only when they're exactly what
   git's own checkout writes for that blob under the commit's own
-  `.gitattributes` (`eol=crlf` on `*.bat`, `ident`,
-  `working-tree-encoding`): `VERIFY` reads those blobs and every
+  `.gitattributes`, and that differs from the blob only by CRs before LFs
+  (`eol=crlf` on `*.bat`; `working-tree-encoding` and `ident` still
+  refuse, since they can change what the code means): `VERIFY` reads those blobs and every
   `.gitattributes` blob of the verified trees raw (`git cat-file --batch`),
   hashes each against its ID, writes them as loose objects into a scratch
   repo in the run's folder (`git init --bare --template=`, no
@@ -1660,7 +1661,8 @@ orchestrator chat:
   and a `HOME` of its own, so no config of the checkout's, the sandbox
   user's or the system's applies and no filter driver runs (an LFS file,
   or one a smudge filter in the sandbox's config wrote, still differs). It
-  then compares the file with what that wrote. A converted package.json
+  then compares the file with what that wrote, and that with the blob,
+  both with CRLF read as LF. A converted package.json
   gives the manifest from its verified blob. A symlink's target and a
   submodule never convert: they refuse. It runs each with `npm run`
   and records the exit code (20 minutes each). `parseChecks` accepts only
@@ -1681,7 +1683,9 @@ orchestrator chat:
   minutes for package.json's three), when the plugin stops
   it (`--kill <pid>`); boat's own limit stops it if bb can't. A drop is
   never a check result: only the run's lines and the exit event's code
-  are (the CLI itself exits 0).
+  are (the CLI itself exits 0). `parseChecks` takes the run only with its
+  end marker and exit code 0, so lines a check's process writes into the
+  run's output (`/proc/<pid>/fd/1`) before killing it never pass.
 - **A project's own checks.** The owner can give a project checks of its
   own (`projectChecksSchema`: up to 8, each a name of letters, digits,
   dots, dashes and underscores and a one-line command, in order). The run
@@ -1700,17 +1704,22 @@ orchestrator chat:
   config import (a backup carries them; absent means none). Both refuse
   with `owner_only` when bb says the CLI call came from an agent's chat
   (`ctx.threadId`), a dry run excepted. That's a guard: an agent with bb's
-  CLI could call outside its chat, or call `importConfig`. What binds is:
-  the policy records the checks it was turned on with and a change revokes
-  it (Scope, above), and its ships run the policy's `checks`;
-  `enableFromChat` refuses words written before the checks last changed
-  (`checksAt`), from either chat; a ship the
-  owner OK'd in the chief's chat (§5.13) runs the project's checks only if
-  they changed before the owner wrote (`checksAt` before the approval's
-  `writtenAt`) and the project existed then, else refuses ("…'s checks
-  changed after the owner's OK in the chief's chat"); and any other change
-  sends "Checks changed for <project>" (`ProjectStore.onChecksChanged`),
-  always. A structural test keeps no project input schema naming them and
+  CLI could call outside its chat, call `importConfig`, or remove the
+  project and add it again. What binds is: the policy records the checks it
+  was turned on with and a change revokes it (Scope, above; the reason names
+  every change), and its ships run the policy's `checks`; `enableFromChat`
+  refuses words written before the project was added or its checks last
+  changed (`createdAt`, `checksAt`), from either chat; a ship the owner
+  OK'd in the chief's chat (§5.13) runs the checks of every project on the
+  repos and base branches it lands on, its own project's included, only if
+  each of those existed and had its checks before the owner wrote
+  (`createdAt`, `checksAt` before the approval's `writtenAt`) and they all
+  agree, else refuses ("…'s checks changed after the owner's OK in the
+  chief's chat", "… land on the same base branch with different checks");
+  and every change, a removal included, sends "Checks changed for
+  <project>" with the checks and their commands
+  (`ProjectStore.onChecksChanged`), always; "Auto-ship turned on" says
+  which checks too. A structural test keeps no project input schema naming them and
   only the CLI and the config import passing them to `save`.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.
@@ -1936,10 +1945,10 @@ right before the push, and again after every awaited step, the approval is
 live, the task's latest approving independent review is the one it names,
 the head and fetched base are the ones that review recorded, and the checks
 the plugin runs at that head pass (GitHub's on a pull request's head).
-Those are the project's own checks as they were when the owner wrote
-(§5.12): if they changed after (`checksAt`), or the task's project was
-added after or is gone, the ship refuses before any check runs, and the
-owner OKs it again.
+Those are the own checks of every project on the base branches it lands on
+as they were when the owner wrote (§5.12): if one changed after
+(`checksAt`), one was added after or the task's project is gone, or they
+differ, the ship refuses before any check runs, and the owner OKs it again.
 The push is pinned to that head, and the approval is spent in its last
 word, right before the push or merge, through the final gate (below). A
 pause while the checks run stops it and retires the approval: nothing is

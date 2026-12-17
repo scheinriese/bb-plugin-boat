@@ -207,16 +207,20 @@ the checkout the checks run in itself and checks each file's exec bit, so
 an edit hidden from `git status` (a lying fsmonitor, `chmod +x` under
 `core.fileMode=false`) still fails the ship. A file whose bytes aren't its
 blob's counts as the commit's only when they're exactly what git's own
-checkout writes for that blob under the commit's own `.gitattributes`
-(`eol=crlf` on `*.bat`, say). The plugin works that out with `git
-checkout-index` in a scratch repo in the run's temporary folder, holding
-only blobs it read raw and hashed against their IDs, with the commit's
-`.gitattributes` as its only attributes, and no git config, template,
-`info/attributes` or system attributes of the checkout's, the sandbox
-user's or the system's. So no filter ever runs there: an LFS file, or one a
-filter in the sandbox's git config wrote, still counts as changed, and so
-does a conversion the commit doesn't ask for (`core.autocrlf` in the
-sandbox's config, the checkout's own `.git/info/attributes`). `git status
+checkout writes for that blob under the commit's own `.gitattributes`, and
+only when that changes nothing but line endings (`eol=crlf` on `*.bat`,
+say). The plugin works that out with `git checkout-index` in a scratch repo
+in the run's temporary folder, holding only blobs it read raw and hashed
+against their IDs, with the commit's `.gitattributes` as its only
+attributes, and no git config, template, `info/attributes` or system
+attributes of the checkout's, the sandbox user's or the system's. So no
+filter ever runs there: an LFS file, or one a filter in the sandbox's git
+config wrote, still counts as changed, and so does a conversion the commit
+doesn't ask for (`core.autocrlf` in the sandbox's config, the checkout's
+own `.git/info/attributes`). Other conversions the commit's
+`.gitattributes` can ask for count as changed too: `working-tree-encoding`
+can turn text the review read as a comment into code (a Shift-JIS byte that
+escapes a quote, say), and `ident` rewrites `$Id$`. `git status
 --untracked-files=all` must list nothing, so no file that isn't in the
 commit (an untracked `makefile` beside its `Makefile`, a `.npmrc` that
 preloads a script into every `node`) may be there; and the checkout's own
@@ -246,22 +250,27 @@ the same verification as above and with the same limits and output;
 package.json isn't read. They're yours alone to set:
 
 - No project input carries them: the settings page, `saveProject`, agent
-  tools and Team can't set or clear them. The CLI refuses `--check`, and a
-  config import that would change them, when bb says the call came from an
-  agent's chat. That's a guard, not a boundary: bb forwards which chat a
-  CLI call came from, and an agent able to run bb's CLI outside its chat,
-  or to call the plugin's `importConfig` handler (which restores your
-  backups), could still change them. What holds is this:
+  tools and Team can't set or change them. Removing a project removes
+  them, and one added again under its id is a new project. The CLI refuses
+  `--check`, and a config import that would change them, when bb says the
+  call came from an agent's chat. That's a guard, not a boundary: bb
+  forwards which chat a CLI call came from, and an agent able to run bb's
+  CLI outside its chat, or to call the plugin's `importConfig` handler
+  (which restores your backups), could still change them, or remove the
+  project and add it again. What holds is this:
 - Auto-ship covers exactly the checks it was turned on with ("Auto-ship
-  turned on" names them), and your words turn it on only if you wrote them
-  after the checks last changed. A change turns it off at once, stops a
-  ship on its way, and sends "Auto-ship turned off for <project>"; only
-  your new words turn it on again.
-- Your OK in the chief's chat covers the checks as they were when you
-  wrote. If they changed after that, or the project was added after or is
-  gone, that ship refuses and you OK it again.
-- Any other change sends "Checks changed for <project>", naming them,
-  always.
+  turned on" says which, with their commands), and your words turn it on
+  only if you wrote them after the project was added and its checks last
+  changed. A change turns it off at once, stops a ship on its way, and
+  sends "Auto-ship turned off for <project>" with every reason; only your
+  new words turn it on again.
+- Your OK in the chief's chat runs the checks of every project on the base
+  branch the ship lands on (its own project's included) as they were when
+  you wrote. If one of them changed after that, a project there was added
+  after or the task's project is gone, or projects there have different
+  checks, that ship refuses and you OK it again.
+- Every change, a removal included, sends "Checks changed for <project>"
+  with the checks and their commands, always.
 
 A project's checks don't live in the branch the task's agent wrote, but
 they run that branch's code and its tools' config, so they're only as good
@@ -272,7 +281,9 @@ above 600 seconds), so a connection that drops on the way (a VPN that cuts
 silent requests at 60 seconds, say) doesn't decide anything. The plugin
 reattaches (`boat exec --attach`), boat's offsets make sure each byte of
 output counts once, and only the run's own lines and the exit code in
-boat's exit event decide (the CLI's own exit status doesn't). Output the
+boat's exit event decide (the CLI's own exit status doesn't). The run must
+end with its own marker and exit 0, so lines a check's process writes into
+the run's output before killing it never pass it. Output the
 plugin can't account for refuses the ship as a run that couldn't happen,
 never as a failed check. The run has 20 minutes per check and 5 more: 65
 minutes for package.json's three, longer for a project with more checks of
