@@ -1665,9 +1665,10 @@ orchestrator chat:
   both with CRLF read as LF. A converted package.json
   gives the manifest from its verified blob. A symlink's target and a
   submodule never convert: they refuse. It runs each with `npm run`
-  and records the exit code (20 minutes each). `parseChecks` accepts only
-  one result per check, none for a check the manifest doesn't define, and
-  never "none" for a required one: a test that removes `typecheck` and
+  and records the exit code (50 minutes each, `CHECK_LIMIT_SECONDS`; a
+  check past that exits 124). `parseChecks` accepts only one result per
+  check, none for a check the manifest doesn't define, and never "none"
+  for a required one: a test that removes `typecheck` and
   `build` from package.json while it runs, even if it restores them
   later, refuses the ship. A failure, a missing test script, or a run that
   can't happen (no node, no package.json in the commit, one that can't be
@@ -1675,12 +1676,13 @@ orchestrator chat:
   another HEAD, a dirty tree, a changed or hidden file, a fresh
   index that can't be built, an exec error, no end marker) refuses with an "Auto-ship failed" row and notice. The
   review's own CHECKS line is kept for information and never counts.
-  The run streams (`boat exec --timeout 3960`, above 600: the run's limit
+  The run streams (`boat exec --timeout 9360`, above 600: the run's limit
   plus a minute; src/providers/boat/api.ts): a held exec is one silent
   request that a VPN can drop at 60 s. A dropped stream is reattached
   (`--attach <pid>`), with boat's offsets counting each byte once, until
-  the run's limit (`checksTimeoutMs`: 20 minutes per check and 5 more, 65
-  minutes for package.json's three), when the plugin stops
+  the run's limit (`checksTimeoutMs`: 50 minutes per check and 5 more, 155
+  minutes for package.json's three, so every check can use its whole limit
+  in turn), when the plugin stops
   it (`--kill <pid>`); boat's own limit stops it if bb can't. A drop is
   never a check result: only the run's lines and the exit event's code
   are (the CLI itself exits 0). `parseChecks` takes the run only with its

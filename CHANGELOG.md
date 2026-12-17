@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A test suite gets 50 minutes in a ship's checks.** Each check the
+  plugin runs before a ship had 20 minutes, so a project whose test suite
+  takes 35 had every ship refused with "test exited 124 (timed out)". Each
+  check now has 50 minutes, and the whole run has 50 minutes per check and
+  5 more (155 minutes for package.json's test, typecheck and build), so
+  every check can use all of its time. A check past 50 minutes still stops
+  with exit 124 and refuses the ship.
 - **Auto-ship works in repos whose `.gitattributes` convert files on
   checkout.** A file like `gradlew.bat` under `*.bat text eol=crlf` is
   written with CRLF, so its bytes never matched its blob, and every
@@ -23,8 +30,8 @@
   full build that can't run in a sandbox, tests that need other tooling), a
   project can have checks of its own: ships the plugin checks itself then
   run exactly those, in order, with bash in the approved checkout, after
-  the same checks of the checkout as before and with the same limits (20
-  minutes each; the run has 20 minutes per check and 5 more). Projects
+  the same checks of the checkout as before and with the same limits (50
+  minutes each; the run has 50 minutes per check and 5 more). Projects
   without them are unchanged. Anyone proposes them, an agent included:
   `bb boat project set <id> --check unit="pnpm test:unit" --check
   lint="pnpm lint"` (`--check none`: back to package.json's;
@@ -125,7 +132,7 @@
   enforces each command's time limit itself and stops the command
   (`boat exec --kill <pid>`) when the limit passes or the caller gives up;
   boat's own limit, a minute later, stops it if bb isn't there to.
-  The checks for an automatic ship get their whole 65 minutes (boat stopped
+  The checks for an automatic ship get their whole limit (boat stopped
   them at 10 before). stdout and stderr keep their first 8 MiB each. The
   check run's script is unchanged. The manual disk trim that Needs you
   shows for a sandbox too large for its size now uses

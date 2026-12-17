@@ -306,11 +306,12 @@ boat's exit event decide (the CLI's own exit status doesn't). The run must
 end with its own marker and exit 0, so lines a check's process writes into
 the run's output before killing it never pass it. Output the
 plugin can't account for refuses the ship as a run that couldn't happen,
-never as a failed check. The run has 20 minutes per check and 5 more: 65
-minutes for package.json's three, longer for a project with more checks of
-its own. When that passes, or the ship is stopped, the plugin stops the run
-(`boat exec --kill`). If bb stops while the checks run, boat stops them a
-minute after that, and the ship doesn't happen.
+never as a failed check. Each check has 50 minutes, and the run has 50
+minutes per check and 5 more: 155 minutes for package.json's three, longer
+for a project with more checks of its own. When that passes, or the ship is
+stopped, the plugin stops the run (`boat exec --kill`). If bb stops while
+the checks run, boat stops them a minute after that, and the ship doesn't
+happen.
 
 The push sends exactly the approved commit, never a rebased one: the
 sandbox pushes it only if the base hasn't moved past it, else it refuses
