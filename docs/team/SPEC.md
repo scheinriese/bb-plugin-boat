@@ -1605,23 +1605,32 @@ orchestrator chat:
   `typecheck` and `build`. A package.json that isn't a regular file, can't
   be parsed or doesn't verify refuses; a required check is never
   downgraded to "none". A commit with no package.json at all runs no
-  checks in that repo: `VERIFY`, given a second file (`ABSENT`), creates it
-  only when the commit's root tree, read raw and hashed against its ID,
-  has no entry named `package.json` (a folder, link or submodule by that
-  name still refuses as unreadable); the script then checks that git's own
-  listing of that root tree (`git ls-tree -z --name-only <sha>`, which
-  checks the root tree it reads against its ID, unlike `rev-parse
+  checks in that repo only when the base it lands on (the reviewed base
+  the push is pinned to, `CheckTarget.base` from the review's heads) has
+  none either: `VERIFY`, given a second file (`ABSENT`) and that base,
+  creates the file only when the commit's root tree, read raw and hashed
+  against its ID, has no entry named `package.json` (a folder, link or
+  submodule by that name still refuses as unreadable) and the base's
+  commit and root tree, read and hashed the same way, have none either. A
+  base with one refuses as `removed`: "package.json removed; checks can't
+  be skipped by deleting it (in <repo>)". No base, or one it can't read
+  and verify, refuses too (`nobase`, `base`). The script then checks that
+  git's own listing of both root trees (`git ls-tree -z --name-only`,
+  which checks the root tree it reads against its ID, unlike `rev-parse
   <sha>:package.json`) has no package.json either, any error refusing
   (`unverified`), so a marker another process planted in the run's folder
   never counts; it then prints `BOAT_CHECK_NONE_DEFINED <i>` and runs
-  nothing there but the final `pinned`. npm is needed only in a repo that runs package.json's.
-  `parseChecks` accepts it only for a repo none of the project's checks
-  run in, with no check result for that repo, and requires each repo to
-  say exactly once which checks it runs (one `BOAT_CHECK_REQUIRED` or one
-  `BOAT_CHECK_NONE_DEFINED`; a second line, from a check's output in an
-  earlier repo say, refuses). Its outcome then holds a `nochecks` entry
-  for that repo, which the audit records as "no checks defined for
-  <repo>". `GIT_NO_REPLACE_OBJECTS=1` is set for every
+  nothing there but the final `pinned`. npm is needed only in a repo that
+  runs package.json's. `parseChecks` accepts it only for a repo none of
+  the project's checks run in, with no check result for that repo, and
+  requires each repo to say exactly once which checks it runs (one
+  `BOAT_CHECK_REQUIRED` or one `BOAT_CHECK_NONE_DEFINED`; a second line,
+  from a check's output in an earlier repo say, refuses). Its outcome then
+  holds a `nochecks` entry for that repo, which the audit records as "no
+  checks defined for <repo>". A ship needs at least one checked repo: one
+  where every repo would run none refuses ("none of the repos it lands in
+  has checks to run …"), so nothing ships on the review alone.
+  `GIT_NO_REPLACE_OBJECTS=1` is set for every
   git call, so a `git replace` in the sandbox can't swap an object.
   Every git call names the checkout's own git dir and work tree
   (`--git-dir=<path>/.git --work-tree=<path>`), after git's local

@@ -10,10 +10,15 @@
   project's checks for that repo if you set some. Otherwise it runs its
   package.json's scripts, as before (a package.json without a test script
   still stops the ship). A repo with neither runs no checks, and the ship's
-  audit says "no checks defined for <repo>". The plugin still verifies
-  that repo before and after, exactly as any other: the approved commit,
-  every file, nothing untracked. The plugin decides "no package.json"
-  only from the commit's tree it hashed itself.
+  audit says "no checks defined for <repo>", but only when the base it
+  lands on has no package.json either: a commit that deletes package.json
+  stops the ship ("package.json removed; checks can't be skipped by
+  deleting it"). Nothing ships on the review alone: a ship where no repo
+  has checks to run is refused, and one check of the project's in any of
+  its repos is enough. The plugin still verifies a repo with no checks
+  before and after, exactly as any other: the approved commit, every
+  file, nothing untracked. It decides "no package.json" only from the
+  commit's and the base's trees, which it hashed itself.
 - **A project's checks name the repo they run in.** `bb boat project set
   <id> --check unit="pnpm test:unit"` proposes a check for the project's
   first repo, never every repo. `--check lint@acme/api="make lint"` names

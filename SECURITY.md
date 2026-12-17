@@ -241,21 +241,25 @@ live in the branch the task's agent wrote. Keep CI and branch rules on the
 base branch.
 
 **A repo with no checks defined.** A repo whose approved commit has no
-package.json, and none of the project's checks for it, runs no checks: it
-ships on the independent review alone, and the run says so ("no checks
-defined for <repo>" in its outcome and in the ship's audit entry). The
-plugin decides that only from the commit's root tree it read raw and hashed
-against its ID (no entry named package.json at all: a folder, link or
-submodule by that name still refuses), and git's own listing of that root
-tree, which git checks against its ID, must agree; any error refuses, so
-a marker another process plants in the run's folder never counts. That
-repo is still verified like any other, before and after: HEAD is the
-commit, every file is the commit's, and nothing untracked or hidden is
-there. Each repo of the run says once which checks it runs, so a check's
-output in another repo can't add a second answer. A task's agent could delete package.json
-in its commit, just as it could empty its test script; the review reads
-that change. To gate such a repo, give it checks of its own
-(`--check name@owner/repo=command`, below).
+package.json, and none of the project's checks for it, runs no checks, but
+only when the base it lands on (the one the review recorded, which the
+push is pinned to) has no package.json either. A commit that deletes
+package.json refuses the ship: "package.json removed; checks can't be
+skipped by deleting it". So does a base the plugin doesn't know or can't
+read and verify. The run says when a repo has none ("no checks defined
+for <repo>" in its outcome and in the ship's audit entry). The plugin
+decides that only from the commit's and the base's root trees, each read
+raw and hashed against its ID (no entry named package.json at all: a
+folder, link or submodule by that name still refuses). git's own listing
+of both, which git checks against their IDs, must agree, and any error
+refuses, so a marker another process plants in the run's folder never
+counts. That repo is still verified like any other, before and after:
+HEAD is the commit, every file is the commit's, and nothing untracked or
+hidden is there. Each repo of the run says once which checks it runs, so a
+check's output in another repo can't add a second answer. Nothing ships on
+the review alone: a ship needs at least one repo that ran checks, and one
+where every repo would run none is refused. To gate such a repo, give it
+checks of its own (`--check name@owner/repo=command`, below).
 
 **A project's own checks.** Where package.json's scripts aren't the right
 gates (a repo whose real checks need other tooling, or whose full build

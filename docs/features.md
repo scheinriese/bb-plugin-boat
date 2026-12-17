@@ -587,9 +587,11 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     the project's own checks for that repo if you set them (below), else
     `npm test` (and `typecheck` and `build` when the approved commit's
     package.json has them), itself in the sandbox at that commit. A repo
-    whose approved commit has no package.json and no checks of the
-    project's runs none, and the audit says "no checks defined for
-    <repo>". It stops if the checkout
+    whose approved commit and base have no package.json, and no checks of
+    the project's, runs none, and the audit says "no checks defined for
+    <repo>"; deleting package.json doesn't skip them ("package.json
+    removed; checks can't be skipped by deleting it"), and a ship needs at
+    least one repo with checks. It stops if the checkout
     isn't exactly that commit before any of them, whatever the
     checkout's git config, index or object store says (against a fresh index built from
     that commit: every file of the commit is compared byte for byte and by
