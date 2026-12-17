@@ -21,3 +21,18 @@ test("the queue card explains unknown usage while Codex has room, without a rese
 test("the queue card still labels a confirmed limit wait as a reset", () => {
   assert.match(renderQueue(true), /Waiting for a reset/);
 });
+test("a request another start may have done asks the owner instead of offering a start", () => {
+  const html = renderQueue(false, { linkedTaskId: "t_codex01", message: "Maybe the same work as t_codex01 on Codex. It won't start until you choose." });
+  assert.match(html, /Maybe the same work as t_codex01 on Codex\. It won(’|'|&#x27;)t start until you choose\./);
+  assert.match(html, /waiting for your choice/);
+  assert.match(html, /Open task/);
+  assert.match(html, /Same work, cancel/);
+  assert.match(html, /Different work, keep queued/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Start now on paid usage…/);
+});
+test("a request started as another task says so on its card", () => {
+  const html = renderQueue(false, { state: "started", taskId: "t_codex01", startedElsewhere: true, message: "Started as t_codex01 on Codex." });
+  assert.match(html, /Started as t_codex01 on Codex\./);
+  assert.match(html, /Open task/);
+  assert.doesNotMatch(html, /Follow the task for progress|Same work, cancel/);
+});

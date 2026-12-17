@@ -183,6 +183,14 @@ test("registered queue RPC reads/cancels actual persisted requests and refuses s
  const cancelled=await e.harness.callRpc("cancelQueuedStart",{id:q.id,revision:q.revision}) as {state:string};assert.equal(cancelled.state,"cancelled");
  await assert.rejects(e.harness.callRpc("requestPaidStart",{id:q.id,revision:q.revision,provider:"codex"}));assert.equal(e.harness.inspection.pendingInteractions.length,0);assert.equal(e.boat.calls.length,0);
 });
+test("registered queue RPC keeps a held request queued and refuses a paid start until the owner chooses",async t=>{
+ const e=setup();t.after(()=>e.dispose());const q=await e.queued();registerStartQueueRpc({bb:e.bb,startQueue:e.queue,launchWaitMs:5000,changed(){},tellOrchestrator:async()=>{}} as unknown as Runtime);
+ e.setUsage(quotas(95,10));const other=await e.queue.launch({...input,brief:"Implement the stepper instead.",provider:"codex"},5000);assert.equal(other.kind,"started");
+ const held=await e.harness.callRpc("queuedStart",{id:q.id}) as {linkedTaskId:string|null;revision:number;startedElsewhere:boolean};assert.equal(held.linkedTaskId,other.kind==="started"?other.task.id:null);assert.equal(held.startedElsewhere,false);
+ await assert.rejects(e.harness.callRpc("requestPaidStart",{id:q.id,revision:held.revision,provider:"claude"}),/may already have started as/);assert.equal(e.harness.inspection.pendingInteractions.length,0);
+ const kept=await e.harness.callRpc("keepQueuedStart",{id:q.id,revision:held.revision}) as {state:string;linkedTaskId:string|null};assert.equal(kept.state,"waiting");assert.equal(kept.linkedTaskId,null);
+ assert.equal(e.registry.list().length,1);
+});
 test("a post-insertion provider failure keeps a terminal receipt and never automatically starts replacement work",async t=>{
  const e=setup();t.after(()=>e.dispose());const q=await e.queued();const quote=await e.queue.quotePaid(q.id,q.revision,"codex");e.boat.promptError=Error("Fake provider unavailable");await assert.rejects(e.queue.confirmPaid(quote,5000));
  const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.equal(e.registry.get(receipt.taskId!)!.status,"failed");const calls=e.boat.calls.length;await e.start().tick();assert.equal(e.boat.calls.length,calls);

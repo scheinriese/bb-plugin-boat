@@ -81,6 +81,14 @@ test("a waiting request carries the local reset line with its day; other states 
  assert.equal(unknown.queuedStarts.find(row=>row.title==="Lab notebook")!.secondLine!.text,`Waits for reset · ${day} 1:00 am`);
 });
 
+test("a request held for the owner's same-work choice says so instead of a reset line",async t=>{
+ const e=setup();t.after(()=>e.dispose());const held=e.enqueue("Cart drawer","claude");
+ e.db.prepare("update start_queue set linked_task_id='t_codex01' where id=?").run(held.dto.id);
+ const result=await e.handlers.sidebarState({version:1});assert.equal(sidebarRpcMethods.sidebarState.output.safeParse(result).success,true);
+ assert.deepEqual(result.queuedStarts.find(row=>row.id===held.dto.id)!.secondLine,{text:"Maybe started already · choose on its card",tone:"neutral"});
+ assert.ok(!JSON.stringify(result).includes("t_codex01"));
+});
+
 test("started queue association uses real open tasks and verified chats; headless has no invented thread",async t=>{
  const e=setup();t.after(()=>e.dispose());
  const live=e.enqueue("Has chat","claude"),headless=e.enqueue("Headless"),missing=e.enqueue("Missing chat"),closed=e.enqueue("Closed"),gone=e.enqueue("Missing task");

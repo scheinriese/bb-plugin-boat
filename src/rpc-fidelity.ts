@@ -58,7 +58,7 @@ export function fidelityHandlers(runtime: Pick<Runtime, "service"> & Partial<Pic
         rows[index] = { id: entry.id, revision: entry.revision, title: entry.title, sourceThreadId: entry.threadId,
           provider: task?.provider ?? entry.requestedProvider, resetsAt: entry.resetsAt, createdAt: entry.createdAt,
           state: entry.state as SidebarQueuedStartDto["state"], taskId: task?.id ?? null, taskThreadId,
-          secondLine: entry.state === "waiting" ? { text: resetWaitText(Date.parse(entry.resetsAt ?? ""), zone), tone: "neutral" } : null };
+          secondLine: entry.state === "waiting" ? { text: entry.linkedTaskId ? "Maybe started already · choose on its card" : resetWaitText(Date.parse(entry.resetsAt ?? ""), zone), tone: "neutral" } : null };
       }
     }));
     return { rows: rows.filter((row): row is SidebarQueuedStartDto => row !== null), truncated };
