@@ -157,6 +157,8 @@ export class StartQueueStore {
       .run(JSON.stringify(kept), new Date().toISOString(), `Kept queued as other work than ${entry.linkedTaskId}. It starts when an agent has room.`, id, revision, entry.linkedTaskId);
     return result.changes ? this.get(id) : null;
   }
+  /** A start that had to wait may be a task's work that started meanwhile: it waits for the owner's choice. */
+  holdFor(entry: QueuedStart, task: StartedWork): QueuedStart | null { return this.hold(entry, task) ? this.get(entry.dto.id) : null; }
   /** A start that names a waiting request was queued itself: the named one is replaced, never run too. */
   replace(id: string, by: string): QueuedStart | null {
     const result = this.db().prepare("UPDATE start_queue SET state='cancelled',linked_task_id=NULL,revision=revision+1,updated_at=?,message=? WHERE id=? AND id<>? AND state IN ('waiting','dispatching')").run(new Date().toISOString(), `Replaced by request ${by}. This one won't start.`, id, by);
@@ -168,10 +170,14 @@ export class StartQueueStore {
     const row = this.db().prepare("SELECT repo,base_branch,sandbox_system FROM tasks WHERE id=?").get(id) as Record<string, unknown> | undefined;
     return row ? { repo: (row.repo ?? null) as string | null, baseBranch: (row.base_branch ?? null) as string | null, ...(row.sandbox_system === "macos" ? { sandboxSystem: "macos" as const } : {}) } : null;
   }
-  /** The latest task in the request's chat, created since it was queued, that does (else may do) its work. */
+  /**
+   * The latest task in the request's chat, recorded since it was queued, that
+   * does (else may do) its work. A task's created_at is set before its start's
+   * own checks, so its "created" event, written with its insertion, counts too.
+   */
   private startedSince(entry: QueuedStart): { task: StartedWork; match: "same" | "similar" } | null {
-    const rows = this.db().prepare("SELECT id,title,role,brief,repo,branch,base_branch,parent_task_id,orchestrator_thread_id,pr_url,provider,sandbox_system FROM tasks WHERE orchestrator_thread_id IS ? AND created_at>=? AND id<>? ORDER BY created_at DESC,id DESC LIMIT 500")
-      .all(entry.dto.threadId, entry.dto.createdAt, entry.reservedTaskId) as Record<string, unknown>[];
+    const rows = this.db().prepare("SELECT id,title,role,brief,repo,branch,base_branch,parent_task_id,orchestrator_thread_id,pr_url,provider,sandbox_system FROM tasks t WHERE orchestrator_thread_id IS ? AND id<>? AND (created_at>=? OR EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.kind='created' AND e.at>=?)) ORDER BY created_at DESC,id DESC LIMIT 500")
+      .all(entry.dto.threadId, entry.reservedTaskId, entry.dto.createdAt, entry.dto.createdAt) as Record<string, unknown>[];
     const parent = this.parentWork(entry.input.parentTaskId);
     let similar: StartedWork | null = null;
     for (const row of rows) {

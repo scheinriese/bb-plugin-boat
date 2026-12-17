@@ -477,6 +477,30 @@ test("a named replacement that has to wait replaces the request; naming another 
  await assert.rejects(e.queue.launch({...input,provider:"codex"},5000,{replaces:other.id}),(x:unknown)=>x instanceof TaskError&&x.code==="queued_start_other_chat");
  assert.equal(e.registry.list().length,1);assert.equal(e.queue.get(other.id)!.state,"waiting");
 });
+test("a start that has to wait after a drain started the same request meanwhile is never queued again",async t=>{
+ for(const change of ["same","named","similar"] as const){const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(10,10));const hold=gate();let held=false;
+  e.setPreflight(async()=>{if(held)return;held=true;await hold.promise;});
+  // The lead's Codex start waits in preflight; the drain starts the request on Claude; then Codex is found full.
+  const again=e.queue.launch({...input,provider:"codex",...(change==="same"?{}:{brief:"Implement the quantity stepper."}),...(change==="named"?{title:"On Codex"}:{})},5000,change==="named"?{replaces:q.id}:{});again.catch(()=>{});
+  await until(()=>held);await e.queue.tick();await e.settle();const first=e.queue.get(q.id)!;assert.equal(first.state,"started");e.setUsage(quotas(10,97));hold.release();
+  if(change==="similar"){const r=await again;assert.equal(r.kind,"queued");if(r.kind!=="queued")throw Error("Not queued");assert.equal(r.request.linkedTaskId,first.taskId);assert.match(r.request.message,new RegExp(`Maybe the same work as ${first.taskId} on Claude`));}
+  else await assert.rejects(again,(x:unknown)=>x instanceof TaskError&&x.code==="queued_start_started"&&/wasn't queued again/.test(x.message));
+  await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);}
+});
+test("a task inserted after the request was queued counts at the drain even when it began preparing before",async t=>{
+ const e=setup();t.after(()=>e.dispose());e.setSettings({relay:{...e.settings.relay,paidClaudeFallback:true}});e.setUsage(quotas(95,10));
+ const hold=gate();let armed=true,entered=false;e.setFresh(async()=>{if(!armed)return;armed=false;entered=true;await hold.promise;});
+ // Like a review: BoatService.launchTask directly; its created_at is set before its last usage read.
+ const direct=e.service.launchTask({...input,provider:"codex"},5000);await until(()=>entered);await new Promise(r=>setTimeout(r,5));
+ const q=await e.queued({provider:"claude"});hold.release();const task=(await direct).task;assert.ok(task.createdAt<q.createdAt);
+ await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);assert.equal(e.queue.get(q.id)!.taskId,task.id);
+});
+test("a same-work start that fails after insertion still says which waiting request it marked started",async t=>{
+ const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(95,10));e.boat.promptError=Error("Fake provider unavailable");
+ await assert.rejects(e.queue.launch({...input,provider:"codex"},5000),(x:unknown)=>x instanceof Error&&/Fake provider unavailable/.test(x.message)&&x.message.includes(`Waiting request ${q.id}: the same work, now marked started as this task.`));
+ const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.equal(e.registry.get(receipt.taskId!)!.status,"failed");
+ e.boat.promptError=null;await drain(e);assert.equal(e.registry.list().length,1);
+});
 test("the owner's own start counts a waiting request in any chat; a lead's start counts only its own chat",async t=>{
  const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(95,10));
  const lead=started(await e.queue.launch({...input,orchestratorThreadId:"thr_other",provider:"codex"},5000));assert.equal(e.queue.get(q.id)!.state,"waiting");

@@ -1,7 +1,9 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { startQuotaSchema, type QueuedStartDto } from "../contract-start-queue.ts";
 import { TaskError, type BoatService, type BoatSettings, type StartTaskInput } from "./service.ts";
-import { StartQueueStore, durableStartInput, queueDigest, type QueuedStart, type SameWork } from "./start-queue-store.ts";
+import { StartQueueStore, durableStartInput, queueDigest, type QueuedInput, type QueuedStart, type SameWork } from "./start-queue-store.ts";
+import { workMatch } from "./start-queue-match.ts";
+import { sameWorkNote } from "./format.ts";
 import { effortAgent, modelAgent } from "./tiers.ts";
 import { reviewGeneration } from "./review-policy.ts";
 import { agentForWork, automaticRoom, onlyAgent, otherAgent } from "./relay.ts";
@@ -196,6 +198,24 @@ export function createStartQueue(deps: StartQueueDeps) {
     if (entry.dto.state === "started") throw new TaskError(`Waiting request ${id} already started as ${entry.dto.taskId}. No second task was started.`, "queued_start_started");
     return entry.dto.state === "waiting" || entry.dto.state === "dispatching" ? entry : null;
   }
+  /**
+   * A start that has to wait, right before it's queued: a request it was
+   * racing that started meanwhile as this work refuses it (the queue's later
+   * drains would never see that earlier task); one that may be it holds it.
+   */
+  function startedMeanwhile(watched: readonly string[], request: QueuedInput, parent: Task | null, named: string | null): Task | null {
+    let similar: Task | null = null;
+    for (const id of watched) {
+      let entry: QueuedStart | null = null;
+      try { entry = store.get(id); } catch { continue; }
+      if (entry?.dto.state !== "started" || !entry.dto.taskId) continue;
+      const task = service.store.get(entry.dto.taskId);
+      const match = id === named ? "same" : task ? workMatch(request, parent, task, true) : null;
+      if (match === "same") throw new TaskError(`Waiting request ${id} already started as ${entry.dto.taskId}. This start wasn't queued again.`, "queued_start_started");
+      if (match === "similar" && task) similar ??= task;
+    }
+    return similar;
+  }
   return {
     async launch(input: StartTaskInput, waitMs: number, options: LaunchOptions = {}): Promise<StartLaunch> {
       const parent = input.parentTaskId ? service.mustGet(input.parentTaskId) : null;
@@ -231,6 +251,9 @@ export function createStartQueue(deps: StartQueueDeps) {
         return { kind: "started", ...launched, ...(sameWork ? { sameWork } : {}) };
       }
       catch (error) {
+        // Inserted, then failed: the requests it marked started or holds stay so (its task owns the failure); say which.
+        const note = sameWorkNote(sameWork);
+        if (note) { deps.changed(); if (error instanceof Error) error.message = `${error.message}\n${note}`; }
         if (!(error instanceof TaskError) || error.code !== "agents_at_limit") throw error;
         input.signal?.throwIfAborted(); lifecycle.signal.throwIfAborted();
         if (parent && reviewGeneration(service.mustGet(parent.id)) !== parentGeneration) throw new TaskError("The source task changed. Request the work again.", "queued_source_changed");
@@ -238,8 +261,11 @@ export function createStartQueue(deps: StartQueueDeps) {
         try { quotas = await fresh(input.signal ?? lifecycle.signal); }
         catch { input.signal?.throwIfAborted(); lifecycle.signal.throwIfAborted(); }
         const hold = queueHold(quotas, plain, await service.settings(), error.message);
-        const queued = store.enqueue(plain, parentGeneration, hold.message, hold.resetsAt);
+        // Synchronous from here: a drain that starts a watched request after this sees the new one as its sibling.
+        const raced = startedMeanwhile(watched, plain, parent, replaces?.dto.id ?? null);
+        let queued = store.enqueue(plain, parentGeneration, hold.message, hold.resetsAt);
         if (replaces) store.replace(replaces.dto.id, queued.dto.id);
+        if (raced && !queued.linkedTaskId) queued = store.holdFor(queued, raced) ?? queued;
         deps.changed(); deps.wake(); return { kind: "queued", request: queued.dto, pending: true };
       }
     },
