@@ -119,8 +119,9 @@ overnight (next day, under 12 hours away), `· tomorrow 1:00 am`, `· Thu 1:00 a
 within the week, `· Nov 26, 1:00 am` further out, or `Waits for reset` with no
 known time. Thread rows' `waiting-reset` lines follow the same rules. A
 consumer that prints its own clock should prefer this text. A waiting request
-that another start may already have done (it waits for the owner's choice on
-its card) reads `Maybe started already · choose on its card` instead.
+that another start may already have done (it waits for the owner's choice:
+on its card, or on the new-thread summary for a request with no chat) reads
+`Maybe started already · waiting for your choice` instead.
 
 This separate collection never manufactures a BB thread. Waiting/dispatching
 requests retain capacity before started receipts, independently of the most

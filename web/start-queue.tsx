@@ -83,6 +83,12 @@ export function CancelQueuedStartButton({request,className}:{request:QueuedStart
   return <Button size="sm" variant="outline" className={className} disabled={cancel.pendingInputs.length>0} onClick={()=>void cancel.mutate({id:request.id,revision:request.revision}).catch(reason=>toast.error(reason instanceof Error?reason.message:"Couldn't cancel this request."))}>Cancel request</Button>;
 }
 
+/** A held request with no chat card (the overview's own start): it's other work, so it starts on its own again. */
+export function KeepQueuedStartButton({request,className}:{request:QueuedStartDto;className?:string}) {
+  const keep=experimental_useRpcMutation({contract:startQueueRpcContract,method:"keepQueuedStart"});
+  return <Button size="sm" variant="outline" className={className} disabled={keep.pendingInputs.length>0} onClick={()=>void keep.mutate({id:request.id,revision:request.revision}).catch(reason=>toast.error(reason instanceof Error?reason.message:"Couldn't keep this request queued."))}>Keep queued</Button>;
+}
+
 /** A start that may be this request's work: the owner says whether it is, rather than the queue guessing. */
 function SameWorkChoice({request,onDone,className}:{request:QueuedStartDto;onDone?:()=>unknown;className?:string}) {
   const cancel=experimental_useRpcMutation({contract:startQueueRpcContract,method:"cancelQueuedStart"});
