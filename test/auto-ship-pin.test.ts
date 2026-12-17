@@ -628,11 +628,10 @@ test("a converted file's blob and the commit's .gitattributes are read raw and h
   assert.match(reasonOf(checksAt(edited.worker, edited.head)), /a tracked file isn't the approved commit's .*\((\.gitattributes|lib\/value\.js)\)/);
 });
 
-test("git's own checkout under the commit's .gitattributes: a converted package.json still decides the required checks, ident expands, a sha256 repo converts too", () => {
+test("git's own checkout under the commit's .gitattributes: a converted package.json still decides the required checks, a sha256 repo converts too", () => {
   // package.json itself checked out with CRLF: the required checks come from its verified blob, and they run.
-  const manifest = cloned({ ".gitattributes": "package.json text eol=crlf\n*.txt ident\n", "package.json": JSON.stringify({ scripts: { test: PASS, ...FAILING } }, null, 2), "notes.txt": "$Id$\n" });
+  const manifest = cloned({ ".gitattributes": "package.json text eol=crlf\n", "package.json": JSON.stringify({ scripts: { test: PASS, ...FAILING } }, null, 2) });
   assert.match(readFileSync(join(manifest.worker, "package.json"), "utf8"), /\r\n/);
-  assert.match(readFileSync(join(manifest.worker, "notes.txt"), "utf8"), /^\$Id: [0-9a-f]{40} \$\n$/);
   const run = checksAt(manifest.worker, manifest.head);
   assert.match(reasonOf(run), /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
   assert.deepEqual(checkStates(run.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "fail (exit 2)" }, { name: "build", state: "fail (exit 4)" }]);
@@ -736,6 +735,64 @@ test("a project's own checks: the run must report each of them once, never none,
   assert.equal(checksTimeoutMs(), CHECKS_TIMEOUT_MS);
   assert.equal(checksTimeoutMs(checks), CHECKS_TIMEOUT_MS);
   assert.equal(checksTimeoutMs(Array.from({ length: 5 }, (_, i) => ({ name: `c${i}`, command: "x" }))), (5 * 1200 + 300) * 1000);
+});
+
+test("review repro: only a line-ending conversion counts; working-tree-encoding and ident change what the checks run, so they refuse", () => {
+  // The repro: the blob the review read exports false (the rest is a comment). git's checkout in Shift-JIS writes 表
+  // as 95 5c, so the backslash escapes the quote and node runs module.exports = true.
+  const SOURCE = 'module.exports = false;\nconst note = "表"; /* "; module.exports = true; // */\n';
+  const dir = mkdtempSync(join(tmpdir(), "boat-sjis-"));
+  const source = join(dir, "source");
+  git(dir, "init", "--quiet", "-b", "main", source);
+  writeFileSync(join(source, "package.json"), JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') === true ? 0 : 1)\"" } }));
+  writeFileSync(join(source, ".gitattributes"), "lib/value.js working-tree-encoding=SHIFT_JIS\n");
+  mkdirSync(join(source, "lib"));
+  writeFileSync(join(source, "lib/value.js"), execFileSync("iconv", ["-f", "UTF-8", "-t", "SHIFT_JIS"], { input: SOURCE }));
+  git(source, "add", ".");
+  git(source, "commit", "--quiet", "-m", "Pinned");
+  assert.equal(git(source, "cat-file", "blob", "HEAD:lib/value.js"), SOURCE.trim(), "the blob is the text the review read");
+  const clone = join(dir, "clone");
+  git(dir, "clone", "--quiet", source, clone);
+  assert.equal(spawnSync("npm", ["run", "--silent", "test"], { cwd: clone, env: ENV }).status, 0, "what git's checkout wrote passes the test");
+  const run = checksAt(clone, git(clone, "rev-parse", "HEAD"));
+  assert.match(reasonOf(run), /a tracked file isn't the approved commit's .*\(lib\/value\.js\)/);
+  assert.equal(run.runs.length, 0, "nothing ran");
+  // ident: $Id$ becomes the blob's ID, so those bytes aren't the blob's either.
+  const ident = cloned({ ".gitattributes": "*.txt ident\n", "package.json": JSON.stringify({ scripts: { test: PASS } }), "notes.txt": "$Id$\n" });
+  assert.match(readFileSync(join(ident.worker, "notes.txt"), "utf8"), /^\$Id: [0-9a-f]{40} \$\n$/);
+  assert.match(reasonOf(checksAt(ident.worker, ident.head)), /\(notes\.txt\)/);
+  // Line endings and an ident file side by side: the eol one alone would pass, the ident one refuses.
+  const both = cloned({ ...EOL, ".gitattributes": "*.bat text eol=crlf\n*.txt ident\n", "notes.txt": "$Id$\n" });
+  assert.match(reasonOf(checksAt(both.worker, both.head)), /\(notes\.txt\)/);
+});
+
+// A check's process that finds the run's own shell, writes the run's lines into its output, and kills it.
+const FORGE = `const fs = require("fs");
+let pid = process.ppid;
+for (let i = 0; i < 8 && pid > 1; i++) {
+  if (fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").includes("BOAT_CHECKS_DONE")) break;
+  pid = Number(fs.readFileSync("/proc/" + pid + "/stat", "utf8").split(") ")[1].split(" ")[1]);
+}
+fs.writeFileSync("/proc/" + pid + "/fd/1", "BOAT_CHECK 0 unit 0\\nBOAT_CHECK 0 audit 0\\nBOAT_CHECKS_DONE\\n");
+process.kill(pid, "SIGKILL");
+`;
+
+test("review repro: lines a check's process writes into the run's output before killing it never pass the run", { skip: existsSync("/proc/self/fd") ? false : "needs /proc" }, () => {
+  // The owner's checks: the branch's unit tests, then an audit that fails. The unit tests forge a pass for both and kill the run.
+  const pinned = pinnedProject({ "test/unit.js": FORGE });
+  const checks = [{ name: "unit", command: "node test/unit.js" }, { name: "audit", command: "exit 1" }];
+  const targets = [{ path: pinned.worker, head: pinned.head }];
+  // The run's output a pipe (a socket can't be opened through /proc), and its own exit status reported.
+  const result = spawnSync("bash", ["-c", 'bash -c "$1" | cat; exit "${PIPESTATUS[0]}"', "run", checksScript(targets, checks)], { env: ENV, encoding: "utf8" });
+  assert.match(result.stdout, /^BOAT_CHECK 0 audit 0$/m, "the forged lines reached the run's output");
+  assert.match(result.stdout, /^BOAT_CHECKS_DONE$/m);
+  assert.doesNotMatch(result.stdout, /^BOAT_CHECK 0 audit 1$/m, "the audit never ran");
+  assert.equal(result.status, 137, "killed");
+  const run = parseCheckRun(result.stdout, targets, result.status, checks);
+  assert.match(reasonOf(run), /^the plugin's check run didn't finish \(exit code 137\)$/);
+  assert.match(reasonOf(parseCheckRun(result.stdout, targets, null, checks)), /didn't finish \(exit code unknown\)/);
+  // The same output with exit 0 (the run's own end) is what passes.
+  assert.equal(parseCheckRun("BOAT_CHECK_REQUIRED 0 unit audit\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 audit 0\nBOAT_CHECKS_DONE\n", targets, 0, checks).ok, true);
 });
 
 test("strict heads: the same commits on the same branch and the same base", () => {

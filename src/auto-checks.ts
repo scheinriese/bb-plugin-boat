@@ -12,8 +12,8 @@
 // bytes hashed and its exec bit compared with that tree, in the checkout the
 // checks run in (VERIFY: forged objects, git's index flags, fsmonitor,
 // filters, core.fileMode and core.worktree can't hide an edit; a file the
-// commit's own .gitattributes convert on checkout must be exactly what git's
-// checkout writes for its verified blob), nothing
+// commit's own .gitattributes give other line endings on checkout must be
+// exactly what git's checkout writes for its verified blob), nothing
 // untracked (git status), and no exclude rule or untracked .gitignore hiding
 // a file. Every git call names the checkout's
 // own git dir and work tree, with git's environment variables unset, pins
@@ -121,12 +121,14 @@ export const PINNED_GIT_CONFIG = [
  * index flag, intent-to-add entry or extension in the checkout's own index
  * hides an untracked file or .gitignore. A file whose bytes aren't its
  * blob's passes only as exactly what git's own checkout writes for that blob
- * under the commit's own .gitattributes (eol=crlf on *.bat, say): git
- * checkout-index in a scratch repo in the run's folder, holding only blobs
- * read raw and hashed here, with the commit's .gitattributes as its only
- * attributes and no config of the checkout's, the sandbox user's or the
- * system's, so no filter runs (LFS still counts as changed). Submodules
- * aren't supported: they refuse.
+ * under the commit's own .gitattributes, and only when that's a line-ending
+ * conversion (eol=crlf on *.bat, say): git checkout-index in a scratch repo
+ * in the run's folder, holding only blobs read raw and hashed here, with the
+ * commit's .gitattributes as its only attributes and no config of the
+ * checkout's, the sandbox user's or the system's, so no filter runs (LFS
+ * still counts as changed), and whose output may differ from the blob only
+ * by CRs before LFs (working-tree-encoding and ident still count as
+ * changed). Submodules aren't supported: they refuse.
  */
 const VERIFY = String.raw`
 const { execFileSync } = require("child_process");
@@ -240,7 +242,7 @@ try {
   }
   if (converted.length > 0) {
     // What git's own checkout writes for each of them: git checkout-index of the verified blobs, under the commit's own
-    // .gitattributes (eol, ident, working-tree-encoding) and nothing else, in a scratch repo of the run's that git sees
+    // .gitattributes and nothing else, in a scratch repo of the run's that git sees
     // only through objects written here from bytes hashed against their IDs. No config of the checkout's, the sandbox
     // user's or the system's, no template, no info/attributes, no system attributes: so no filter (LFS) ever runs there.
     const attributes = files.filter(({ mode, file }) => (mode === "100644" || mode === "100755") && path.posix.basename(file) === ".gitattributes");
@@ -266,8 +268,14 @@ try {
         const scratchGit = ["--git-dir=" + repo, "--work-tree=" + work, ...pinned, "-c", "core.eol=lf"];
         run([...scratchGit, "update-index", "-z", "--index-info"], Buffer.from(entries.map(({ mode, sha, file }) => mode + " " + sha + "\t" + file + "\u0000").join(""), "utf8"));
         run([...scratchGit, "checkout-index", "--all", "--force"]);
-        for (const { file } of converted) {
-          try { written.set(file, blobHash(fs.readFileSync(path.join(work, file)))); } catch {}
+        // Only a line-ending conversion counts: git put a CR before some LFs and changed nothing else. Any other one the
+        // commit's .gitattributes ask for (working-tree-encoding, ident) could make the bytes the checks run mean
+        // something other than the blob the review read, so it still counts as changed.
+        const lf = (bytes) => bytes.toString("latin1").replace(/\r\n/g, "\n");
+        for (const { file, sha } of converted) {
+          let out = null;
+          try { out = fs.readFileSync(path.join(work, file)); } catch {}
+          if (out !== null && lf(out) === lf(blobs.get(sha))) written.set(file, blobHash(out));
         }
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -439,7 +447,8 @@ export function parseChecks(stdout: string, targets: readonly CheckTarget[], exi
     const detail = [...stdout.matchAll(/^BOAT_CHECK_DETAIL (.*)$/gm)].map((line) => line[1]!.trim()).filter(Boolean);
     return { ok: false, runs, reason: `the plugin couldn't run the checks${target ? ` in ${target.path}` : ""}: ${ERRORS[error[2]!] ?? error[2]}${detail.length ? ` (${detail.at(-1)})` : ""}` };
   }
-  if (!stdout.includes("BOAT_CHECKS_DONE")) return { ok: false, runs, reason: `the plugin's check run didn't finish (exit code ${exitCode ?? "unknown"})` };
+  // The run ends with its marker and exits 0: lines a check's process wrote into the run's own output before killing it don't count.
+  if (!stdout.includes("BOAT_CHECKS_DONE") || exitCode !== 0) return { ok: false, runs, reason: `the plugin's check run didn't finish (exit code ${exitCode ?? "unknown"})` };
   for (const [index, target] of targets.entries()) {
     const line = stdout.match(new RegExp(`^BOAT_CHECK_REQUIRED ${index}(?: (.*))?$`, "m"));
     if (!line) return { ok: false, runs, reason: `the plugin's check run in ${target.path} didn't say which checks ${own ? "of the project's it ran" : "the approved commit requires"}` };
