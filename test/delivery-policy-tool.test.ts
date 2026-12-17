@@ -77,6 +77,9 @@ function setup(t: { after(fn: () => unknown): void }) {
     }));
     latest.set(threadId, { id: `msg_${++messages}`, preview: text });
   };
+  // The owner's words come after the projects were added: turning on refuses words from the same millisecond
+  // (createdAt < at), which a turn right after setup could otherwise share.
+  for (const until = Date.now() + 2; Date.now() < until; );
   return { projects, autoShip, notices, turn, dispatch, call, metadata };
 }
 
