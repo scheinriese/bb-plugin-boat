@@ -8,7 +8,8 @@
 // ignored, and settings that moved to the plugin's own storage go there.
 import type { PluginSettingDescriptor, PluginSettingValue } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { landing, normalizeProject, projectChecksSchema, projectInputSchema, slugify, type BoatProject, type ProjectCheck, type ProjectInput, type ProjectStore } from "./projects.ts";
+import { sameChecks } from "../contract-consent.ts";
+import { landing, normalizeProject, projectChecksSchema, projectInputSchema, slugify, type BoatProject, type ProjectInput, type ProjectStore } from "./projects.ts";
 import { MAX_PROTOCOL_CHARS, type ProtocolFile } from "./protocol.ts";
 import {
   LEGACY_WORKER_SETTINGS,
@@ -106,8 +107,9 @@ export function exportFileName(now = new Date()): string {
 const importedProjectSchema = projectInputSchema.extend({
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
-  // The project's own checks: a project input never carries them, a backup does (absent: none, as exported).
-  // Checked per project, like the size.
+  // A backup lists a project's own checks, but an import never sets or changes them, from any caller (bb's
+  // CLI or the settings page's importConfig, which any bb client can call): only the owner's approval of a
+  // proposal does (src/check-proposals.ts). Read only to say they weren't restored.
   checks: z.unknown().optional(),
   // Checked per project (normalizeProject), so a size this version doesn't know is that project's problem, not the file's.
   machineType: z.unknown().optional(),
@@ -192,8 +194,10 @@ export interface ImportPlan {
   };
   projects: {
     /** In the file's order. */
-    /** `checks`: the project's own checks as the file has them (none: package.json's), saved with it. */
-    save: { input: ProjectInput & { id: string }; checks: ProjectCheck[]; change: "added" | "updated" | "unchanged"; fields: string[] }[];
+    /** In the file's order. A project's own checks are never part of it (checksNotRestored). */
+    save: { input: ProjectInput & { id: string }; change: "added" | "updated" | "unchanged"; fields: string[] }[];
+    /** Projects whose checks in the file differ from their own: an import never sets them. */
+    checksNotRestored: string[];
     removed: ProjectChange[];
     /** --replace-projects couldn't remove these. */
     blocked: (ProjectChange & { reason: string })[];
@@ -207,7 +211,7 @@ export interface ImportPlan {
   replaceProjects: boolean;
 }
 
-const PROJECT_FIELDS = ["name", "repos", "environment", "snapshot", "protocolPath", "workerMode", "delivery", "protectedBranches", "instructions", "machineType", "reviewer", "localBbProjectId", "neverPaidClaude", "checks"] as const;
+const PROJECT_FIELDS = ["name", "repos", "environment", "snapshot", "protocolPath", "workerMode", "delivery", "protectedBranches", "instructions", "machineType", "reviewer", "localBbProjectId", "neverPaidClaude"] as const;
 
 /**
  * A file's settings by today's keys. Older files: workerMode and
@@ -318,6 +322,7 @@ export async function planImport(deps: ConfigDeps, text: string, options: { repl
   const existing = deps.projects.list();
   const save: ImportPlan["projects"]["save"] = [];
   const seen = new Set<string>();
+  const checksNotRestored: string[] = [];
   for (const [index, entry] of (file.projects ?? []).entries()) {
     const id = slugify(entry.id?.trim() ? entry.id : entry.name);
     const label = `Project ${entry.name ? `"${entry.name}"` : `#${index + 1}`}`;
@@ -327,27 +332,24 @@ export async function planImport(deps: ConfigDeps, text: string, options: { repl
     }
     seen.add(id);
     const before = deps.projects.get(id);
-    // A project is exported with Never continue on paid Claude only when it's on: absent means off. Its own checks likewise.
+    // A project is exported with Never continue on paid Claude only when it's on: absent means off.
     const { checks: fileChecks, ...rest } = entry;
-    const ownChecks = projectChecksSchema.safeParse(fileChecks ?? []);
-    if (!ownChecks.success) {
-      problems.push(`${label}: ${issueLines(ownChecks.error).join("; ")}`);
-      continue;
-    }
-    const checks = ownChecks.data;
+    // Its own checks stay as they are, whatever the file says; the summary says when the file's differ.
+    const listed = projectChecksSchema.safeParse(fileChecks ?? []);
+    if (!listed.success || !sameChecks(listed.data, before?.checks)) checksNotRestored.push(id);
     const input = { ...rest, id, neverPaidClaude: entry.neverPaidClaude ?? false } as ProjectInput & { id: string };
     // Its own export doesn't turn an auto project off: the file says how it lands.
     if (before?.delivery === "auto" && input.delivery === landing(before)) delete input.delivery;
     let normalized: BoatProject;
     try {
-      normalized = normalizeProject(input, before, checks);
+      normalized = normalizeProject(input, before);
     } catch (error) {
       const reason = error instanceof z.ZodError ? issueLines(error).join("; ") : error instanceof Error ? error.message : String(error);
       problems.push(`${label}: ${reason}`);
       continue;
     }
     const fields = before === null ? [] : PROJECT_FIELDS.filter((field) => !sameValue(before[field], normalized[field]));
-    save.push({ input, checks, change: before === null ? "added" : fields.length > 0 ? "updated" : "unchanged", fields });
+    save.push({ input, change: before === null ? "added" : fields.length > 0 ? "updated" : "unchanged", fields });
   }
   const removed: ProjectChange[] = [];
   const blocked: (ProjectChange & { reason: string })[] = [];
@@ -385,7 +387,7 @@ export async function planImport(deps: ConfigDeps, text: string, options: { repl
   return {
     problems,
     settings: { changed, unchanged, unknown, notInFile, writes, mapped, ignored },
-    projects: { save, removed, blocked, kept, inFile },
+    projects: { save, removed, blocked, kept, inFile, checksNotRestored },
     tiers,
     protocol,
     replaceProjects: options.replaceProjects === true,
@@ -408,7 +410,7 @@ export async function applyImport(deps: ConfigDeps, plan: ImportPlan): Promise<v
   if (plan.problems.length > 0) throw new ConfigError(plan.problems);
   if (Object.keys(plan.settings.writes).length > 0) await deps.settings.set(plan.settings.writes);
   for (const entry of plan.projects.save) {
-    if (entry.change !== "unchanged") deps.projects.save(entry.input, { checks: entry.checks });
+    if (entry.change !== "unchanged") deps.projects.save(entry.input);
   }
   for (const project of plan.projects.removed) deps.projects.delete(project.id);
   if (plan.tiers.change === "custom") await deps.saveModelTiers(plan.tiers.value);
@@ -474,6 +476,11 @@ export function summarize(plan: ImportPlan): SummarySection[] {
     ...(projects.kept.length > 0
       ? [
           `Not in the file, kept: ${projects.kept.map((project) => project.id).join(", ")} (replacing the projects removes them)`,
+        ]
+      : []),
+    ...(projects.checksNotRestored.length > 0
+      ? [
+          `Checks not restored for ${projects.checksNotRestored.join(", ")}: a backup never sets a project's checks. Propose them (bb boat project set <id> --check name=command), and the owner approves them in the tray or in the chief's chat`,
         ]
       : []),
   ];

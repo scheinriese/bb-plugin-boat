@@ -1855,16 +1855,8 @@ export function buildCli(runtime: Runtime) {
               plan = await planImport(runtime.config, text, { replaceProjects: options["replace-projects"] === true });
               // A dry run refuses the same files the import does.
               if (plan.problems.length > 0) throw new ConfigError(plan.problems);
-              // A project's own checks are the owner's to set, as with --check: not from an agent's chat.
-              const checks = plan.projects.save.filter((entry) => entry.fields.includes("checks") || (entry.change === "added" && entry.checks.length > 0));
-              if (!dryRun && ctx.threadId && checks.length > 0)
-                throw new PluginCliError(`This backup changes the checks of ${checks.map((entry) => entry.input.id).join(", ")}, and only the owner sets a project's checks, from their own terminal: not from an agent's chat.`, {
-                  code: "owner_only",
-                  hint: "Tell the owner the command to run in their terminal, or import a backup that leaves the checks as they are.",
-                });
               if (!dryRun) await applyImport(runtime.config, plan);
             } catch (error) {
-              if (error instanceof PluginCliError) throw error;
               if (error instanceof ConfigError) throw new PluginCliError(error.message, { code: "invalid_backup" });
               throw new PluginCliError(`The import failed: ${error instanceof Error ? error.message : String(error)}`, { code: "import_failed" });
             }

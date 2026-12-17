@@ -9,7 +9,7 @@ import type { AutoPolicy } from "../contract-consent.ts";
 import { keptDelivery, projectInputSchema as contractProjectInput } from "../contract.ts";
 import { ProjectStore, landing, normalizeProject, parseOrchestratorProject, projectInput, projectInputSchema, toOrchestratorProject } from "../src/projects.ts";
 import { TaskStore } from "../src/store.ts";
-import { exportConfig, planImport, type ConfigDeps } from "../src/config.ts";
+import { applyImport, exportConfig, planImport, type ConfigDeps } from "../src/config.ts";
 
 function store(): { projects: ProjectStore; db: DatabaseSync } {
   const db = new DatabaseSync(":memory:");
@@ -288,14 +288,14 @@ test("a stored policy whose checks aren't the project's reads as its landing, ne
   assert.deepEqual([projects.get("web")?.delivery, projects.get("web")?.checks], ["push", undefined]);
 });
 
-test("a config backup carries a project's own checks: restored as the file has them, and a change turns auto off", async () => {
+test("a config import never sets or changes a project's own checks, whatever the file says: it says they weren't restored", async () => {
   const { projects } = store();
   const revoked: string[] = [];
   projects.onAutoRevoked = (_project, _old, reason) => revoked.push(reason);
   projects.save({ name: "Web", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" }, { checks: [UNIT, LINT] });
   projects.setAutoPolicy("web", { ...policy("web"), checks: [UNIT, LINT] });
   const deps: ConfigDeps = {
-    settings: { descriptors: {}, get: async () => ({}), set: async () => undefined },
+    settings: { descriptors: {}, get: async () => ({ relaySwitchAt: 85, relaySwitchBackBelow: 40 }), set: async () => undefined },
     projects,
     protocol: { read: () => ({ text: "", custom: false }) as never, save: () => undefined, reset: () => undefined },
     modelTiers: async () => ({ tiers: {} as never, custom: false }),
@@ -303,22 +303,21 @@ test("a config backup carries a project's own checks: restored as the file has t
     removalBlocker: async () => null,
   };
   const file = await exportConfig(deps);
-  assert.deepEqual(file.projects[0]?.checks, [UNIT, LINT]);
+  assert.deepEqual(file.projects[0]?.checks, [UNIT, LINT], "a backup lists them");
   // Its own export changes nothing.
   const same = await planImport(deps, JSON.stringify(file));
-  assert.deepEqual(same.projects.save.map((entry) => [entry.change, entry.fields, entry.checks]), [["unchanged", [], [UNIT, LINT]]]);
-  // Other checks in the file: an update of its checks, saved with them, and auto is off.
-  const plan = await planImport(deps, JSON.stringify({ ...file, projects: [{ ...file.projects[0], checks: [LINT] }] }));
-  const entry = plan.projects.save[0]!;
-  assert.deepEqual([entry.change, entry.fields, entry.checks], ["updated", ["delivery", "checks"], [LINT]]);
-  projects.save(entry.input, { checks: entry.checks });
-  assert.deepEqual([projects.get("web")?.delivery, projects.get("web")?.checks], ["push", [LINT]]);
-  assert.deepEqual(revoked, ["its checks changed"]);
-  // A file without checks (an older backup, or a project with none): package.json's again.
+  assert.deepEqual([same.projects.save.map((entry) => [entry.change, entry.fields]), same.projects.checksNotRestored], [[["unchanged", []]], []]);
+  // Other checks, none, or malformed ones in the file: never applied, and never a problem of the file's.
   const { checks: _checks, checksAt: _at, ...older } = file.projects[0]!;
-  const back = await planImport(deps, JSON.stringify({ ...file, projects: [older] }));
-  assert.deepEqual([back.projects.save[0]!.fields, back.projects.save[0]!.checks], [["checks"], []]);
-  // Malformed checks in a file are its problem, named.
-  const bad = await planImport(deps, JSON.stringify({ ...file, projects: [{ ...file.projects[0], checks: [{ name: "two words", command: "x" }] }] }));
-  assert.ok(bad.problems.length > 0);
+  for (const project of [{ ...file.projects[0], checks: [{ name: "unit", command: "true" }] }, older, { ...file.projects[0], checks: [{ name: "two words", command: "x" }] }]) {
+    const plan = await planImport(deps, JSON.stringify({ ...file, projects: [project] }));
+    assert.deepEqual([plan.problems, plan.projects.save.map((entry) => [entry.change, entry.fields]), plan.projects.checksNotRestored], [[], [["unchanged", []]], ["web"]]);
+    await applyImport(deps, plan);
+    assert.deepEqual([projects.get("web")?.checks, projects.get("web")?.delivery], [[UNIT, LINT], "auto"], "the project's own checks and its policy stay");
+  }
+  // A new project from a file with checks gets none.
+  const added = await planImport(deps, JSON.stringify({ ...file, projects: [{ ...file.projects[0], id: "api", name: "API", repos: [{ repo: "acme/api", baseBranch: "main" }], checks: [UNIT] }] }));
+  await applyImport(deps, added);
+  assert.deepEqual([projects.get("api")?.checks, added.projects.checksNotRestored], [undefined, ["api"]]);
+  assert.deepEqual(revoked, []);
 });
