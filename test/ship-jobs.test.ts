@@ -16,7 +16,7 @@ import type Database from "better-sqlite3";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { buildCli } from "../src/cli.ts";
-import { ProjectStore } from "../src/projects.ts";
+import { ProjectStore, projectInput } from "../src/projects.ts";
 import { BoatError } from "../src/providers/boat/cli.ts";
 import { registerShipRpc } from "../src/rpc.ts";
 import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
@@ -715,4 +715,59 @@ test("the ship's own last word comes before its guard's: with the lock lost, no 
   first.end(claimed.job);
   second.end(taken.job);
   assert.deepEqual(e.jobRows(), []);
+});
+
+test("per-repo checks run inside the background job, before its final gate: a check scoped to its repo runs there, then the record moves to pushing", async (t) => {
+  const e = await setup(t);
+  const DOCS = "/work/docs";
+  const HEAD_DOCS = "d".repeat(40);
+  const BASE_DOCS = "e".repeat(40);
+  // Two repos; the owner's own check runs in acme/docs only, package.json's in acme/web.
+  e.runtime.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/docs", baseBranch: "main" }], delivery: "push" });
+  e.runtime.projects.save(projectInput(e.runtime.projects.get("web")!), { checks: [{ name: "lint", command: "make lint", repo: "acme/docs" }] });
+  e.env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) return { exitCode: 0, stdout: `BOAT_HEAD 0 ${HEAD_A} ${BASE_1} boat/sticky 2\nBOAT_HEAD 1 ${HEAD_DOCS} ${BASE_DOCS} boat/sticky 1\n`, stderr: "" };
+    if (!script.includes("BOAT_CHECKS_DONE")) return { exitCode: 0, stdout: "", stderr: "" };
+    const parts = [0, 1].map((i) => {
+      const own = new RegExp(`^echo "BOAT_CHECK_REQUIRED ${i} ([^"$]+)"$`, "m").exec(script)?.[1];
+      if (own) return `BOAT_CHECK_REQUIRED ${i} ${own}\n${own.split(" ").map((name) => `BOAT_CHECK ${i} ${name} 0`).join("\n")}`;
+      return `BOAT_CHECK_REQUIRED ${i} test\nBOAT_CHECK ${i} test 0\nBOAT_CHECK ${i} typecheck none\nBOAT_CHECK ${i} build none`;
+    });
+    return { exitCode: 0, stdout: `${parts.join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  await sleep(2);
+  await e.autoOn();
+  await e.task("t_ship", { extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: DOCS }] });
+  e.store.insert({ ...e.store.get("t_ship")!, id: "t_rev", role: "review", parentTaskId: "t_ship", status: "done", title: "Review" });
+  e.store.addEvent("t_ship", "review-head", JSON.stringify({ reviewId: "t_rev", heads: [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }, { path: DOCS, head: HEAD_DOCS, base: BASE_DOCS, branch: "boat/sticky", commits: 1 }], reason: null }));
+  e.store.addEvent("t_ship", "review", "Review t_rev: approve");
+  // The record's phase when the push starts.
+  const push = e.env.boat.ship.bind(e.env.boat);
+  let phaseAtPush: string | null = null;
+  e.env.boat.ship = async (...args: Parameters<typeof push>) => {
+    phaseAtPush = (JSON.parse((e.db.prepare("SELECT data FROM ship_jobs WHERE task_id = ?").get("t_ship") as { data: string }).data) as { phase: string }).phase;
+    return push(...args);
+  };
+  e.hold();
+  assert.match(await e.tool("t_ship"), /^Ship started: checks running/);
+  await until("the checks started", () => e.now.checkRuns === 1);
+  // The call returned; the checks run in the background job, before anything is pushed.
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.equal(e.runtime.ships!.running("t_ship")?.phase, "checking");
+  e.open();
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  // The check run it waited on: the owner's check in acme/docs' checkout, each repo at its reviewed head.
+  const run = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
+  assert.ok(run.indexOf("bash -c 'make lint'") > run.indexOf(`T='${DOCS}'`), "the owner's check, in acme/docs' checkout");
+  assert.ok(run.includes(`'${HEAD_A}'`) && run.includes(`'${HEAD_DOCS}'`), "each repo at its reviewed head");
+  // Only then the final gate: the record moved to pushing, and exactly the reviewed commits went out.
+  assert.equal(phaseAtPush, "pushing");
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets.map((target) => target.path), [PATH, DOCS]);
+  assert.match(e.told.at(-1)!.text, /^\[boat\] Shipped task t_ship "Sticky header": Shipped 2 commits to main/);
+  assert.deepEqual(e.autoShip.log.list({ kinds: ["shipped"] })[0]?.checks, [
+    { name: "web:test", state: "pass (exit 0)" },
+    { name: "web:typecheck", state: "none" },
+    { name: "web:build", state: "none" },
+    { name: "docs:lint", state: "pass (exit 0)" },
+  ]);
 });
