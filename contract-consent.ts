@@ -164,12 +164,13 @@ export const autoPolicySchema = z.object({
    */
   landing: z.enum(["pr", "push"]),
   /**
-   * The project's own checks it was approved with, in order (the owner's
-   * `--check`; src/auto-checks.ts runs exactly these); absent: the approved
-   * commit's package.json scripts. A project whose checks differ no longer
-   * ships automatically, as for its scope.
+   * The project's own checks it was approved with, in order, each with the
+   * repo it runs in (the owner's `--check`; src/auto-checks.ts runs exactly
+   * these); absent: the approved commit's package.json scripts. A project
+   * whose checks differ, or run in another repo, no longer ships
+   * automatically, as for its scope.
    */
-  checks: z.array(z.object({ name: z.string(), command: z.string() })).optional(),
+  checks: z.array(z.object({ name: z.string(), command: z.string(), repo: z.string().optional() })).optional(),
 });
 export type AutoPolicy = z.infer<typeof autoPolicySchema>;
 
@@ -185,13 +186,30 @@ export function inScope(policy: Pick<AutoPolicy, "scope">, repos: readonly { rep
   return JSON.stringify(policyScope(policy.scope)) === JSON.stringify(policyScope(repos));
 }
 
-/** The same checks, in the same order (none: the approved commit's package.json scripts)? */
-export function sameChecks(a: readonly { name: string; command: string }[] | null | undefined, b: readonly { name: string; command: string }[] | null | undefined): boolean {
-  const plain = (checks: readonly { name: string; command: string }[] | null | undefined) => JSON.stringify((checks ?? []).map(({ name, command }) => [name, command]));
+/** A project's own check as consent sees it: its name, its command, and the repo it runs in (absent: every repo). */
+export interface CheckEntry {
+  name: string;
+  command: string;
+  repo?: string;
+}
+
+/**
+ * A check as every hash and comparison of checks takes it: name and command,
+ * and its repo (lowercased) when it names one. A check without a repo (set
+ * before checks named theirs) runs in every repo of a ship, and keeps the
+ * hash it had then.
+ */
+export function checkEntry({ name, command, repo }: CheckEntry): string[] {
+  return repo === undefined ? [name, command] : [name, command, repo.toLowerCase()];
+}
+
+/** The same checks, in the same order, each in the same repo (none: the approved commit's package.json scripts)? */
+export function sameChecks(a: readonly CheckEntry[] | null | undefined, b: readonly CheckEntry[] | null | undefined): boolean {
+  const plain = (checks: readonly CheckEntry[] | null | undefined) => JSON.stringify((checks ?? []).map(checkEntry));
   return plain(a) === plain(b);
 }
 
 /** Does the policy still cover this project as it is: exactly its repos and base branches, and exactly its own checks? */
-export function covers(policy: Pick<AutoPolicy, "scope" | "checks">, project: { repos: readonly { repo: string; baseBranch: string }[]; checks?: readonly { name: string; command: string }[] | null }): boolean {
+export function covers(policy: Pick<AutoPolicy, "scope" | "checks">, project: { repos: readonly { repo: string; baseBranch: string }[]; checks?: readonly CheckEntry[] | null }): boolean {
   return inScope(policy, project.repos) && sameChecks(policy.checks, project.checks);
 }

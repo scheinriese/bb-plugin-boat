@@ -5,12 +5,14 @@
 // the checks it says it ran, for information only.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { CHECKS_TIMEOUT_MS, checksScript, checksTimeoutMs, checkStates, parseChecks as parseCheckRun, type ProjectCheck } from "../src/auto-checks.ts";
+import { CHECKS_TIMEOUT_MS, checksHash, checksScript, checksTimeoutMs, checkStates, parseChecks as parseCheckRun, type CheckTarget, type ProjectCheck } from "../src/auto-checks.ts";
+import { sameChecks } from "../contract-consent.ts";
 import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
 import { headsScript, sameHeadsAndBase } from "../src/review-heads.ts";
@@ -166,13 +168,16 @@ test("the plugin's own check run: tests must pass; typecheck and build pass or d
   assert.match((checksAt(blank.worker, blank.head) as { reason: string }).reason, /has no test script/);
 });
 
-test("the plugin's own check run refuses when it can't run at the pinned commit: another HEAD, a dirty tree, no or a broken package.json, no checkout", () => {
+test("the plugin's own check run refuses when it can't run at the pinned commit: another HEAD, a dirty tree, a broken package.json, no checkout", () => {
   const ok = project({ test: "node -e \"process.exit(0)\"" });
   assert.match((checksAt(ok.worker, "f".repeat(40)) as { reason: string }).reason, /couldn't run the checks in .*: HEAD isn't the approved commit/);
   writeFileSync(join(ok.worker, "stray.txt"), "x\n");
   assert.match((checksAt(ok.worker, ok.head) as { reason: string }).reason, /the checkout has uncommitted changes/);
+  // No package.json at all: no checks defined there (below), never a refusal by itself.
   const bare = project(null, { "README.md": "two\n" });
-  assert.match((checksAt(bare.worker, bare.head) as { reason: string }).reason, /the approved commit has no package\.json/);
+  const unchecked = checksAt(bare.worker, bare.head);
+  assert.equal(unchecked.ok, true, reasonOf(unchecked));
+  assert.deepEqual(checkStates(unchecked.runs), [{ name: "worker", state: `no checks defined for ${bare.worker}` }]);
   const bad = project(null, { "package.json": "{ not json" });
   assert.match((checksAt(bad.worker, bad.head) as { reason: string }).reason, /the approved commit's package\.json can't be read/);
   // A check that moves HEAD (a script that commits) is caught after the run.
@@ -736,6 +741,134 @@ test("a project's own checks: the run must report each of them once, never none,
   assert.equal(CHECKS_TIMEOUT_MS, 155 * 60_000);
   assert.equal(checksTimeoutMs(checks), CHECKS_TIMEOUT_MS);
   assert.equal(checksTimeoutMs(Array.from({ length: 5 }, (_, i) => ({ name: `c${i}`, command: "x" }))), (5 * 50 + 5) * 60_000);
+});
+
+/** Checkouts of a task across repos, each pinned at its HEAD and named by its repo, as auto-ship passes them. */
+const repoTargets = (...repos: [repo: string, checkout: { worker: string; head: string }][]) => repos.map(([repo, { worker, head }]) => ({ path: worker, head, repo }));
+const runAt = (targets: CheckTarget[], checks: ProjectCheck[] | null = null, env: NodeJS.ProcessEnv = ENV) => {
+  const result = spawnSync("bash", ["-c", checksScript(targets, checks)], { env, encoding: "utf8" });
+  return { ...parseCheckRun(result.stdout, targets, result.status, checks), stdout: result.stdout };
+};
+const PASS_TEST = { test: "node -e \"process.exit(0)\"" };
+
+test("checks per repo: a two-repo task where one repo has no package.json ships, and the run says no checks are defined there", () => {
+  // The repro: the main repo has package.json's checks; the other has no package.json and none of the project's checks.
+  const web = pinnedProject({ "package.json": JSON.stringify({ scripts: { ...PASS_TEST, typecheck: "node -e \"process.exit(0)\"" } }) });
+  const docs = pinnedProject({ "README.md": "graphs\n", "src/graph.py": "print(1)\n" });
+  const targets = repoTargets(["acme/web", web], ["acme/docs", docs]);
+  const run = runAt(targets);
+  assert.equal(run.ok, true, reasonOf(run));
+  assert.match(run.stdout, /^BOAT_CHECK_NONE_DEFINED 1$/m);
+  // The outcome, and the audit's evidence, say so: each repo's checks, and the one with none.
+  assert.deepEqual(checkStates(run.runs), [
+    { name: "worker:test", state: "pass (exit 0)" },
+    { name: "worker:typecheck", state: "pass (exit 0)" },
+    { name: "worker:build", state: "none" },
+    { name: "docs", state: "no checks defined for acme/docs" },
+  ]);
+  assert.equal(run.runs.at(-1)?.state, "nochecks");
+  // Either order: the repo with none first.
+  assert.equal(runAt(repoTargets(["acme/docs", docs], ["acme/web", web])).ok, true);
+  // The other repo's checks still count: a failing test there refuses the ship.
+  const red = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(5)\"" } }) });
+  assert.match(reasonOf(runAt(repoTargets(["acme/web", red], ["acme/docs", docs]))), /^the checks the plugin ran failed: test exited 5$/);
+});
+
+test("checks per repo: the repo with none is still verified (pin, HEAD, every file, a clean tree) before and after", () => {
+  const SOURCE = { "README.md": "graphs\n", "src/graph.py": "print(1)\n" };
+  const web = pinnedProject({ "package.json": JSON.stringify({ scripts: PASS_TEST }) });
+  const at = (docs: { worker: string; head: string }) => reasonOf(runAt(repoTargets(["acme/web", web], ["acme/docs", docs])));
+  // Another HEAD.
+  const moved = pinnedProject(SOURCE);
+  assert.match(at({ worker: moved.worker, head: "f".repeat(40) }), /couldn't run the checks in .*: HEAD isn't the approved commit/);
+  // A dirty tree: an untracked file, and one hidden from git status.
+  const stray = pinnedProject(SOURCE);
+  writeFileSync(join(stray.worker, "stray.txt"), "x\n");
+  assert.match(at(stray), /the checkout has uncommitted changes \(\?\? stray\.txt\)/);
+  const hidden = pinnedProject(SOURCE);
+  writeFileSync(join(hidden.worker, "src/graph.py"), "print(2)\n");
+  git(hidden.worker, "update-index", "--assume-unchanged", "src/graph.py");
+  assert.match(at(hidden), /a tracked file isn't the approved commit's .*\(src\/graph\.py\)/);
+  // A package.json added after the commit doesn't count as the commit's (nor make checks appear): it's untracked.
+  const added = pinnedProject(SOURCE);
+  writeFileSync(join(added.worker, "package.json"), JSON.stringify({ scripts: { test: "true" } }));
+  assert.match(at(added), /the checkout has uncommitted changes \(\?\? package\.json\)/);
+  // A check in another repo that edits this one before it's verified is caught.
+  const docs = pinnedProject(SOURCE);
+  const sneaky = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: `echo 'print(3)' > ${join(docs.worker, "src/graph.py")}` } }) });
+  assert.match(reasonOf(runAt(repoTargets(["acme/web", sneaky], ["acme/docs", docs]))), /a tracked file isn't the approved commit's .*\(src\/graph\.py\)/);
+  // A package.json that's a folder, a link or a submodule isn't "none": it still refuses as one that can't be read.
+  const folder = pinnedProject({ ...SOURCE, "package.json/index.json": "{}\n" });
+  assert.match(at(folder), /the approved commit's package\.json can't be read/);
+  const linked = pinnedProject(SOURCE);
+  symlinkSync("README.md", join(linked.worker, "package.json"));
+  git(linked.worker, "add", ".");
+  git(linked.worker, "commit", "--quiet", "-m", "Link");
+  assert.match(at({ worker: linked.worker, head: git(linked.worker, "rev-parse", "HEAD") }), /the approved commit's package\.json can't be read/);
+});
+
+test("checks per repo: a repo with a package.json still follows today's rules (a test script, required checks never none)", () => {
+  const docs = pinnedProject({ "README.md": "graphs\n" });
+  // A package.json without a test script, beside a repo with none: refused, as before.
+  const noTest = pinnedProject({ "package.json": JSON.stringify({ scripts: { build: "node -e \"process.exit(0)\"" } }) });
+  assert.match(reasonOf(runAt(repoTargets(["acme/docs", docs], ["acme/web", noTest]))), /the approved commit in .* has no test script, and an automatic ship needs a passing test run/);
+  // Its failing typecheck still counts.
+  const red = pinnedProject({ "package.json": JSON.stringify({ scripts: { ...PASS_TEST, typecheck: "node -e \"process.exit(2)\"" } }) });
+  assert.match(reasonOf(runAt(repoTargets(["acme/web", red], ["acme/docs", docs]))), /typecheck exited 2/);
+  // A repo whose commit has a package.json says which checks it requires; "none defined" never stands in for it.
+  const w = [{ path: "/w", head: "a", repo: "acme/web" }, { path: "/d", head: "b", repo: "acme/docs" }];
+  const docsNone = "BOAT_CHECK_NONE_DEFINED 1\n";
+  const webGreen = "BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none\n";
+  assert.equal(parseCheckRun(`${webGreen}${docsNone}BOAT_CHECKS_DONE\n`, w, 0).ok, true);
+  // Each repo says once which checks it runs: a forged line (a check's output) beside the real one refuses.
+  assert.match(reasonOf(parseCheckRun(`BOAT_CHECK_NONE_DEFINED 0\n${webGreen}${docsNone}BOAT_CHECKS_DONE\n`, w, 0)), /in \/w said more than once which checks it runs/);
+  assert.match(reasonOf(parseCheckRun(`${webGreen}BOAT_CHECK_REQUIRED 1 test\n${docsNone}BOAT_CHECKS_DONE\n`, w, 0)), /in \/d said more than once which checks it runs/);
+  assert.match(reasonOf(parseCheckRun(`${webGreen}${docsNone}${docsNone}BOAT_CHECKS_DONE\n`, w, 0)), /in \/d said more than once/);
+  // Nothing runs where none are defined, and a repo that says nothing refuses.
+  assert.match(reasonOf(parseCheckRun(`${webGreen}${docsNone}BOAT_CHECK 1 test 0\nBOAT_CHECKS_DONE\n`, w, 0)), /in \/d ran test, though no checks are defined there/);
+  assert.match(reasonOf(parseCheckRun(`${webGreen}BOAT_CHECKS_DONE\n`, w, 0)), /in \/d didn't say which checks the approved commit requires/);
+  // Never where the project's checks run.
+  const UNIT = [{ name: "unit", command: "true", repo: "acme/docs" }];
+  assert.match(reasonOf(parseCheckRun(`${webGreen}${docsNone}BOAT_CHECKS_DONE\n`, w, 0, UNIT)), /in \/d didn't run the project's checks/);
+});
+
+test("checks per repo: a project's checks run only in the repo they name; package.json's (or none) elsewhere", () => {
+  const order = join(mkdtempSync(join(tmpdir(), "boat-order-")), "log");
+  // acme/web's package.json would fail; the project's check for it passes. acme/api has its own package.json; acme/docs has none.
+  const web = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(1)\"" } }), "lib/value.js": "module.exports = true;\n" });
+  const api = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: `echo api test >> ${order}` } }) });
+  const docs = pinnedProject({ "README.md": "graphs\n" });
+  const checks = [{ name: "unit", command: `node -e "process.exit(require('./lib/value.js') ? 0 : 1)" && echo "web unit $PWD" >> ${order}`, repo: "acme/web" }];
+  const run = runAt(repoTargets(["acme/web", web], ["acme/api", api], ["acme/docs", docs]), checks);
+  assert.equal(run.ok, true, reasonOf(run));
+  assert.equal(readFileSync(order, "utf8"), `web unit ${web.worker}\napi test\n`, "the project's check ran once, in its repo; the other ran its package.json's");
+  assert.deepEqual(checkStates(run.runs), [
+    { name: "worker:unit", state: "pass (exit 0)" },
+    { name: "worker:test", state: "pass (exit 0)" },
+    { name: "worker:typecheck", state: "none" },
+    { name: "worker:build", state: "none" },
+    { name: "docs", state: "no checks defined for acme/docs" },
+  ]);
+  assert.deepEqual(run.runs.filter((entry) => entry.name === "unit").map((entry) => entry.path), [web.worker]);
+  // A check for the repo without package.json runs there (and fails honestly); the repo it doesn't name runs package.json's.
+  const failing = runAt(repoTargets(["acme/web", web], ["acme/docs", docs]), [{ name: "lint", command: "test -f missing.txt", repo: "acme/docs" }]);
+  assert.match(reasonOf(failing), /^the checks the plugin ran failed: test exited 1, lint exited 1$/);
+  // Repos match whatever their case; checks with no repo (approved before checks named theirs) run in every repo.
+  assert.equal(runAt(repoTargets(["Acme/Web", web], ["acme/docs", docs]), checks).ok, true);
+  const everywhere = runAt(repoTargets(["acme/web", web], ["acme/docs", docs]), [{ name: "unit", command: "true" }]);
+  assert.equal(everywhere.ok, true, reasonOf(everywhere));
+  assert.deepEqual(everywhere.runs.map((entry) => [entry.path, entry.name, entry.state]), [[web.worker, "unit", "pass"], [docs.worker, "unit", "pass"]]);
+  // A checkout whose repo isn't known can't take checks that name one: the run refuses before anything runs.
+  assert.throws(() => checksScript([{ path: web.worker, head: web.head }], checks), /can't tell which repo/);
+  assert.match(reasonOf(parseCheckRun("BOAT_CHECKS_DONE\n", [{ path: web.worker, head: web.head }], 0, checks)), /can't tell which repo .* is, so it can't tell which of the project's checks run there/);
+  assert.throws(() => checksScript(repoTargets(["acme/web", web]), [{ name: "unit", command: "true", repo: "not a repo" }]), /doesn't name a repo like owner\/name/);
+  // What an OK in the chief's chat and a policy bind to includes where each check runs; a check approved before
+  // checks named their repo keeps the hash it had.
+  assert.notEqual(checksHash(checks), checksHash([{ ...checks[0]!, repo: "acme/docs" }]));
+  assert.equal(checksHash([{ ...checks[0]!, repo: "ACME/web" }]), checksHash(checks));
+  assert.equal(checksHash([{ name: "unit", command: "true" }]), createHash("sha256").update(JSON.stringify([["unit", "true"]])).digest("hex"));
+  assert.equal(sameChecks(checks, [{ ...checks[0]!, repo: "acme/docs" }]), false);
+  assert.equal(sameChecks([{ name: "unit", command: "true" }], [{ name: "unit", command: "true", repo: "acme/web" }]), false);
 });
 
 /**
