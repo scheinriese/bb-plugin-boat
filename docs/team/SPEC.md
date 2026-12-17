@@ -1816,39 +1816,52 @@ guard right before the merge is submitted). A Pause during any of them
 stops it and logs "stopped". Once submitted, a merge isn't torn down
 halfway.
 
-**In the background** (`src/ship-jobs.ts`). A push ship whose guard runs
-the checks (this policy's, or the owner's OK in the chief's chat, §5.13:
-`ShipConsent.runsChecks`) can take as long as the checks, half an hour or
-more, longer than an agent's tool call lives. `boat_ship` and `bb boat
-task ship` check the guard in the caller's turn as before, and what would
-refuse at once still does (no approving review, another chat, a task
-still working); then they return "Ship started: checks running (about N
-min), you'll be told the outcome". N is how long the last ship with checks
-to that repo and base took (`ship_times`); with none, it's left out. The
-checks, the hold and the push then run under the plugin's lifetime, not
-the caller's turn, on the same path: the same `beforeShip`, `shipTask`,
-`live`, `ran` and `failed`, so every gate and final check is unchanged.
-No caller's turn waits on it, so stopping that turn no longer stops it:
-a kill switch does (above), so does pausing the lead or the chief for an
-OK said in the chief's chat (§5.13), and one more check, right before the
+**In the background** (`src/ship-jobs.ts`). A ship can take longer than
+an agent's tool call lives: waking its sandbox, a Team grant's 30-second
+hold, the checks the plugin runs first (this policy's, or for the owner's
+OK in the chief's chat, §5.13: `ShipConsent.runsChecks`; half an hour or
+more), the push. So every push ship that `boat_ship` or `bb boat task
+ship` accepts checks its guard in the caller's turn as before (a refusal
+of the OK itself, no approving review, another chat or a task still
+working still comes back at once), then returns "Ship started" and goes
+on under the plugin's lifetime, not the caller's turn: "checks running
+(about N min)" when it runs the checks (N is how long the last ship with
+checks to that repo and base took, `ship_times`; with none, it's left
+out), "a 30 s hold first so the owner can cancel it" for a Team grant,
+nothing more for the owner's own OK in chat. It runs on the same path:
+the same `beforeShip`, `shipTask`, `live`, `ran` and `failed`, so every
+gate, hold and final check is unchanged. The chief's own ship on the
+owner's words (`team_owner_approve`) goes the same way and reports
+`shipping`: its push comes long after the chief's turn ends, so it acts
+on the stored approval as the task's lead would later (`leadContext`:
+unused and unexpired, the chief's home and Team's flow unchanged since
+the owner wrote, the chief active) and spends it at the same final gate,
+in the step right before the push; the owner's next words there retire
+it, as they retire any stored approval, and the push notice "Shipped with
+your OK" goes out when it lands. No caller's turn waits on a ship, so
+stopping that turn no longer stops it: a kill switch does (above), so does
+a Cancel in the tray during a grant's hold, pausing the lead or the chief
+for an OK said in the chief's chat, and one more check, right before the
 push, refuses if the task was closed or discarded meanwhile. The outcome
 goes to the task's orchestrator chat as a `[boat]` message: "Shipped … to
 <base> (<sha>)", "Not shipped: <reason>" with the hint, or what landed
 before a later repo failed. One that didn't ship is also logged "failed"
 (Your move, with the "Auto-ship failed" or "Ship failed" push notice)
 unless its guard logged it already, as a failure or as a kill switch's
-"stopped". A ship with no checks (the owner's own OK, a Team grant) still
-answers in its call. Each ship through `boat_ship`, `bb boat task ship` or
-the owner's Ship click is recorded per task (`ship_jobs`) while it runs:
-another one for a task already shipping answers "Already shipping, started
-<time>" and starts nothing, and the overview's Ship opens no confirmation
-for it. (The chief's own ship in the owner's turn, §5.13, runs as before.)
-A record left when the plugin starts (a few seconds after, so a reload's
+"stopped". Each ship, the owner's Ship click included (which already runs
+apart from its request and tells its own outcome), is recorded per task
+(`ship_jobs`) while it runs: another one for a task already shipping
+answers "Already shipping, started <time>" and starts nothing, and the
+overview's Ship opens no confirmation for it. One exception: when the
+owner's newer words in the chief's chat retired the approval a ship runs
+under, it can't land, so the chief's ship under their new OK stops it
+("the owner's newer OK … replaces it", not a failure) and goes ahead. A
+record left when the plugin starts (a few seconds after, so a reload's
 outgoing run can finish first) is a ship a restart cut off: its chat, Your
 move and the task's history say "interrupted … Ship again"; one cut off
-while pushing says some of it may have landed and to check the base first,
-or that it shipped, when the task's history says so. A failed row in Your
-move is settled by a later ship of the task by any path.
+while pushing says some of it may have landed and to check the base
+first, or that it shipped, when the task's history says so. A failed row
+in Your move is settled by a later ship of the task by any path.
 
 **Hard limits auto never overrides.**
 
@@ -2075,7 +2088,10 @@ neither the chief nor the member acting on it (the chief for its own ships,
 the task's lead for its `boat_ship`) is paused, archived or gone; and, when
 spending, the approval is unused and unexpired. A lead acting later on a
 stored approval goes through the same gate without the turn checks, since
-that turn is long over. A push's last word runs right before the push
+that turn is long over; so does the chief's own push, which goes on in
+the background after its call returns (`shipping`, §5.12 "In the
+background"): the words were checked in the turn when the approval was
+recorded, and the push comes long after it. A push's last word runs right before the push
 (`shipTask` calls it), and a merge's right before the merge request
 (`mergeTaskPullRequest` calls the last word its guard returns). Checks
 anywhere else are early refusals. When the owner's words stop counting

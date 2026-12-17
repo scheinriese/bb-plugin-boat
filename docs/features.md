@@ -603,7 +603,9 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     exactly the reviewed commit. The checks can take a while, so
     `boat_ship` answers at once ("Ship started: checks running") and the
     orchestrator hears the outcome in its chat when it's done; one that
-    didn't ship shows in Your move too. Shipping a task that's already on
+    didn't ship shows in Your move too. Every other ship works the same
+    way (your OK in chat, a Team grant with its hold, your OK in the
+    chief's chat). Shipping a task that's already on
     its way says so instead of starting again, and a ship a restart cut
     off is reported as interrupted, to ship again.
   - It never goes past branch protection or required reviews, never

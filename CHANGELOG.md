@@ -35,22 +35,24 @@
   5 more (155 minutes for package.json's test, typecheck and build), so
   every check can use all of its time. A check past 50 minutes still stops
   with exit 124 and refuses the ship.
-- **A ship that runs the checks returns at once.** In a project that ships
-  automatically (or with your OK in the chief's chat), the plugin's check
-  run can take half an hour, and the orchestrator's `boat_ship` call ended
-  first with no result. Now `boat_ship` and `bb boat task ship` check the
-  same guard and answer "Ship started: checks running (about N min),
-  you'll be told the outcome"; the checks, the 30-second hold and the push
-  run in the background with every gate unchanged. The outcome comes to
-  the task's orchestrator chat ("Shipped … to main (abc1234)", or why it
+- **Shipping returns at once.** In a project that ships automatically (or
+  with your OK in the chief's chat), the plugin's check run can take half
+  an hour, and the orchestrator's `boat_ship` call ended first with no
+  result; a ship on your OK in chat or a Team grant waited on its sandbox,
+  its 30-second hold and the push the same way. Now `boat_ship`, `bb boat
+  task ship` and the chief's ship on your words check the same OK and
+  answer "Ship started" ("checks running (about N min)", or "a 30 s hold
+  first so the owner can cancel it"); the checks, the hold and the push run
+  in the background with every gate unchanged. The outcome comes to the
+  task's orchestrator chat ("Shipped … to main (abc1234)", or why it
   didn't), and a ship that didn't land shows in Your move with a notice,
-  as an auto-ship failure does (not one you stopped with Pause). Pause
-  still stops it until the push, and so does closing or discarding the
-  task meanwhile. A second ship of a task that's already shipping, from
-  the chat, the CLI or your Ship click, answers "Already shipping, started
-  <time>" instead of starting another run. A ship a restart cut off is
-  reported when the plugin starts again: "interrupted, ship again". Ships
-  with no checks still answer in their own call.
+  as an auto-ship failure does (not one you stopped with Pause). Pause,
+  Cancel in the tray during a grant's hold, and closing or discarding the
+  task still stop it before the push. A second ship of a task that's
+  already shipping, from the chat, the CLI, the chief or your Ship click,
+  answers "Already shipping, started <time>" instead of starting another
+  run. A ship a restart cut off is reported when the plugin starts again:
+  "interrupted, ship again".
 - **Auto-ship works in repos whose `.gitattributes` convert files on
   checkout.** A file like `gradlew.bat` under `*.bat text eol=crlf` is
   written with CRLF, so its bytes never matched its blob, and every
