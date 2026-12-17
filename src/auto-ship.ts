@@ -28,7 +28,7 @@ import { checkLabel, checksHash, checkStates, type CheckRun, type CheckTarget, t
 import { affirmative, chiefAffirmative } from "./owner-intent.ts";
 import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
-import { sameHeads, shortSha } from "./review-heads.ts";
+import { approvalOnHold, sameHeads, shortSha } from "./review-heads.ts";
 import { TaskError, type BoatService } from "./service.ts";
 import type { Task } from "./store.ts";
 export { AUTO_SHIP_MIGRATIONS } from "./store.ts";
@@ -178,7 +178,7 @@ interface ReviewedPullRequest { reviewId: string; pr: { url: string; head: strin
 export interface AutoShipDeps {
   db: () => Database.Database;
   projects: ProjectStore;
-  service: Pick<BoatService, "store" | "readHeads" | "runChecks">;
+  service: Pick<BoatService, "store" | "readHeads" | "runChecks" | "assertSameTurn">;
   /** A push notice on the owner's devices (always sent: policy changes and failures). */
   notify(notice: { title: string; body: string; threadId?: string }): Promise<void>;
   changed(): void;
@@ -628,7 +628,11 @@ export class AutoShip {
       beforeShip: async (current) => {
         const own = this.startFlight(project, current, signal);
         flight = own;
-        const live = () => this.live(own, project, policy, current, threadId, "ship");
+        // After every awaited step and last before the push: the policy, and the task still on the turn the ship started on.
+        const live = (step = own.phase === "hold" ? "in auto-ship's hold" : own.phase === "checks" ? "while auto-ship's checks ran" : "right before the push") => {
+          this.live(own, project, policy, current, threadId, "ship");
+          this.deps.service.assertSameTurn(current, step);
+        };
         try {
           await verify(current, live);
           // The checks, run by the plugin at exactly the commits it will push: the project's own the policy covers, or package.json's.
@@ -640,8 +644,8 @@ export class AutoShip {
             throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", "Have the task fix it (a follow-up), then request a new review; it ships automatically once that review approves and the checks pass.");
           }
           await this.hold(own);
-          live();
-          await verify(current, live);
+          live("in auto-ship's hold");
+          await verify(current, () => live());
           return {
             pin: review.heads.map((repo) => ({ path: repo.path, head: repo.head, base: repo.base })),
             // The last word, with nothing awaited before the push.
@@ -734,6 +738,8 @@ export class AutoShip {
     }
     if (parsed.reviewId !== reviewId || !parsed.pr)
       return { ok: false, reason: `the approving review ${reviewId} recorded no pull request head${parsed.reason ? ` (${parsed.reason})` : ""}`, hint: REREVIEW };
+    if (approvalOnHold(this.deps.service.store, task.id))
+      return { ok: false, reason: `a turn runs on the task: review ${reviewId}'s approval counts again only once that turn ends with the approved commits unchanged`, hint: "Try again once the turn has ended." };
     return { ok: true, review: { reviewId, pr: parsed.pr } };
   }
 

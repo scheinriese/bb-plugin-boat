@@ -32,7 +32,7 @@ import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
 import type { Task, TaskStore } from "../store.ts";
 import { reviewState } from "../board.ts";
-import { sameHeads, shortSha } from "../review-heads.ts";
+import { approvalOnHold, sameHeads, shortSha } from "../review-heads.ts";
 import type { TeamEngine } from "./engine.ts";
 import { CONSENT } from "./instructions.ts";
 import { grantConsented } from "../../contract-consent.ts";
@@ -124,7 +124,7 @@ export async function mergeTask(runtime: Runtime, threadId: string | null | unde
 }
 
 /** The head the task's latest approving review recorded (BoatService.settleReview), or why there's none. */
-export function reviewedHeads(store: Pick<TaskStore, "latestEvent">, taskId: string): { ok: true; reviewId: string; heads: RepoHead[] } | { ok: false; reason: string } {
+export function reviewedHeads(store: Pick<TaskStore, "latestEvent" | "latestEventOf">, taskId: string): { ok: true; reviewId: string; heads: RepoHead[] } | { ok: false; reason: string } {
   const review = store.latestEvent(taskId, "review")?.text ?? null;
   if (reviewState(review) !== "approve") return { ok: false, reason: "the task's latest independent review hasn't approved it" };
   const reviewId = /^Review (\S+): /.exec(review!)?.[1];
@@ -137,11 +137,12 @@ export function reviewedHeads(store: Pick<TaskStore, "latestEvent">, taskId: str
   }
   if (!reviewId || parsed.reviewId !== reviewId) return { ok: false, reason: "Harbormaster recorded no head for the task's latest approving review; request a new review" };
   if (!parsed.heads?.length) return { ok: false, reason: `the task's latest approving review has no head to ship (${parsed.reason ?? "unknown"}); request a new review` };
+  if (approvalOnHold(store, taskId)) return { ok: false, reason: `a turn runs on the task: review ${reviewId}'s approval counts again only once that turn ends with the approved commits unchanged` };
   return { ok: true, reviewId, heads: parsed.heads };
 }
 
 /** The head this use must ship: the confirm's (one task, one use) or the latest approving review's. */
-export function approvedHeads(store: Pick<TaskStore, "latestEvent">, grant: Grant, taskId: string): { ok: true; heads: RepoHead[]; source: string } | { ok: false; reason: string } {
+export function approvedHeads(store: Pick<TaskStore, "latestEvent" | "latestEventOf">, grant: Grant, taskId: string): { ok: true; heads: RepoHead[]; source: string } | { ok: false; reason: string } {
   if (perItem(grant)) {
     const work = grant.work?.find((w) => w.taskId === taskId && w.source === "sandbox");
     return work?.repos.length

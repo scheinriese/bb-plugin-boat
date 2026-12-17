@@ -8,6 +8,8 @@
   heads when the turn ends: in every repo the task touches, unchanged keeps
   the approval (auto-ship can still go ahead), and any new commit, amend or
   rebase, or heads it can't read, shows "Changed since the last review".
+  While the turn runs, nothing ships on the approval, and a ship already on
+  its way (in its checks or hold) stops if a turn starts before its push.
   `boat_ship` still refuses a head that isn't the approved one.
 - **A ship renews an expired sandbox GitHub login.** boat.dev puts a fresh
   login into a sandbox only at a start or resume, and `boat env upgrade`

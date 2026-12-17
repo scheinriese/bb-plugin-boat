@@ -1,7 +1,7 @@
 import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
-import { headsScript, parseHeads, sameHeads, shortSha } from "./review-heads.ts";
+import { approvalOnHold, headsScript, parseHeads, REVIEW_HOLD, sameHeads, shortSha } from "./review-heads.ts";
 import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -3864,6 +3864,7 @@ export class BoatService {
     });
     if (claimed === null) throw new TaskError(`Task ${task.id} changed while the follow-up was being sent.`, "task_changed");
     if (task.hostId !== null) this.suspendedHosts.delete(task.hostId);
+    const heldBefore = approvalOnHold(this.store, task.id);
     this.markChangedSinceReview(task);
     try {
       if (next.provider !== task.provider) {
@@ -3895,8 +3896,8 @@ export class BoatService {
       this.noteSent(task.id, note);
       return claimed;
     } catch (error) {
-      // Nothing was sent: put the task back as it was.
-      this.store.transition(
+      // Nothing was sent: put the task back as it was (and its approval, if this follow-up held it).
+      const back = this.store.transition(
         task.id,
         ["running"],
         {
@@ -3916,6 +3917,7 @@ export class BoatService {
         },
         { promptId: marker },
       );
+      if (back !== null && !heldBefore) this.releaseApprovalHold(task);
       throw error;
     }
   }
@@ -4212,16 +4214,59 @@ export class BoatService {
 
   /**
    * A new turn on reviewed work: the old verdict no longer covers it. An
-   * approval of a recorded head is the exception: it stays until a turn
-   * really moves that head, which the turn's end checks
-   * (settleApprovalAfterTurn).
+   * approval of a recorded head is the exception: it's on hold while the
+   * turn runs (holdApproval), and stays only if the turn's end finds that
+   * head unchanged (settleApprovalAfterTurn).
    */
   private markChangedSinceReview(task: Task): void {
     if (task.role !== "implement") return;
     const last = this.store.latestEvent(task.id, "review");
     if (last === null || /^Changed since/.test(last.text)) return;
-    if (this.recordedApproval(task.id) !== null) return;
+    if (this.holdApproval(task)) return;
     this.store.addEvent(task.id, "review", "Changed since the last review");
+  }
+
+  /**
+   * A turn starts on approved work (a follow-up, the user writing in the
+   * worker chat, a move to a chat): nothing ships or merges on the approval
+   * until the turn's end finds the approved commits unchanged and records
+   * them again. True when there was an approval to hold.
+   */
+  private holdApproval(task: Task): boolean {
+    if (task.role !== "implement") return false;
+    const approval = this.recordedApproval(task.id);
+    if (approval === null) return false;
+    if (!approvalOnHold(this.store, task.id)) {
+      this.store.addEvent(task.id, REVIEW_HOLD, `A turn started: review ${approval.reviewId}'s approval can't be used until the turn ends, and only if it leaves the approved commits as they are`);
+    }
+    return true;
+  }
+
+  /** A turn that never started after all (nothing reached the agent): the approval it held counts again. */
+  private releaseApprovalHold(task: Task): void {
+    const approval = this.recordedApproval(task.id);
+    if (approval !== null && approvalOnHold(this.store, task.id)) this.store.addEvent(task.id, "review-head", approval.record);
+  }
+
+  /**
+   * A ship on its way, after each awaited step and last before its push:
+   * the task is still on the turn it was on when the ship started, as idle
+   * (or failed) as it was, and no follow-up or move to a chat is on its way
+   * to it. A turn that started meanwhile, or started and ended, stops the
+   * ship: its approval wasn't usable while that turn ran. (A task closed on
+   * the same turn isn't a turn: the ship's own last word says so.)
+   */
+  assertSameTurn(started: Pick<Task, "id" | "status" | "promptId" | "turns">, during: string): void {
+    const now = this.store.get(started.id);
+    const sending = this.sending.has(started.id) || this.moves.has(started.id);
+    const sameTurn = now !== null && now.promptId === started.promptId && now.turns === started.turns;
+    if (!sending && sameTurn && (now.status === started.status || now.status === "done" || now.status === "cancelled")) return;
+    const running = sending || now === null || now.status === "running" || now.status === "starting";
+    throw new TaskError(
+      `Not shipped: ${running ? "a turn started" : "a turn ran"} on task ${started.id} ${during}, and nothing was pushed.`,
+      "task_running",
+      "Ship it again once the turn has ended: its approval counts again only if the turn left the approved commits as they were.",
+    );
   }
 
   /**
@@ -5187,7 +5232,8 @@ export class BoatService {
       );
       if (moved === null) throw unwanted() ?? new MoveCancelled("changed");
 
-      // 9. Record it; the chat runs the read-up turn now.
+      // 9. Record it; the chat runs the read-up turn now (an approval waits for its end).
+      this.holdApproval(moved);
       this.store.addEvent(id, "chat", spawned.threadId);
       this.recordChat(id, spawned.threadId, initial.provider, choice.model, effort);
       if (!trust.trusted) {
@@ -5821,14 +5867,24 @@ export class BoatService {
     const release = this.claim(task.sandboxId);
     let result: ShipResult;
     try {
+      // A follow-up on its way, or a turn that starts or ends while the ship is on its way, stops it.
+      this.assertSameTurn(task, "as the ship started");
       const sandbox = await this.sandboxProvider(task).findInfo(task.sandboxId, options.signal);
       if (sandbox === null) throw new TaskError(`Task ${task.id}'s sandbox is gone, and its unshipped commits with it.`, "sandbox_gone");
       if (!ACTIVE_STATES.has(sandbox.state)) await this.wakeForShip(task.sandboxId, options.signal);
+      this.assertSameTurn(task, "while its sandbox started");
       // An expired login is renewed here where it can be (a stop and resume), before the guard and the push.
       await this.assertGithubLogin(task, { signal: options.signal, forShip: true });
+      this.assertSameTurn(task, "while its GitHub login was checked");
       // Recheck a concrete approval while this sandbox is claimed, immediately
       // before any irreversible push. A rejected guard leaves the work intact.
       const checked = await options.beforeShip?.(this.store.get(task.id) ?? task, this.shipTargets(task));
+      this.assertSameTurn(task, "while the ship was checked");
+      // Someone writing in a task chat shows as a turn only once the chat is read: read it now.
+      const chatTask = this.store.get(task.id);
+      if (chatTask !== null && chatTask.runner === "chat" && chatTask.threadId !== null && this.hooks.chat !== undefined && (await this.syncChat(chatTask, Date.now()))) this.hooks.changed([task.id]);
+      // Nothing awaited from here to the push.
+      this.assertSameTurn(task, "right before the push");
       // A pinned ship (an approval bound to a head) pushes exactly that
       // commit, never a rebased one, or nothing.
       const pin = checked ? checked.pin : undefined;

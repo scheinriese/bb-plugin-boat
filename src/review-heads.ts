@@ -34,6 +34,18 @@ export function parseHeads(stdout: string, targets: readonly HeadTarget[]): Repo
   return heads.length > 0 ? heads : null;
 }
 
+/**
+ * A turn started on approved work: its approval is on hold until the turn's
+ * end finds the approved commits unchanged and records them again (a
+ * "review-head" event after this one). Nothing ships or merges on it meanwhile.
+ */
+export const REVIEW_HOLD = "review-hold";
+
+/** The task's approval is on hold: a turn started after its head was recorded, and its end hasn't recorded it again. */
+export function approvalOnHold(store: { latestEventOf(taskId: string, kinds: readonly string[]): { kind: string } | null }, taskId: string): boolean {
+  return store.latestEventOf(taskId, ["review-head", REVIEW_HOLD])?.kind === REVIEW_HOLD;
+}
+
 /** Same commits on the same branches and the same base, for auto delivery's strict rule. */
 export function sameHeadsAndBase(a: readonly RepoHead[], b: readonly RepoHead[]): boolean {
   return sameHeads(a, b) && a.every((repo) => b.some((other) => other.path === repo.path && other.base === repo.base));

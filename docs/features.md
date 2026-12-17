@@ -653,7 +653,11 @@ repo the task touches (it answered a question, uploaded screenshots) keeps
 the approval, so the work doesn't need another review. A turn that moves
 the head in any of them (a new commit, an amend, a rebase), or whose
 commits can't be read when it ends, shows "Changed since the last review".
-Every ship still checks the head right before its push.
+While a turn runs (a follow-up, someone writing in the worker chat), the
+approval can't be used: nothing ships on it until the turn ends with the
+approved commits unchanged. A ship already on its way stops if a turn
+starts before its push. Every ship still checks the head right before its
+push.
 
 A running chat-backed review nests under the task it reviews. After a
 verdict lands, that review chat is archived and its result stays in the

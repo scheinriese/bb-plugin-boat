@@ -23,7 +23,7 @@ import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
-import { shipConsent, shippedBefore, shippedEvidence } from "../src/team/consent.ts";
+import { reviewedHeads, shipConsent, shippedBefore, shippedEvidence } from "../src/team/consent.ts";
 import { TurnOrigins, type TurnVia } from "../src/turn-origins.ts";
 import { BoatError } from "../src/providers/boat/cli.ts";
 import { makeService } from "./fakes.ts";
@@ -319,6 +319,59 @@ test("a follow-up turn that leaves the reviewed head as it was keeps the approva
   await e.ship("t_ship");
   assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } }]);
   assert.equal(e.autoShip.log.list({ kinds: ["shipped"] })[0]?.reviewTaskId, "t_rev");
+});
+
+test("a follow-up that starts while auto-ship's checks run, or in its hold, stops the ship; the turn's end with the head unchanged makes the approval usable again", async (t) => {
+  for (const when of ["checks", "hold"] as const) {
+    const e = await setup(t);
+    await e.enable();
+    const task = await e.task();
+    await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+    let followup: Promise<Task> | null = null;
+    const send = () => { followup ??= e.env.service.followup("t_ship", "Answer the reviewer's question; don't change the code."); };
+    if (when === "checks") e.now.onChecks = send;
+    const shipping = e.ship("t_ship");
+    if (when === "hold") {
+      await inPhase(e, "hold");
+      send();
+      // The follow-up reaches the agent, and the task reads running, before the hold ends.
+      assert.equal((await followup!).status, "running");
+    }
+    await assert.rejects(shipping, new RegExp(`a turn started on task t_ship ${when === "checks" ? "while auto-ship's checks ran" : "in auto-ship's hold"}, and nothing was pushed`));
+    assert.equal(e.env.boat.ships.length, 0, `${when}: nothing pushed`);
+    assert.equal((await followup!).status, "running");
+    // While the turn runs, the approval can't be used: not by auto-ship, not by any ship.
+    assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Review t_rev: approve");
+    const held = reviewedHeads(e.store, "t_ship");
+    assert.equal(held.ok, false);
+    assert.match(held.ok ? "" : held.reason, /a turn runs on the task: review t_rev's approval counts again only once that turn ends with the approved commits unchanged/);
+    // The turn ends; the head is the approved one: the approval counts again, and auto-ship ships exactly that head.
+    e.now.onChecks = () => {};
+    e.env.boat.finish(task.conversationId!, DONE);
+    await e.env.service.sweep();
+    assert.equal(e.store.get("t_ship")!.status, "idle");
+    assert.equal(reviewedHeads(e.store, "t_ship").ok, true);
+    await e.ship("t_ship");
+    assert.deepEqual(e.env.boat.ships.map((ship) => ship.targets), [[{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } }]], `${when}: one push, of the approved head`);
+  }
+});
+
+test("a turn whose head moved while a ship waited keeps the approval away after it ends", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  const task = await e.task();
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  let followup: Promise<Task> | null = null;
+  e.now.onChecks = () => { followup ??= e.env.service.followup("t_ship", "Fix the nit."); };
+  await assert.rejects(e.ship("t_ship"), /a turn started on task t_ship while auto-ship's checks ran/);
+  await followup;
+  e.now.onChecks = () => {};
+  e.now.head = HEAD_B;
+  e.env.boat.finish(task.conversationId!, DONE);
+  await e.env.service.sweep();
+  assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Changed since the last review");
+  await assert.rejects(e.ship("t_ship"), /hasn't approved it/);
+  assert.equal(e.env.boat.ships.length, 0);
 });
 
 test("a turn that moves the head in one repo of a multi-repo task takes the approval away, and boat_ship refuses", async (t) => {

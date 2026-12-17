@@ -10,6 +10,7 @@ import { test } from "node:test";
 import type { OrchestratorProject } from "../src/projects.ts";
 import { BoatError } from "../src/providers/boat/cli.ts";
 import { TaskError } from "../src/service.ts";
+import { reviewedHeads } from "../src/team/consent.ts";
 import { makeService } from "./fakes.ts";
 
 const PROJECT: OrchestratorProject = {
@@ -260,4 +261,53 @@ test("work that starts on the sandbox while the renewal reads it keeps the sandb
     assert.deepEqual(lifecycle(), []);
     assert.equal(env.boat.ships.length, 0);
   }
+});
+
+test("someone writing in a task chat while the ship is checked stops it right before the push", async () => {
+  const env = makeService({ chat: true });
+  env.boat.limitsValue.maxActiveSandboxes = 10;
+  const { task } = await env.service.launchTask({ title: "x", role: "implement", brief: "Do it.", repo: "acme/web", orchestratorThreadId: "thr_orch", project: { ...PROJECT, workerMode: "chat" } }, 5_000);
+  await env.service.sweep();
+  const threadId = env.store.get(task.id)!.threadId!;
+  env.chat.finish(threadId, REPORT);
+  await env.service.sweep();
+  assert.equal(env.store.get(task.id)!.status, "idle");
+  await assert.rejects(
+    env.service.shipTask(task.id, {
+      approval: "test",
+      // The user writes in the worker chat while the guard runs; the plugin hasn't seen it yet.
+      beforeShip: async () => {
+        env.chat.states.get(threadId)!.status = "active";
+        return {};
+      },
+    }),
+    (error: unknown) => error instanceof TaskError && error.code === "task_running" && new RegExp(`a turn started on task ${task.id} right before the push, and nothing was pushed`).test(error.message),
+  );
+  assert.equal(env.boat.ships.length, 0);
+  assert.equal(env.store.get(task.id)!.status, "running");
+});
+
+test("a chat follow-up that never reached the agent gives the approval back; one that did holds it until its turn ends", async () => {
+  const env = makeService({ chat: true });
+  env.boat.limitsValue.maxActiveSandboxes = 10;
+  const { task } = await env.service.launchTask({ title: "x", role: "implement", brief: "Do it.", repo: "acme/web", orchestratorThreadId: "thr_orch", project: { ...PROJECT, workerMode: "chat" } }, 5_000);
+  await env.service.sweep();
+  const threadId = env.store.get(task.id)!.threadId!;
+  env.chat.finish(threadId, REPORT);
+  await env.service.sweep();
+  // An approving independent review that recorded the head.
+  const head = { path: "/home/user/work/web", head: "a".repeat(40), base: "c".repeat(40), branch: "boat/x", commits: 1 };
+  env.store.insert({ ...env.store.get(task.id)!, id: "t_rev", role: "review", parentTaskId: task.id, status: "done", title: "Review" });
+  env.store.addEvent(task.id, "review-head", JSON.stringify({ reviewId: "t_rev", heads: [head], reason: null, checks: null }));
+  env.store.addEvent(task.id, "review", "Review t_rev: approve");
+  assert.equal(reviewedHeads(env.store, task.id).ok, true);
+  const send = env.chat.send.bind(env.chat);
+  env.chat.send = async () => { throw new Error("bb: the chat is gone"); };
+  await assert.rejects(env.service.followup(task.id, "One more thing."), /the chat is gone/);
+  assert.equal(env.store.get(task.id)!.status, "idle");
+  assert.equal(reviewedHeads(env.store, task.id).ok, true, "nothing was sent: the approval counts again");
+  env.chat.send = send;
+  await env.service.followup(task.id, "One more thing.");
+  assert.equal(env.store.get(task.id)!.status, "running");
+  assert.equal(reviewedHeads(env.store, task.id).ok, false, "held while the turn runs");
 });
