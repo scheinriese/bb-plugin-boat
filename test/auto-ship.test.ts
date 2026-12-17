@@ -786,6 +786,60 @@ test("a push that fails after its last check is recorded and the owner hears abo
   assert.equal(e.notices.at(-1)?.title, "Auto-ship failed: Sticky header");
 });
 
+/** The launch e.task() copies stays running in the sandbox; a renewal never stops a sandbox another task works in. */
+function idleOthers(e: Awaited<ReturnType<typeof setup>>, task: Task) {
+  for (const other of e.store.liveSandboxTasks(task.sandboxId!)) if (other.id !== task.id) e.store.update(other.id, { status: "idle" });
+}
+
+test("an expired sandbox GitHub login is renewed with a stop and resume before the checks, and the ship pushes exactly the approved head, once", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  const task = await e.task();
+  idleOthers(e, task);
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  e.env.boat.login = { valid: false, expiresAt: null };
+  const resume = e.env.boat.resume.bind(e.env.boat);
+  e.env.boat.resume = async (...args: Parameters<typeof resume>) => {
+    await resume(...args);
+    e.env.boat.login = { valid: true, expiresAt: new Date(Date.now() + 8 * 3_600_000).toISOString() };
+  };
+  const mark = e.env.boat.calls.length;
+  // The checks and the head reads come after the renewal: they see the sandbox as it came back.
+  let readsAtStop = -1;
+  const stop = e.env.boat.stop.bind(e.env.boat);
+  e.env.boat.stop = async (...args: Parameters<typeof stop>) => {
+    readsAtStop = e.now.headReads;
+    return stop(...args);
+  };
+  await e.ship("t_ship");
+  const lifecycle = e.env.boat.calls.slice(mark).filter((call) => /^(stop|resume) /.test(call));
+  assert.equal(lifecycle.length, 2, lifecycle.join(", "));
+  assert.equal(lifecycle[0], `stop ${task.sandboxId}`);
+  assert.equal(readsAtStop, 0, "no head read or check ran before the renewal");
+  assert.ok(e.now.headReads > 0);
+  assert.equal(e.env.boat.ships.length, 1);
+  assert.deepEqual(e.env.boat.ships[0]?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } }]);
+  assert.equal(e.autoShip.log.list({ kinds: ["shipped"] })[0]?.reviewTaskId, "t_rev");
+  // A renewed login doesn't touch the approval.
+  assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Review t_rev: approve");
+});
+
+test("a renewal that brings the sandbox back on a different head doesn't ship: the pinned head check refuses", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  idleOthers(e, await e.task());
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  e.env.boat.login = { valid: false, expiresAt: null };
+  const resume = e.env.boat.resume.bind(e.env.boat);
+  e.env.boat.resume = async (...args: Parameters<typeof resume>) => {
+    await resume(...args);
+    e.env.boat.login = { valid: true, expiresAt: new Date(Date.now() + 8 * 3_600_000).toISOString() };
+    e.now.head = HEAD_B;
+  };
+  await assert.rejects(e.ship("t_ship"), /aren't the ones review t_rev approved/);
+  assert.equal(e.env.boat.ships.length, 0);
+});
+
 test("re-review: a ship across repos that lands in one and fails in the next logs the landed repo as shipped (with Undo) and the failure", async (t) => {
   const e = await setup(t);
   const BILLING = "/home/user/work/billing";

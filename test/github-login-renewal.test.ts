@@ -1,0 +1,191 @@
+// A sandbox's GitHub login runs out after about 8 hours, and boat.dev puts a
+// fresh one in only at a start or a resume (`boat env upgrade` leaves a
+// sandbox already on its environment's latest version alone). A ship renews
+// an expired login with one stop and resume of the sandbox where that's safe,
+// then pushes exactly what it would have; otherwise it says exactly what fixes
+// it, naming the sandbox. No token ever appears: the plugin only learns
+// whether GitHub accepts the login, and until when.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { OrchestratorProject } from "../src/projects.ts";
+import { BoatError } from "../src/providers/boat/cli.ts";
+import { TaskError } from "../src/service.ts";
+import { makeService } from "./fakes.ts";
+
+const PROJECT: OrchestratorProject = {
+  id: "web",
+  name: "Web",
+  repos: [{ repo: "acme/web", baseBranch: "main" }],
+  environment: "web",
+  snapshot: null,
+  protocolPath: null,
+  workerMode: "boat",
+  delivery: "push",
+  source: "boat",
+  protectedBranches: [],
+  instructions: "",
+  bbProjectId: null,
+};
+const REPORT = "Done.\n=== REPORT ===\nSTATUS: done\n=== END REPORT ===";
+const EXPIRED = { valid: false, expiresAt: null };
+const fresh = () => ({ valid: true, expiresAt: new Date(Date.now() + 8 * 3_600_000).toISOString() });
+/** Fake token shapes: none of them may show up anywhere the user or an agent reads. */
+const TOKEN = /gh[opsu]_|github_pat_|x-access-token|Authorization:/i;
+
+/** A finished push task in its own sandbox, its login expired since. */
+async function finishedTask() {
+  const env = makeService();
+  env.boat.limitsValue.maxActiveSandboxes = 10;
+  const { task } = await env.service.launchTask({ title: "x", role: "implement", brief: "Do it.", repo: "acme/web", orchestratorThreadId: "thr_orch", project: PROJECT }, 5_000);
+  env.boat.finish(task.conversationId!, REPORT);
+  await env.service.sweep();
+  env.boat.login = EXPIRED;
+  const sandboxId = env.store.get(task.id)!.sandboxId!;
+  /** The sandbox's stops and resumes from here on. */
+  const mark = env.boat.calls.length;
+  const lifecycle = () => env.boat.calls.slice(mark).filter((call) => call.startsWith(`stop ${sandboxId}`) || call.startsWith(`resume ${sandboxId}`));
+  return { env, task, sandboxId, lifecycle };
+}
+
+function readable(env: ReturnType<typeof makeService>, taskId: string, error?: TaskError): string {
+  return [error?.message, error?.hint, ...env.store.events(taskId, 500).map((event) => event.text)].filter(Boolean).join("\n");
+}
+
+test("a ship renews an expired GitHub login with one stop and resume of the sandbox, then pushes once", async () => {
+  const { env, task, sandboxId, lifecycle } = await finishedTask();
+  // boat.dev puts a fresh login in at the resume.
+  const resume = env.boat.resume.bind(env.boat);
+  env.boat.resume = async (...args: Parameters<typeof resume>) => {
+    await resume(...args);
+    env.boat.login = fresh();
+  };
+  const shipped = await env.service.shipTask(task.id, { approval: "test", keepOpen: true });
+  assert.equal(shipped.shipped.length, 1);
+  const [stop, up, ...more] = lifecycle();
+  assert.equal(stop, `stop ${sandboxId}`);
+  assert.ok(up?.startsWith(`resume ${sandboxId} `), up);
+  assert.deepEqual(more, [], "one stop, one resume");
+  assert.equal(env.boat.ships.length, 1, "pushed once");
+  assert.deepEqual(env.boat.ships[0]!.targets, [{ path: "/home/user/work/web", baseBranch: "main" }]);
+  const events = env.store.events(task.id, 200).map((event) => event.text);
+  assert.ok(events.some((text) => text.startsWith(`Stopping and resuming sandbox ${sandboxId} to renew its expired GitHub login`)));
+  assert.ok(events.some((text) => new RegExp(`^Renewed the sandbox's GitHub login with a stop and resume of sandbox ${sandboxId} \\(it runs out at \\d\\d:\\d\\d UTC\\)`).test(text)));
+  assert.doesNotMatch(readable(env, task.id), TOKEN);
+});
+
+test("a ship with a valid login leaves the sandbox alone", async () => {
+  const { env, task, lifecycle } = await finishedTask();
+  env.boat.login = fresh();
+  await env.service.shipTask(task.id, { approval: "test", keepOpen: true });
+  assert.deepEqual(lifecycle(), []);
+  assert.equal(env.boat.ships.length, 1);
+});
+
+test("when a stop could cut work off or cost a paid start, the ship doesn't renew: it names the sandbox and the commands, and pushes nothing", async () => {
+  const cases: { what: RegExp; arrange: (env: ReturnType<typeof makeService>, sandboxId: string) => void }[] = [
+    {
+      what: /processes are still working in it/,
+      arrange: (env, sandboxId) => {
+        env.boat.processSamples.set(sandboxId, { live: true, sampledAt: new Date().toISOString(), processes: [{ pid: 4242, command: "node build.js", cpuPercent: 90, memoryMb: 300, commandId: null }] });
+      },
+    },
+    {
+      what: /no included boat start is left for the resume/,
+      arrange: (env) => {
+        Object.assign(env.boat.limitsValue, { startsLeftToday: 0, startsLeftThisHour: 0, extraStartsEnabled: false });
+      },
+    },
+    {
+      what: /the resume could be a paid extra start, and Harbormaster never starts one on its own/,
+      arrange: (env) => {
+        Object.assign(env.boat.limitsValue, { startsLeftToday: 0, startsLeftThisHour: 0, nextStartDollars: 0.25 });
+      },
+    },
+  ];
+  for (const { what, arrange } of cases) {
+    const { env, task, sandboxId, lifecycle } = await finishedTask();
+    arrange(env, sandboxId);
+    let caught: TaskError | undefined;
+    await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => {
+      caught = error as TaskError;
+      return error instanceof TaskError && error.code === "github_token_expired";
+    });
+    assert.match(caught!.message, new RegExp(`^Task ${task.id}'s sandbox ${sandboxId} has an expired GitHub login \\(boat's GitHub tokens last about 8 hours`));
+    assert.match(caught!.message, /so it can't push the approved work\. Harbormaster didn't renew it with a stop and resume of the sandbox: /);
+    assert.match(caught!.message, what);
+    assert.equal(
+      caught!.hint,
+      `Stop and resume sandbox ${sandboxId} (\`bb boat sandbox stop ${sandboxId}\`, then \`bb boat sandbox wake ${sandboxId}\`) to give it a fresh login, then ship again. Don't close this task or delete its sandbox: the approved commits exist only there.`,
+    );
+    assert.deepEqual(lifecycle(), [], `${what}: nothing stopped`);
+    assert.equal(env.boat.ships.length, 0, `${what}: nothing pushed`);
+    assert.doesNotMatch(readable(env, task.id, caught), TOKEN);
+  }
+});
+
+test("another task working in the sandbox keeps it running: no renewal, the actionable message instead", async () => {
+  const { env, task, sandboxId, lifecycle } = await finishedTask();
+  // A review that runs in the same sandbox.
+  env.boat.login = fresh();
+  const { task: review } = await env.service.launchTask({ ...(await env.service.reviewInput(task.id)), sandbox: "same" }, 5_000);
+  assert.equal(env.store.get(review.id)!.status, "running");
+  env.boat.login = EXPIRED;
+  await assert.rejects(
+    env.service.shipTask(task.id, { approval: "test" }),
+    (error: unknown) => error instanceof TaskError && error.code === "github_token_expired" && /another task is working in it/.test(error.message) && error.hint!.includes(`\`bb boat sandbox stop ${sandboxId}\``),
+  );
+  assert.deepEqual(lifecycle(), []);
+  assert.equal(env.boat.ships.length, 0);
+});
+
+test("a login still expired after the resume, or a resume that fails, ends with what to do and nothing pushed", async () => {
+  // boat put no fresh login in.
+  {
+    const { env, task, sandboxId, lifecycle } = await finishedTask();
+    await assert.rejects(
+      env.service.shipTask(task.id, { approval: "test" }),
+      (error: unknown) => error instanceof TaskError && error.code === "github_token_expired" && /the sandbox still had the old login after the resume/.test(error.message) && error.hint!.includes(`\`bb boat sandbox wake ${sandboxId}\``),
+    );
+    assert.equal(lifecycle().length, 2, "renewed once, not again");
+    assert.equal(env.boat.ships.length, 0);
+  }
+  // The stop went through; the start didn't.
+  {
+    const { env, task, sandboxId, lifecycle } = await finishedTask();
+    env.boat.resumeError = () => new Error("boat: capacity exhausted in region");
+    let caught: TaskError | undefined;
+    await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => {
+      caught = error as TaskError;
+      return error instanceof TaskError && error.code === "github_token_expired";
+    });
+    assert.match(caught!.message, /Harbormaster stopped the sandbox to renew the login, but couldn't start it again: .*capacity exhausted/);
+    assert.equal(caught!.hint, `Start it with \`bb boat sandbox wake ${sandboxId}\` (that gives it a fresh login), then ship again. Don't close this task or delete its sandbox: the approved commits exist only there.`);
+    assert.equal(lifecycle()[0], `stop ${sandboxId}`);
+    assert.equal(env.boat.ships.length, 0);
+  }
+});
+
+test("a push GitHub refuses on an expired login says which sandbox to stop and resume; it isn't retried", async () => {
+  const { env, task, sandboxId, lifecycle } = await finishedTask();
+  // The login looked fine before the push and ran out during it.
+  env.boat.login = fresh();
+  const ship = env.boat.ship.bind(env.boat);
+  env.boat.ship = async (...args: Parameters<typeof ship>) => {
+    env.boat.login = EXPIRED;
+    env.boat.shipError = new BoatError("Couldn't ship /home/user/work/web → main: the push was refused (remote: Invalid username or token).", { code: "ship_push" });
+    return ship(...args);
+  };
+  let caught: TaskError | undefined;
+  await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => {
+    caught = error as TaskError;
+    return error instanceof TaskError && error.code === "github_token_expired";
+  });
+  assert.match(caught!.message, new RegExp(`^Task ${task.id}'s sandbox ${sandboxId} has an expired GitHub login .*, so GitHub refused the ship's push and nothing was pushed\\.$`));
+  assert.match(caught!.hint ?? "", new RegExp(`\`bb boat sandbox stop ${sandboxId}\`, then \`bb boat sandbox wake ${sandboxId}\``));
+  assert.equal(env.boat.ships.length, 1, "one push, no retry");
+  assert.deepEqual(lifecycle(), [], "the approval's last word was spent on that push: no stop and resume after it");
+  // Any other refusal reads as before.
+  env.boat.login = fresh();
+  env.boat.ship = ship;
+  await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => error instanceof TaskError && error.code === "ship_push" && /Invalid username or token/.test(error.message));
+});
