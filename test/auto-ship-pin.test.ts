@@ -173,11 +173,12 @@ test("the plugin's own check run refuses when it can't run at the pinned commit:
   assert.match((checksAt(ok.worker, "f".repeat(40)) as { reason: string }).reason, /couldn't run the checks in .*: HEAD isn't the approved commit/);
   writeFileSync(join(ok.worker, "stray.txt"), "x\n");
   assert.match((checksAt(ok.worker, ok.head) as { reason: string }).reason, /the checkout has uncommitted changes/);
-  // No package.json at all: no checks defined there (below), on a base without one that the plugin knows.
+  // No package.json at all: no checks defined there (below), but a ship needs at least one checked repo, and the
+  // plugin must know the base it lands on.
   const bare = project(null, { "README.md": "two\n" });
   assert.match(reasonOf(checksAt(bare.worker, bare.head)), /the approved commit has no package\.json, and the plugin doesn't know the base it lands on/);
   const unchecked = runAt([{ path: bare.worker, head: bare.head, base: bare.base }]);
-  assert.equal(unchecked.ok, true, reasonOf(unchecked));
+  assert.match(reasonOf(unchecked), /^none of the repos it lands in has checks to run \(no package\.json, and none of the project's checks\), and a ship needs at least one checked repo/);
   assert.deepEqual(checkStates(unchecked.runs), [{ name: "worker", state: `no checks defined for ${bare.worker}` }]);
   const bad = project(null, { "package.json": "{ not json" });
   assert.match((checksAt(bad.worker, bad.head) as { reason: string }).reason, /the approved commit's package\.json can't be read/);
@@ -833,6 +834,19 @@ test("checks per repo: deleting package.json never skips the checks; the base mu
   // The run's word alone never says so: the parse reads the refusal as the whole reason.
   const w = [{ path: "/w", head: "a", repo: "acme/web" }, { path: "/d", head: "b", repo: "acme/docs" }];
   assert.equal(reasonOf(parseCheckRun("BOAT_CHECK_ERROR 1 removed\nBOAT_CHECK_DETAIL cafe\n", w, 3)), "package.json removed; checks can't be skipped by deleting it (in acme/docs)");
+});
+
+test("checks per repo: a ship needs at least one checked repo; one where every repo would run none is refused", () => {
+  const docs = pinnedProject({ "README.md": "graphs\n" });
+  const notes = pinnedProject({ "notes.md": "notes\n" });
+  const run = runAt(repoTargets(["acme/docs", docs], ["acme/notes", notes]));
+  assert.match(reasonOf(run), /^none of the repos it lands in has checks to run \(no package\.json, and none of the project's checks\), and a ship needs at least one checked repo; give the project checks for one of them \(--check name@owner\/repo=command\)$/);
+  // The audit still says what the run saw.
+  assert.deepEqual(checkStates(run.runs), [{ name: "docs", state: "no checks defined for acme/docs" }, { name: "notes", state: "no checks defined for acme/notes" }]);
+  // One check of the project's in either repo is enough.
+  assert.equal(runAt(repoTargets(["acme/docs", docs], ["acme/notes", notes]), [{ name: "spell", command: "test -f notes.md", repo: "acme/notes" }]).ok, true);
+  const w = [{ path: "/w", head: "a", repo: "acme/web" }, { path: "/d", head: "b", repo: "acme/docs" }];
+  assert.match(reasonOf(parseCheckRun("BOAT_CHECK_NONE_DEFINED 0\nBOAT_CHECK_NONE_DEFINED 1\nBOAT_CHECKS_DONE\n", w, 0)), /a ship needs at least one checked repo/);
 });
 
 // A test that leaves a process behind which keeps creating the run's "no package.json" marker in its folder (found

@@ -793,6 +793,16 @@ test("checks per repo: a task across two repos ships when one has no package.jso
       { name: "web:build", state: "none" },
       { name: "docs", state: "no checks defined for acme/docs" },
     ]);
+  // Never on the review alone: a ship where no repo has checks to run is refused, and the owner hears why.
+  webPackage = false;
+  const ships = e.env.boat.ships.length;
+  await both("t_none", "t_rev_none");
+  await assert.rejects(e.ship("t_none"), /Not shipped: none of the repos it lands in has checks to run .*a ship needs at least one checked repo/);
+  assert.equal(e.env.boat.ships.length, ships, "nothing was pushed");
+  const [failed] = e.autoShip.log.list({ kinds: ["failed"] });
+  assert.deepEqual([failed?.taskId, failed?.checks], ["t_none", [{ name: "web", state: "no checks defined for acme/web" }, { name: "docs", state: "no checks defined for acme/docs" }]]);
+  assert.equal(e.notices.at(-1)?.title, "Auto-ship failed: Sticky header");
+  webPackage = true;
   // The owner's checks for acme/docs: they run there, and only there; acme/web still runs its package.json's.
   e.projects.save(projectInput(e.projects.get("web")!), { checks: [{ name: "lint", command: "make lint", repo: "acme/docs" }] });
   assert.equal(e.autoShip.state("web").projects[0]?.state, "off", "a change of the checks turns it off");

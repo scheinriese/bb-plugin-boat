@@ -29,6 +29,7 @@
 // and no package.json in the pin's verified tree, nor in the base's it lands
 // on, runs none ("no checks defined for <repo>"), after the same
 // verification before and after; a commit that deletes package.json refuses.
+// A ship needs at least one repo that ran checks: never the review alone.
 import { createHash } from "node:crypto";
 import { checkEntry } from "../contract-consent.ts";
 import { shellQuote } from "./providers/shell.ts";
@@ -546,7 +547,8 @@ const ERRORS: Record<string, string> = {
  * check the pinned manifest requires ran and passed (tests are always
  * required), and none of them was skipped; or, only when the run said
  * neither the pin nor its base has a package.json, nothing ran there ("no
- * checks defined"). Each repo says which of these it is exactly once.
+ * checks defined"). Each repo says which of these it is exactly once, and at
+ * least one repo ran checks.
  */
 export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null, checks: readonly ProjectCheck[] | null = null): ChecksOutcome {
   let perRepo: (readonly ProjectCheck[] | null)[];
@@ -609,6 +611,13 @@ export function parseChecks(stdout: string, targets: readonly CheckTarget[], exi
   }
   // Each repo that ran none is in the outcome too, after the checks that ran, for the audit: "no checks defined for <repo>".
   const all = [...runs, ...unchecked];
+  // Never on the review alone: at least one repo of the ship ran checks.
+  if (targets.length > 0 && unchecked.length === targets.length)
+    return {
+      ok: false,
+      runs: all,
+      reason: `none of the repos it lands in has checks to run (no package.json, and none of the project's checks), and a ship needs at least one checked repo; give the project checks for one of them (--check name@owner/repo=command)`,
+    };
   const failing = runs.filter((run) => run.state === "fail");
   if (failing.length > 0)
     return {

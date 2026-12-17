@@ -1900,7 +1900,7 @@ function projectLine(project: BoatProject): string {
 }
 
 const CHECK_OPTION =
-  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout of the project's first repo, or name@owner/repo=command for another of its repos; repeat it, in order. In each repo it replaces the approved commit's package.json scripts (test, typecheck, build); a repo with neither runs none. Nothing changes until the owner's own words in the chief's chat name the proposal's id (\"Approve checks c_…\", shown when it's proposed). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
+  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout of the project's first repo, or name@owner/repo=command for another of its repos; repeat it, in order. In each repo it replaces the approved commit's package.json scripts (test, typecheck, build); a repo with neither runs none, though a ship needs at least one checked repo. Nothing changes until the owner's own words in the chief's chat name the proposal's id (\"Approve checks c_…\", shown when it's proposed). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
 
 /**
  * --check name=command or name@owner/repo=command (repeated, in order), or
