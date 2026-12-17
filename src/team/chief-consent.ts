@@ -62,6 +62,7 @@ import { notOwnersTurn } from "../turn-origins.ts";
 import { activeLead, approvedWork, reportedAt, shippedBefore, shippedEvidence, SHIP_ACTION } from "./consent.ts";
 import type { TeamEngine } from "./engine.ts";
 import { assertConsentStillValid, chiefContext, consentProblem, leadContext, wordsProblem, type ConsentContext } from "./consent-gate.ts";
+import { runInBackground, startedWhat } from "../ship-jobs.ts";
 
 export const OWNER_APPROVE_TOOL = "team_owner_approve";
 
@@ -105,7 +106,8 @@ export interface ApprovedItem {
   /** A task, an ask or a project id. */
   id: string;
   title: string;
-  outcome: "shipped" | "merged" | "answered" | "auto-ship on" | "auto-ship off" | "checks applied" | "not done" | "not covered";
+  /** shipping: its push goes on in the background, and its outcome is told when it ends (src/ship-jobs.ts). */
+  outcome: "shipped" | "shipping" | "merged" | "answered" | "auto-ship on" | "auto-ship off" | "checks applied" | "not done" | "not covered";
   detail: string;
   /** The consent record, when one was made. */
   consent?: string;
@@ -270,9 +272,22 @@ async function tellLead(runtime: Runtime, task: Task, text: string): Promise<voi
   for (const threadId of threads) await runtime.tellOrchestrator(threadId, text).catch(() => undefined);
 }
 
-/** Ship or merge one task under a fresh approval; never throws. */
+/**
+ * Ship or merge one task under a fresh approval; never throws. A push goes on
+ * in the background (src/ship-jobs.ts), its outcome told to the task's lead
+ * chat and, if it doesn't ship, Your move; a merge runs here.
+ */
 async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage, ctx: ConsentContext, task: Task, batch: boolean, keepOpen: boolean, signal?: AbortSignal): Promise<ApprovedItem> {
   const item = { id: task.id, title: task.title };
+  const ships = task.delivery === "push" ? (runtime.ships ?? null) : null;
+  const busy = ships?.running(task.id) ?? null;
+  if (busy) {
+    // A ship under an earlier OK of the owner's here, which these newer words retired (ownerWroteIn), can't
+    // land: it stops, and this one goes ahead. Any other ship on its way stays the only one.
+    const earlier = busy.approvalId ? engine.store.list("approval").find((p) => p.id === busy.approvalId) : undefined;
+    if (earlier?.status !== "void") return { ...item, outcome: "not done", detail: ships!.busyText(busy) };
+    await ships!.supersede(busy, "the owner's newer OK in the chief's chat replaces it");
+  }
   const bound = await shipSubject(runtime, task, heard.at, batch, signal);
   if (!bound.ok) return { ...item, outcome: "not covered", detail: bound.reason };
   let approval: OwnerApproval;
@@ -296,6 +311,43 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
       }
       await tellLead(runtime, task, `[boat] Merged task ${task.id} "${task.title}" with the owner's OK in the chief's chat (${approval.id}): ${merged.text}`);
       return { ...done, outcome: "merged", detail: merged.text };
+    }
+    if (ships) {
+      // The push comes long after this turn ends, so the ship acts on the stored approval as the task's lead
+      // would later (consent-gate's leadContext: the approval unused and unexpired, the chief's home and Team's
+      // flow unchanged since the owner wrote, the chief active), and spends it at the same final gate, in the
+      // step right before the push. The owner's next words here retire it, as for any stored approval.
+      const later = approvedWork(runtime, engine, approval, leadContext(approval, ctx.actorId));
+      const cancel = new AbortController();
+      const shipSignal = AbortSignal.any([cancel.signal, ships.lifecycle]);
+      const check = runtime.autoShip!.approvedShip(task, later, shipSignal);
+      if (!check.ok) {
+        later.settle(check.reason);
+        voidIfWordsGone(runtime, engine, ctx, approval.id);
+        return { ...done, outcome: "not done", detail: check.reason };
+      }
+      try {
+        runtime.service.assertShippable(await runtime.service.refreshChatTask(task.id));
+        const job = ships.begin(task, { source: "chief", background: true, threadId: task.orchestratorThreadId, approvalId: approval.id, cancel });
+        if (job === null) throw new TaskError(`Not shipped: ${ships.busyText(ships.running(task.id)!)}`, "ship_in_progress");
+        const chief = engine.chief()?.name ?? "the chief";
+        runInBackground(runtime, job, task, check, {
+          keepOpen,
+          signal: shipSignal,
+          // What shipped under the owner's words: a signal against a message that wasn't theirs.
+          shipped: () =>
+            runtime.notify?.({
+              title: `Shipped with your OK: ${task.title.slice(0, 120)}`,
+              body: `From your message in ${chief}'s chat: ${heard.text.slice(0, 120)}. Undo is in Your move.`,
+              threadId: heard.threadId,
+            }),
+        });
+      } catch (error) {
+        check.failed?.(message(error), []);
+        throw error;
+      }
+      const what = startedWhat({ checks: true, estimateMs: ships.estimate(task) });
+      return { ...done, outcome: "shipping", detail: `Ship started: ${what}. Its outcome goes to the lead's chat, and to Your move if it doesn't ship` };
     }
     const check = runtime.autoShip!.approvedShip(task, work, signal);
     if (!check.ok) {
@@ -565,7 +617,8 @@ function resolveShipAsks(runtime: Runtime, engine: TeamEngine, ctx: ConsentConte
   // The final gate, then these answers, with nothing awaited in between (the ships above were).
   if (consentProblem(runtime, engine, ctx)) return;
   const approved = new Map<string, OwnerApproval>();
-  for (const item of items) if (item.consent && (item.outcome === "shipped" || item.outcome === "merged")) approved.set(item.id, engine.store.get("approval", item.consent));
+  // A ship on its way answers the ask too: the owner's words approved it, and its outcome is told when it ends.
+  for (const item of items) if (item.consent && (item.outcome === "shipped" || item.outcome === "shipping" || item.outcome === "merged")) approved.set(item.id, engine.store.get("approval", item.consent));
   if (approved.size === 0) return;
   for (const ask of engine.store.list("ask")) {
     // Every ship ask, whether or not it also names one of its targets in taskId.

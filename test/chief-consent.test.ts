@@ -24,6 +24,7 @@ import { APPROVAL_TTL_MS, NEW_OWNER_WORDS, type OwnerApproveResult } from "../sr
 import { shipConsent, shippedBefore, shippedEvidence } from "../src/team/consent.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { makeService } from "./fakes.ts";
+import { ShipJobs, shipFromChat } from "../src/ship-jobs.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 
 setAutoHoldForTests(40);
@@ -203,6 +204,10 @@ async function setup(t: { after(fn: () => unknown): void }) {
 }
 type Env = Awaited<ReturnType<typeof setup>>;
 const pathOf = (taskId: string) => `/home/user/work/${taskId}`;
+async function until(done: () => boolean) {
+  for (let i = 0; i < 500 && !done(); i++) await sleep(4);
+  assert.ok(done());
+}
 const approvals = (e: Env) => e.engine.store.list("approval");
 
 test("an owner turn in the chief's chat ships the task it names: reviewed head, plugin-run checks, pinned push, Undo in Your move", async (t) => {
@@ -1886,4 +1891,80 @@ test("the owner's own message bb holds while the chief acts on their earlier wor
   assert.equal(held.error, true);
   assert.match(held.text, /with nothing added to the turn since/);
   assert.equal(e.shipsOf("t_one").length, 0);
+});
+
+test("with ships on record, the chief's ship on the owner's words goes on in the background: the approval is spent at its final gate right before the push, and newer words replace a ship under the old OK", async (t) => {
+  const e = await setup(t);
+  const lifecycle = new AbortController();
+  t.after(() => lifecycle.abort());
+  const db = (e.runtime.service.store as unknown as { db: () => Database.Database }).db;
+  e.runtime.ships = new ShipJobs({
+    db, lifecycle: lifecycle.signal, task: (id) => e.store.get(id),
+    tell: (threadId, text) => e.runtime.tellOrchestrator(threadId, text),
+    failed: (task, reason, by, since) => e.autoShip.shipFailed(task, reason, by, since),
+    event: (taskId, kind, text) => { e.store.addEvent(taskId, kind, text); },
+    changed() {}, warn() {},
+  });
+  // The plugin's check run waits until it's let go (half an hour in a real project).
+  let release: (() => void) | null = null;
+  let gate: Promise<void> | null = null;
+  const hold = () => { gate = new Promise<void>((resolve) => { release = resolve; }); };
+  const exec = e.env.boat.exec.bind(e.env.boat);
+  e.env.boat.exec = async (sandboxId, script, options = {}) => {
+    if (script.includes("BOAT_CHECKS_DONE") && gate)
+      await Promise.race([gate, new Promise((_, reject) => options.signal?.addEventListener("abort", () => reject(new Error("boat call aborted")), { once: true }))]);
+    return exec(sandboxId, script, options);
+  };
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  hold();
+  e.says(CHIEF, "Ship t_one");
+  const { error, text, result } = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.equal(error, false, text);
+  // It returned while the checks run: nothing pushed, the approval unspent, the ship on record as the chief's.
+  assert.deepEqual(result!.items.map((item) => [item.id, item.outcome]), [["t_one", "shipping"]]);
+  assert.match(result!.items[0]!.detail, /^Ship started: checks running\. Its outcome goes to the lead's chat, and to Your move if it doesn't ship$/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  const [approval] = approvals(e);
+  assert.equal(approval!.status, "active");
+  assert.deepEqual([e.runtime.ships.running("t_one")?.source, e.runtime.ships.running("t_one")?.approvalId], ["chief", approval!.id]);
+  assert.ok(!e.notices.some((notice) => notice.title.startsWith("Shipped with your OK")), "nothing shipped yet");
+  // The lead's boat_ship meanwhile starts nothing.
+  const lead = await shipFromChat(e.runtime, { threadId: LEAD, task: e.store.get("t_one")!, keepOpen: false });
+  assert.equal(lead.kind, "already");
+  // The chief's turn moves on (a notice starts its next one): the ship acts on the stored approval, as a lead would later.
+  e.says(CHIEF, "[boat] Task t_two finished a turn.", { initiator: "agent", origin: "plugin", originPluginId: "boat" });
+  release!();
+  await until(() => e.runtime.ships!.running("t_one") === null);
+  // Spent at its final gate, right before the push of exactly the reviewed commit; Undo in Your move; the owner notified.
+  assert.equal(e.engine.store.get("approval", approval!.id).status, "used");
+  assert.deepEqual(e.shipsOf("t_one").at(-1)?.targets, [{ path: pathOf("t_one"), baseBranch: "main", expect: { head: HEAD_A, base: BASE } }]);
+  assert.ok(e.told.some((note) => note.threadId === LEAD && /^\[boat\] Shipped task t_one "Work t_one": Shipped 2 commits to main \(abcdef1\)\./.test(note.text)));
+  assert.ok(e.notices.some((notice) => notice.title === "Shipped with your OK: Work t_one"));
+  assert.deepEqual(e.autoShip.log.list({ kinds: ["shipped"] }).map((entry) => [entry.by, entry.taskId, entry.ref]), [["chief", "t_one", approval!.id]]);
+
+  // The owner says it again while the ship under their earlier OK runs: their new words retire that OK, so
+  // that ship stops (it would refuse at its final gate anyway) and one under the new OK replaces it.
+  await e.task("t_two");
+  await e.review("t_two", "t_rev2");
+  hold();
+  e.says(CHIEF, "Ship t_two");
+  assert.deepEqual((await e.approve({ action: "ship", targets: ["t_two"], quote: "Ship t_two" })).result!.items.map((item) => item.outcome), ["shipping"]);
+  const earlier = e.runtime.ships.running("t_two")!;
+  e.team.dispatch(makeMessageDispatchHookContext({ attempt: "start-turn", thread: { id: CHIEF }, initiator: "user", senderThreadId: null, origin: "app", input: { text: "Ship t_two" }, queuedMessages: [] }));
+  assert.equal(e.engine.store.get("approval", earlier.approvalId!).status, "void");
+  e.says(CHIEF, "Ship t_two");
+  const toldBefore = e.told.length;
+  const again = await e.approve({ action: "ship", targets: ["t_two"], quote: "Ship t_two" });
+  assert.deepEqual(again.result!.items.map((item) => item.outcome), ["shipping"]);
+  const replacing = e.runtime.ships.running("t_two")!;
+  assert.notEqual(replacing, earlier);
+  assert.notEqual(replacing.approvalId, earlier.approvalId);
+  assert.ok(e.told.slice(toldBefore).some((note) => note.threadId === LEAD && /^\[boat\] The earlier ship of task t_two "Work t_two" stopped before it pushed anything: the owner's newer OK in the chief's chat replaces it\./.test(note.text)));
+  assert.ok(!e.notices.some((notice) => notice.title === "Ship failed: Work t_two"), "a replaced ship isn't a failure");
+  release!();
+  await until(() => e.runtime.ships!.running("t_two") === null);
+  assert.equal(e.shipsOf("t_two").length, 1);
+  assert.equal(e.engine.store.get("approval", replacing.approvalId!).status, "used");
+  assert.ok(e.told.some((note) => /^\[boat\] Shipped task t_two "Work t_two": Shipped 2 commits/.test(note.text)));
 });
