@@ -168,9 +168,9 @@ export const CHECK_PROPOSAL = {
   projectId: "web",
   projectName: "Web app",
   checks: [
-    { name: "lint", command: "pnpm lint" },
-    { name: "unit", command: "pnpm test:unit --run src/checkout" },
-    { name: "e2e", command: "pnpm e2e --grep 'checkout drawer'" },
+    { name: "lint", command: "pnpm lint", repo: "acme/web" },
+    { name: "unit", command: "pnpm test:unit --run src/checkout", repo: "acme/web" },
+    { name: "e2e", command: "pnpm e2e --grep 'checkout drawer'", repo: "acme/web-e2e" },
   ],
   current: [],
   hash: "5d0c7a1b2e9f4c3d8a6b0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d",
