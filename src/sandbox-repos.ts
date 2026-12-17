@@ -180,6 +180,7 @@ export function parseGithubAccess(
   repo: string,
   environment: string | null = null,
   words: RepoWords = NEUTRAL_REPO_WORDS,
+  sandboxId: string | null = null,
 ): { canPush: boolean | null; githubExpiresAt: string | null } {
   const access = stdout.match(/BOAT_ACCESS (\w+)(?: push=(\w+))?/);
   const detail = stdout.match(/BOAT_ACCESS_DETAIL (.*)/)?.[1]?.trim() ?? "";
@@ -194,7 +195,7 @@ export function parseGithubAccess(
     case "nologin":
       throw words.error(words.noLogin(environment), { code: "repo_access" });
     case "expired":
-      throw words.error(words.expired(environment), { code: "github_token_expired" });
+      throw words.error(words.expired(environment, sandboxId), { code: "github_token_expired" });
   }
   return { canPush: access?.[1] === "ok" ? (access[2] === "true" ? true : access[2] === "false" ? false : null) : null, githubExpiresAt };
 }
@@ -457,7 +458,7 @@ echo "BOAT_SETUP path=$PWD branch=$(git rev-parse --abbrev-ref HEAD) base=$BASE"
 `;
   const result = await provider.exec(id, script, { timeoutMs: 600_000, signal });
   // No access, or an expired login: say exactly what to fix.
-  const access = parseGithubAccess(result.stdout, repo, options.environment ?? null, wordsOf(provider));
+  const access = parseGithubAccess(result.stdout, repo, options.environment ?? null, wordsOf(provider), id);
   const marker = result.stdout.match(/BOAT_SETUP path=(\S+) branch=(\S+) base=(\S*)/);
   if (result.exitCode !== 0 || marker === null) {
     const detail = `${result.stderr}\n${result.stdout}`.trim().split("\n").slice(-12).join("\n");

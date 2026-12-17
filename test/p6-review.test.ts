@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { envNames } from "../src/providers/boat/api.ts";
-import { GITHUB_ACCESS_SNIPPET, parseGithubAccess as parseAccess } from "../src/sandbox-repos.ts";
+import { GITHUB_ACCESS_SNIPPET, parseGithubAccess as parseAccess, prepareRepo } from "../src/sandbox-repos.ts";
 import { BOAT_REPO_WORDS } from "../src/providers/boat/provider.ts";
 
 /** In boat.dev's words, as the boat provider has them. */
@@ -62,8 +62,24 @@ test("GitHub's answers each get the right advice", () => {
     () => parseGithubAccess(run("To get started with GitHub CLI, please run:  gh auth login"), "acme/web", "web"),
     /no GitHub login\. Connect GitHub on boat\.dev → Environment and give boat access to this repo \(or turn off "Safe for third parties" for `web`\)/,
   );
-  // Expired: the environment is named.
-  assert.throws(() => parseGithubAccess(run("gh: Bad credentials (HTTP 401)"), "acme/web", "web"), /boat env upgrade web/);
+  // Expired: stop and wake the sandbox, named when known; env upgrade only for what it does.
+  assert.throws(
+    () => parseGithubAccess(run("gh: Bad credentials (HTTP 401)"), "acme/web", "web"),
+    /Stop and resume the sandbox \(`bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`\) to give it a fresh login.*`boat env upgrade web` doesn't renew it: it only moves sandboxes that are behind the environment's latest version\./,
+  );
+  assert.throws(
+    () => parseAccess(run("gh: Bad credentials (HTTP 401)"), "acme/web", "web", BOAT_REPO_WORDS, "bx_web1"),
+    (error: unknown) => error instanceof BoatError && error.code === "github_token_expired" && error.message.includes("Stop and resume sandbox bx_web1 (`bb boat sandbox stop bx_web1`, then `bb boat sandbox wake bx_web1`)"),
+  );
+});
+
+test("a checkout that finds the sandbox's GitHub login expired names that sandbox", async () => {
+  const provider = { repoWords: BOAT_REPO_WORDS, exec: async () => ({ exitCode: 4, stdout: "BOAT_ACCESS expired\n", stderr: "" }) };
+  await assert.rejects(
+    prepareRepo(provider, "bx_web7", "acme/web", { kind: "new-branch", branch: "boat/x", base: null }, { environment: "web" }),
+    (error: unknown) =>
+      error instanceof BoatError && error.code === "github_token_expired" && error.message.includes("`bb boat sandbox stop bx_web7`, then `bb boat sandbox wake bx_web7`") && !/give sandboxes fresh credentials/.test(error.message),
+  );
 });
 
 const PROJECT: OrchestratorProject = {

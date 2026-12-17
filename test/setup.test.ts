@@ -359,6 +359,12 @@ test("each missing piece says how to fix it", () => {
   const access = buildChecks(facts(), context({}, { repoAccess: { repo: "acme/web", access: "none", detail: "boat's GitHub access can't see acme/web.", checkedAt: "2026-11-05T10:00:00Z" } }));
   assert.equal(check(access, "github").state, "warning");
   assert.equal(check(access, "github").detail, "Last check on acme/web: boat's GitHub access can't see acme/web.");
+  const expired = buildChecks(facts(), context({}, { repoAccess: { repo: "acme/web", access: "expired", detail: null, checkedAt: "2026-11-05T10:00:00Z" } }));
+  assert.equal(check(expired, "github").detail, "Last check on acme/web: the sandbox's GitHub login had expired.");
+  assert.equal(
+    check(expired, "github").fix?.text,
+    "Stop and resume the sandbox that checked it (`bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`) to give it a fresh login. `boat env upgrade <environment>` doesn't renew it: it only moves sandboxes that are behind the environment's latest version.",
+  );
 
   const gh = buildChecks(facts(), context({ ghNeeded: true }, { gh: { state: "signed-out", detail: null } }));
   assert.equal(check(gh, "gh").state, "warning");

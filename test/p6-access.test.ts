@@ -84,7 +84,10 @@ test("dispatch stops with what to fix when boat can't see the repo, can't push, 
   const output = (result: { stdout: string; stderr: string }) => `${result.stdout}${result.stderr}`;
   assert.match(output(await start("acme/private")), /give boat access to acme\/private/);
   assert.match(output(await start("acme/readonly")), /can read acme\/readonly but not push to it/);
-  assert.match(output(await start("acme/stale")), /GitHub login has expired \(boat's GitHub tokens last about 8 hours\)/);
+  const stale = output(await start("acme/stale"));
+  assert.match(stale, /GitHub login has expired \(boat's GitHub tokens last about 8 hours; boat puts a fresh one in when a sandbox starts or resumes\)/);
+  assert.match(stale, /Stop and resume sandbox (\S+) \(`bb boat sandbox stop \1`, then `bb boat sandbox wake \1`\) to give it a fresh login/);
+  assert.match(stale, /`boat env upgrade <environment>` doesn't renew it: it only moves sandboxes that are behind the environment's latest version\./);
   // A review only reads: read-only access is enough.
   const review = await start("acme/readonly", "review");
   assert.equal(JSON.parse(review.stdout).task.status, "running");

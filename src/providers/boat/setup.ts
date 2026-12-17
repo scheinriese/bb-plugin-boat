@@ -679,7 +679,9 @@ export function buildChecks(facts: BoatFacts, context: CheckContext): SetupCheck
       state: "warning",
       required: false,
       detail: `Last check on ${access.repo}: ${access.access === "expired" ? "the sandbox's GitHub login had expired" : (access.detail ?? "no access")}`.replace(/\.?$/, "."),
-      fix: access.access === "expired" ? { text: "Run `boat env upgrade <environment>` to give sandboxes fresh credentials." } : githubFix,
+      fix: access.access === "expired"
+        ? { text: "Stop and resume the sandbox that checked it (`bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`) to give it a fresh login. `boat env upgrade <environment>` doesn't renew it: it only moves sandboxes that are behind the environment's latest version." }
+        : githubFix,
     });
   }
 

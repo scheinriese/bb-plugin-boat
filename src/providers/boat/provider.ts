@@ -52,8 +52,10 @@ export const BOAT_REPO_WORDS: RepoWords = {
   denied: (repo, detail) => `GitHub refused boat's access to ${repo}: ${detail}.`,
   noLogin: (environment) =>
     `The sandbox has no GitHub login. Connect GitHub on boat.dev → Environment and give boat access to this repo (or turn off "Safe for third parties" for ${environment ? `\`${environment}\`` : "the sandbox's boat environment"}), then try again.`,
-  expired: (environment) =>
-    `The sandbox's GitHub login has expired (boat's GitHub tokens last about 8 hours). Run \`boat env upgrade ${environment ?? "<environment>"}\` to give sandboxes fresh credentials, or start the work in a new sandbox.`,
+  expired: (environment, sandboxId) => {
+    const id = sandboxId ?? "<id>";
+    return `The sandbox's GitHub login has expired (boat's GitHub tokens last about 8 hours; boat puts a fresh one in when a sandbox starts or resumes). Stop and resume ${sandboxId ? `sandbox ${sandboxId}` : "the sandbox"} (\`bb boat sandbox stop ${id}\`, then \`bb boat sandbox wake ${id}\`) to give it a fresh login, then try again, or start the work in a new sandbox. \`boat env upgrade ${environment || "<environment>"}\` doesn't renew it: it only moves sandboxes that are behind the environment's latest version.`;
+  },
   error: (message, options) => new BoatError(message, options),
 };
 

@@ -506,8 +506,8 @@ export interface RepoWords {
   denied(repo: string, detail: string): string;
   /** The sandbox has no GitHub login (environment: the sandbox's, if any). */
   noLogin(environment: string | null): string;
-  /** The sandbox's GitHub login expired. */
-  expired(environment: string | null): string;
+  /** The sandbox's GitHub login expired (sandboxId: the sandbox, when known). */
+  expired(environment: string | null, sandboxId?: string | null): string;
   error(message: string, options: { code: string; exitCode?: number | null }): ProviderError;
 }
 

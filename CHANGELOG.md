@@ -17,7 +17,11 @@
   exactly the approved head. When that isn't safe (other work in the
   sandbox, or the resume could be a paid start) or doesn't help, the ship
   stops with the sandbox's id and the commands that fix it:
-  `bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`.
+  `bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`. A
+  checkout that finds the login expired names its sandbox and gives the
+  same advice, and so does the setup checklist. Neither suggests
+  `boat env upgrade` for it any more: that only moves sandboxes that are
+  behind the environment's latest version.
 - **Auto-ship decides checks per repo, so a repo without package.json no
   longer blocks a ship.** A task across two repos, one of them without a
   package.json (a Python or docs repo, say), was refused with "the
