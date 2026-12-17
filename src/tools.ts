@@ -5,7 +5,7 @@ import type { PluginAgentToolResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { MACHINE_TYPES, ProviderError, type MachineType } from "./providers/types.ts";
 import { describeClose } from "./close-outcome.ts";
-import { agentLine, ago, decisionLines, limitsLine, overviewLink, taskDetail, taskNote, taskTable, tasksAtOnceLine, queuedStartMarker, taskMarker } from "./format.ts";
+import { agentLine, ago, decisionLines, limitsLine, overviewLink, taskDetail, taskNote, taskTable, tasksAtOnceLine, queuedStartMarker, sameWorkNote, taskMarker } from "./format.ts";
 import { parseProjectRef, type Runtime } from "./runtime.ts";
 import { TaskError } from "./service.ts";
 import { OPEN_STATUSES, PROVIDERS, TASK_ROLES, TASK_STATUSES, type Provider, type Task, type TaskStatus } from "./store.ts";
@@ -184,6 +184,7 @@ export function registerTools(runtime: Runtime): void {
       sandbox: z.string().optional().describe('"new" (default) or an existing sandbox id'),
       machine_type: z.enum(MACHINE_TYPES).optional().describe('Size for a new sandbox (default: the project\'s, else the setting); "xlarge" only with user_approved'),
       context_from: z.array(z.string()).optional().describe("Task ids whose brief, branch, PR and report the agent should see"),
+      replaces: z.string().min(4).max(100).optional().describe("Waiting request id (qs_…) this start does, when the user chose to start it another way (for example on the other agent). It is marked started and never runs twice"),
       headless: z
         .boolean()
         .optional()
@@ -228,12 +229,13 @@ export function registerTools(runtime: Runtime): void {
             signal: ctx.signal,
           },
           runtime.launchWaitMs,
+          { replaces: params.replaces ?? null },
         );
         if(assignment&&result.kind!=="queued")runtime.team!.engine.updateAssignment(assignment,{taskIds:[...new Set([...assignment.taskIds,result.task.id])]},"task-linked",assignment.assignee);
         runtime.wake();
         return result.kind === "queued"
-          ? `Request ${result.request.id} is waiting for a usage reset. No sandbox has been created. It will retry automatically when an agent has confirmed subscription room. Do not start a replacement or name an agent to bypass this wait; paid extra usage needs the user's separate in-thread confirmation.\nShow this returned live receipt once:\n${queuedStartMarker(result.request.id)}`
-          : launched(result.task, result.pending);
+          ? `Request ${result.request.id} is waiting for a usage reset. No sandbox has been created. It will retry automatically when an agent has confirmed subscription room. Do not start a replacement or name an agent to bypass this wait; paid extra usage needs the user's separate in-thread confirmation. If the user asks you to start it another way (for example on the other agent), dispatch it with replaces: "${result.request.id}" so it never runs twice.\nShow this returned live receipt once:\n${queuedStartMarker(result.request.id)}`
+          : [launched(result.task, result.pending), sameWorkNote(result.sameWork)].filter(Boolean).join("\n");
       }),
   });
 

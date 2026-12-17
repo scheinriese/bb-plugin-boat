@@ -771,6 +771,8 @@ export function registerRpc(runtime: Runtime): void {
             measureMemory: input.measureMemory === true,
           },
           runtime.launchWaitMs,
+          // The owner's own start: a waiting request for this work in any chat counts.
+          { anyChat: true },
         );
         runtime.wake();
         if (result.kind === "queued") return { queued: result.request, pending: true as const };

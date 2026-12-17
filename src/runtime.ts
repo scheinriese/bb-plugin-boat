@@ -53,7 +53,7 @@ import { TaskError, type BoatService } from "./service.ts";
 import { OPEN_STATUSES } from "./store.ts";
 import { changedApprovalReason, changedSinceApproval } from "./ship-approval.ts";
 import { WATCHDOG_PREFIX } from "./format.ts";
-import { createStartQueue, type StartQueue, type StartLaunch } from "./start-queue.ts";
+import { createStartQueue, type LaunchOptions, type StartQueue, type StartLaunch } from "./start-queue.ts";
 import { StartQueueStore, queueDigest } from "./start-queue-store.ts";
 import type { StartTaskInput } from "./service.ts";
 import { START_QUEUE_TAG } from "../contract-start-queue.ts";
@@ -130,7 +130,7 @@ export interface Runtime {
   /** How long CLI/tool calls wait for a dispatch before returning "starting". */
   launchWaitMs: number;
   /** New work waits durably on agents_at_limit; internal review/test launch paths stay direct. */
-  launchTask(input: StartTaskInput, waitMs?: number): Promise<StartLaunch>;
+  launchTask(input: StartTaskInput, waitMs?: number, options?: LaunchOptions): Promise<StartLaunch>;
   startQueue: StartQueue;
   readInvokerFile(ctx: { threadId?: string; cwd?: string }, path: string): Promise<string>;
   isOrchestrator(threadId: string): Promise<boolean>;
@@ -960,7 +960,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
       return next;
     },
     launchWaitMs: 90_000,
-    launchTask: (input, waitMs = 90_000) => startQueue.launch(input, waitMs),
+    launchTask: (input, waitMs = 90_000, options) => startQueue.launch(input, waitMs, options),
     startQueue,
 
     async readInvokerFile(ctx, path) {

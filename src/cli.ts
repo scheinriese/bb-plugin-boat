@@ -17,6 +17,7 @@ import {
   taskTable,
   tasksAtOnceLine,
   queuedStartMarker,
+  sameWorkNote,
 } from "./format.ts";
 import { ConfigError, applyImport, changeCount, exportConfig, planImport, summarize, summaryText } from "./config.ts";
 import { listLocalProjects } from "./local-projects.ts";
@@ -632,6 +633,7 @@ export function buildCli(runtime: Runtime) {
           },
           "notify-thread": { type: "string", description: "Thread to notify instead of the invoking thread" },
           "no-notify": { type: "boolean", description: "Do not message any thread when the turn finishes" },
+          replaces: { type: "string", description: "Waiting request id (qs_…) this start does, when the user chose to start it another way; it is marked started and never runs twice" },
           json,
         },
         constraints: [
@@ -644,7 +646,7 @@ export function buildCli(runtime: Runtime) {
             const notify = options["no-notify"] ? null : (options["notify-thread"] ?? ctx.threadId ?? null);
             if (options.test) {
               const others = [
-                ...(["title", "compact-title", "brief", "brief-file", "repo", "branch", "base", "pr", "project", "sandbox", "context-from"] as const).filter((key) => {
+                ...(["title", "compact-title", "brief", "brief-file", "repo", "branch", "base", "pr", "project", "sandbox", "context-from", "replaces"] as const).filter((key) => {
                   const value = options[key];
                   return Array.isArray(value) ? value.length > 0 : value !== undefined && value !== "";
                 }),
@@ -701,11 +703,12 @@ export function buildCli(runtime: Runtime) {
                 signal: ctx.signal,
               },
               runtime.launchWaitMs,
+              { replaces: options.replaces ?? null },
             );
             runtime.wake();
             return result.kind === "queued"
               ? out({ queued: result.request, pending: true }, options.json, () => `Request ${result.request.id}: waiting for a usage reset. No sandbox has been created. It will retry automatically when an agent has room.\n${queuedStartMarker(result.request.id)}`)
-              : out({ task: result.task, pending: result.pending }, options.json, () => launchMessage(result.task, result.pending));
+              : out({ task: result.task, pending: result.pending, ...(result.sameWork ? { sameWork: result.sameWork } : {}) }, options.json, () => [launchMessage(result.task, result.pending), sameWorkNote(result.sameWork)].filter(Boolean).join("\n"));
           });
         },
       }),

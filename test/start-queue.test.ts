@@ -15,7 +15,7 @@ import { createTestHost } from "./fakes.ts";
 import { registerStartQueueRpc } from "../src/start-queue-rpc.ts";
 import type { Runtime } from "../src/runtime.ts";
 import plugin from "../server.ts";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -204,6 +204,37 @@ test("actual dispatch tool, task-start CLI and New Task RPC all return durable q
  const rpc=await harness.callRpc("startTask",{title:"Page work",brief:input.brief,role:"implement",repo:input.repo!,branch:null,baseBranch:null,provider:null,model:null,sandbox:null,machineType:null,notifyThreadId:"thr_orch"}) as {queued:{id:string};pending:boolean};assert.ok(rpc.queued.id);assert.equal(rpc.pending,true);
  assert.equal((bb.storage.database().prepare("SELECT count(*) AS n FROM start_queue WHERE state='waiting'").get() as {n:number}).n,3);assert.equal((bb.storage.database().prepare("SELECT count(*) AS n FROM tasks").get() as {n:number}).n,0);
  assert.equal(harness.sdk.calls.filter(c=>/spawn|machine.*create|accounts.*(update|remove)/i.test(c.path)).length,0);
+});
+
+test("the dispatch tool, task-start CLI and New Task RPC settle the waiting request they start another way",async t=>{
+ const dir=mkdtempSync(join(tmpdir(),"boat-queue-plugin-"));process.env.FAKE_BOAT_STATE=join(dir,"state.json");writeFileSync(process.env.FAKE_BOAT_STATE,JSON.stringify({sandboxes:{},convos:{},calls:[],next:1,maxActive:5}));
+ const {bb,harness}=await createTestHost({pluginId:"boat",settings:{boatPath:fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs",import.meta.url)),evidenceUploader:"",agents:"both",relayEnabled:true,avoidExtraUsage:true}});t.after(()=>harness.lifecycle.dispose());
+ // Claude is at its limit, Codex has room: Claude-only requests wait.
+ harness.sdk.stub("threads.get",async()=>({id:"thr_orch",environmentId:null,archivedAt:null,deletedAt:null}));harness.sdk.stub("threads.getPluginMetadata",async()=>({role:"orchestrator"}));harness.sdk.stub("threads.send",async()=>({ok:true,delivery:"sent"}));harness.sdk.stub("system.config",async()=>({primaryHostId:"host_1"}));
+ harness.sdk.stub("plugins.callRpc",async({pluginId,method,input}:{pluginId:string;method:string;input:{resourceId?:string}})=>{
+  if(pluginId!=="account-pool")throw Error("Fake source unavailable");
+  if(method==="status.get")return{routing:{claude:true,codex:true},accounts:[{id:"c",provider:"claude",status:"ready"},{id:"x",provider:"codex",status:"ready"}]};
+  if(method.endsWith("listResources"))return{resources:[{id:"c",providerId:"claude-code"},{id:"x",providerId:"codex"}]};
+  return{usage:{status:"ok",windows:[{label:"Weekly limit",usedPercent:input.resourceId==="c"?95:10,resetsAt:"2026-11-08T00:00:00Z",model:null}]}};
+ });
+ await plugin(bb);const db=bb.storage.database();
+ const text=(r:unknown)=>typeof r==="string"?r:((r as {content:{text?:string}[]}).content).map(c=>c.text??"").join("\n");
+ const row=(id:string)=>db.prepare("SELECT state,task_id,linked_task_id FROM start_queue WHERE id=?").get(id) as {state:string;task_id:string|null;linked_task_id:string|null};
+ const provider=(id:string|null)=>(db.prepare("SELECT provider FROM tasks WHERE id=?").get(id) as {provider:string}).provider;
+ // The owner OK'd Codex in a decision; the lead dispatches the request again and names it.
+ const queued=text(await harness.callAgentTool("boat_dispatch",{title:"Cart drawer",brief:input.brief,repo:input.repo,tier:"build",reason:"Normal implementation",agent:"claude"},{threadId:"thr_orch"}));
+ const id=/::boat-start-queue\{id="(qs_[^"]+)"\}/.exec(queued)![1]!;assert.match(queued,new RegExp(`replaces: "${id}"`));
+ const again=text(await harness.callAgentTool("boat_dispatch",{title:"Cart drawer on Codex",brief:"Implement it on Codex.",repo:input.repo,tier:"build",reason:"The user chose Codex",agent:"codex",replaces:id},{threadId:"thr_orch"}));
+ assert.match(again,new RegExp(`Waiting request ${id}: the same work, now marked started as this task. It won't start again.`));
+ assert.equal(row(id).state,"started");assert.equal(provider(row(id).task_id),"codex");
+ // The CLI names it the same way; the owner's New Task in the overview settles a matching request in any chat.
+ const cliQueued=await harness.runCli(["task","start","--title","Header spacing","--brief","Tighten the header.","--repo",input.repo!,"--headless","--agent","claude","--json"],{threadId:"thr_orch"});const cliId=JSON.parse(cliQueued.stdout).queued.id as string;
+ const pageQueued=await harness.runCli(["task","start","--title","Footer links","--brief","Fix the footer links.","--repo",input.repo!,"--headless","--agent","claude","--json"],{threadId:"thr_orch"});const pageId=JSON.parse(pageQueued.stdout).queued.id as string;
+ const cli=await harness.runCli(["task","start","--title","Header spacing","--brief","Tighten the header.","--repo",input.repo!,"--headless","--agent","codex","--replaces",cliId,"--json"],{threadId:"thr_orch"});assert.equal(cli.exitCode,0,cli.stderr);
+ assert.deepEqual(JSON.parse(cli.stdout).sameWork,{started:[cliId],held:[]});assert.equal(row(cliId).state,"started");
+ const page=await harness.callRpc("startTask",{title:"Footer links",brief:"Fix the footer links. Keep the order.",role:"implement",repo:input.repo!,branch:null,baseBranch:null,provider:"codex",model:null,sandbox:null,machineType:null,runner:"boat",notifyThreadId:null}) as {task:{id:string}};
+ assert.equal(row(pageId).state,"waiting");assert.equal(row(pageId).linked_task_id,page.task.id);
+ assert.equal((db.prepare("SELECT count(*) AS n FROM tasks").get() as {n:number}).n,3);
 });
 
 function paidUsage(claude=100,codex=100,allowed=true):Quotas {

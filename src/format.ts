@@ -9,6 +9,7 @@ import { HIDDEN_EVENT_KINDS, memoryNoticeLines } from "./memory.ts";
 import { sinceApprovalNotice } from "./ship-approval.ts";
 import { AUTO_RETRY_EVENT, AUTO_RETRY_SKIPPED_EVENT } from "./steer-retry.ts";
 import { resolveTaskStatus, type StatusContext } from "./board.ts";
+import type { SameWork } from "./start-queue-store.ts";
 
 /** One-line live-card markers; JSON quoting keeps marker attributes bounded. */
 export function taskMarker(kind: "task" | "review" | "ready" | "problem", id: string): string {
@@ -18,6 +19,15 @@ export function tasksMarker(threadId: string): string {
   return `::boat-tasks{thread=${JSON.stringify(threadId)}}`;
 }
 export function queuedStartMarker(id: string): string { return `::boat-start-queue{id=${JSON.stringify(id)}}`; }
+/** What a start did to waiting requests for the same work (src/start-queue-match.ts). */
+export function sameWorkNote(sameWork: SameWork | undefined): string | null {
+  if (!sameWork) return null;
+  const requests = (ids: string[]) => `${ids.length === 1 ? "Waiting request" : "Waiting requests"} ${ids.join(", ")}`;
+  return [
+    sameWork.started.length ? `${requests(sameWork.started)}: the same work, now marked started as this task. It won't start again.` : null,
+    sameWork.held.length ? `${requests(sameWork.held)}: maybe the same work. It won't start until the user chooses on its card: cancel it, or keep it queued.` : null,
+  ].filter(Boolean).join("\n") || null;
+}
 
 /** App link to an orchestrator's overview on the Cloud agents page. */
 export function overviewLink(threadId: string | null | undefined): string {
