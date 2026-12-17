@@ -273,6 +273,9 @@ async function tellLead(runtime: Runtime, task: Task, text: string): Promise<voi
 /** Ship or merge one task under a fresh approval; never throws. */
 async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage, ctx: ConsentContext, task: Task, batch: boolean, keepOpen: boolean, signal?: AbortSignal): Promise<ApprovedItem> {
   const item = { id: task.id, title: task.title };
+  // A ship of it already on its way (the lead's boat_ship running its checks): no second one, and no approval recorded.
+  const busy = task.delivery === "push" ? runtime.ships?.running(task.id) : null;
+  if (busy) return { ...item, outcome: "not done", detail: runtime.ships!.busyText(busy) };
   const bound = await shipSubject(runtime, task, heard.at, batch, signal);
   if (!bound.ok) return { ...item, outcome: "not covered", detail: bound.reason };
   let approval: OwnerApproval;
@@ -303,7 +306,13 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
       voidIfWordsGone(runtime, engine, ctx, approval.id);
       return { ...done, outcome: "not done", detail: check.reason };
     }
-    const result = await runtime.service.shipTask(task.id, { keepOpen, approval: check.approval, signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
+    // Recorded while it runs, like boat_ship's (src/ship-jobs.ts): one ship per task, and a restart mid-ship is reported.
+    const ships = runtime.ships;
+    const push = (beforeShip: typeof check.beforeShip) => runtime.service.shipTask(task.id, { keepOpen, approval: check.approval, signal, beforeShip });
+    const result = await (ships
+      ? ships.track(task, { source: "chief", threadId: task.orchestratorThreadId }, (job) => push(ships.wrapBeforeShip(job, check.beforeShip)))
+      : push(check.beforeShip)
+    ).catch((error: unknown) => {
       check.failed?.(message(error), shippedBefore(error));
       throw error;
     });

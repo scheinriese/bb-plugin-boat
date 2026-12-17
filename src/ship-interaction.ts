@@ -80,6 +80,8 @@ export interface ShipInteractionDeps {
   record(taskId: string, kind: string, text: string): void;
   changed(): void;
   report(threadId: string, text: string): Promise<void>;
+  /** Why this task can't open a ship confirmation now because it's already shipping (src/ship-jobs.ts), or null. */
+  shipping?(taskId: string): string | null;
 }
 
 function assertShippable(task: Task): void {
@@ -179,6 +181,9 @@ export function createShipInteractions(deps: ShipInteractionDeps) {
         if (existing.taskId !== task.id) throw new TaskError("Another shipping confirmation is open for this sandbox. Finish or cancel it first.", "ship_pending");
         return { pending: true as const, requestId: existing.requestId, threadId: existing.threadId, duplicate: true };
       }
+      // A ship already on its way (an agent's boat_ship running its checks): no second one.
+      const busy = deps.shipping?.(task.id) ?? null;
+      if (busy !== null) throw new TaskError(busy, "ship_in_progress");
       assertShippable(task);
       const threadId = task.threadId ?? task.orchestratorThreadId;
       if (!threadId) throw new TaskError("Open a task chat before requesting shipping.", "ship_thread_required");

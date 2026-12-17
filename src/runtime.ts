@@ -61,6 +61,7 @@ import { CONTINUATION_GOAL, continuationGoalSchema, continuationGoalText, readCo
 import type { ProviderState } from "./provider-status.ts";
 import type { InstaboxSetupStatus } from "./providers/instabox/setup.ts";
 import type { AutoShip } from "./auto-ship.ts";
+import type { ShipJobs } from "./ship-jobs.ts";
 import type { CheckProposals } from "./check-proposals.ts";
 import type { TurnOrigins } from "./turn-origins.ts";
 
@@ -110,6 +111,8 @@ export interface Runtime {
   notify?: (notice: { title: string; body: string; threadId?: string }) => Promise<void>;
   /** Auto delivery (src/auto-ship.ts): the owner's standing policy, its guard, audit, kill switches and Undo. */
   autoShip?: AutoShip;
+  /** Ships on their way (src/ship-jobs.ts): one per task, those with checks in the background, a restart's leftovers reported. */
+  ships?: ShipJobs;
   /** Proposed checks for a project, waiting for the owner's approval (src/check-proposals.ts). */
   checkProposals?: CheckProposals;
   /** Who started each chat's current turn (bb's dispatch hook), for tools that act on the owner's own words. */

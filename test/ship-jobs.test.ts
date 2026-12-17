@@ -1,0 +1,371 @@
+// boat_ship returns at once for a ship whose guard runs the checks first
+// (src/ship-jobs.ts): the checks, the hold and the push go on in the
+// background on the same path, and the outcome is posted to the task's
+// orchestrator chat (and, when it didn't ship, to Your move with a push
+// notice). Another ship of a task that's already shipping starts nothing, and
+// a ship a plugin restart cut off is reported ("interrupted, ship again")
+// instead of leaving the chat waiting.
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type Database from "better-sqlite3";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
+import { buildCli } from "../src/cli.ts";
+import { ProjectStore } from "../src/projects.ts";
+import { BoatError } from "../src/providers/boat/cli.ts";
+import { registerShipRpc } from "../src/rpc.ts";
+import type { Runtime } from "../src/runtime.ts";
+import { ShipJobs, setShipRecoveryDelayForTests, startedText } from "../src/ship-jobs.ts";
+import { TaskStore, type Task } from "../src/store.ts";
+import { readAutoShips } from "../src/team/your-move-sources.ts";
+import { registerTools } from "../src/tools.ts";
+import { TurnOrigins } from "../src/turn-origins.ts";
+import plugin from "../server.ts";
+import { createTestHost, makeService } from "./fakes.ts";
+
+setAutoHoldForTests(40);
+
+const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
+
+const PATH = "/work/web";
+const HEAD_A = "a".repeat(40);
+const HEAD_B = "b".repeat(40);
+const BASE_1 = "c".repeat(40);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(what: string, done: () => boolean) {
+  for (let i = 0; i < 500 && !done(); i++) await sleep(4);
+  assert.ok(done(), what);
+}
+
+async function setup(t: { after(fn: () => unknown): void }) {
+  const db = new DatabaseSync(":memory:");
+  for (const statement of TaskStore.migrations()) db.exec(statement);
+  const handle = () => db as unknown as Database.Database;
+  const store = new TaskStore(handle);
+  const projects = new ProjectStore(handle);
+  const env = makeService({ reuse: { store } });
+  env.boat.limitsValue.maxActiveSandboxes = 20;
+  projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" });
+  store.addOrchestrator("home-web", { id: "web", name: "Web app" });
+  const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
+  t.after(() => harness.lifecycle.dispose());
+  const notices: { title: string; body: string; threadId?: string }[] = [];
+  const autoShip = new AutoShip({
+    db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
+    github: { pullRequest: async () => { throw new Error("none"); }, markReady: async () => {}, api: async () => ({}) },
+    merge: async () => "merged",
+  });
+  // What the plugin posts into chats ([boat] messages).
+  const told: { threadId: string; text: string }[] = [];
+  /** The plugin's ship registry, as one run of the plugin has it (its own lifetime). */
+  const jobsFor = (lifecycle: AbortSignal) =>
+    new ShipJobs({
+      db: handle, lifecycle, task: (id) => store.get(id),
+      tell: async (threadId, text) => { told.push({ threadId, text }); },
+      failed: (task, reason, by, since) => autoShip.shipFailed(task, reason, by, since),
+      event: (taskId, kind, text) => { store.addEvent(taskId, kind, text); },
+      changed() {}, warn() {},
+    });
+  const lifecycle = new AbortController();
+  const runtime = {
+    bb, service: env.service, projects, changed() {}, autoShip, turnOrigins: new TurnOrigins(), ships: jobsFor(lifecycle.signal),
+    chatApproval: async () => ({ ok: false, reason: "the user hasn't written here since the work was reported" }),
+    tellOrchestrator: async (threadId: string, text: string) => { told.push({ threadId, text }); },
+  } as unknown as Runtime;
+  registerTools(runtime);
+  registerShipRpc(runtime);
+  bb.cli.register(buildCli(runtime));
+  // What the plugin reads in the sandbox now, and its own check run: held at `gate` until it opens.
+  const now = { head: HEAD_A, base: BASE_1, checks: "0", checkRuns: 0, gate: null as Promise<void> | null };
+  env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) return { exitCode: 0, stdout: `BOAT_HEAD 0 ${now.head} ${now.base} boat/sticky 2\n`, stderr: "" };
+    if (script.includes("BOAT_CHECKS_DONE"))
+      return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test ${now.checks}\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none\nBOAT_CHECKS_DONE\n`, stderr: "" };
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const exec = env.boat.exec.bind(env.boat);
+  env.boat.exec = async (sandboxId, script, options = {}) => {
+    if (script.includes("BOAT_CHECKS_DONE")) {
+      now.checkRuns += 1;
+      // Like boat: a call runs until it answers or its signal aborts it.
+      if (now.gate)
+        await Promise.race([
+          now.gate,
+          new Promise((_, reject) => options.signal?.addEventListener("abort", () => reject(new BoatError("boat call aborted", { code: "aborted" })), { once: true })),
+        ]);
+    }
+    return exec(sandboxId, script, options);
+  };
+  let opened: (() => void) | null = null;
+  /** Hold the next check runs until open(). */
+  const hold = () => { now.gate = new Promise<void>((resolve) => { opened = resolve; }); };
+  const open = () => { now.gate = null; opened?.(); };
+  async function task(id = "t_ship", extra: Partial<Task> = {}): Promise<Task> {
+    const { task: launched } = await env.service.launchTask({ title: "Sticky header", role: "implement", brief: "Do it." }, 5_000);
+    return store.insert({
+      ...launched, id, title: "Sticky header", status: "idle", error: null, delivery: "push", orchestratorThreadId: "home-web", threadId: null,
+      repo: "acme/web", repoPath: PATH, baseBranch: "main", branch: "boat/sticky", boatProject: "web",
+      finishedAt: new Date(Date.now() - 120_000).toISOString(), notifiedAt: new Date(Date.now() - 90_000).toISOString(), ...extra,
+    });
+  }
+  /** An independent review task of `taskId` that approved `head` on `base`. */
+  function review(taskId: string, reviewId: string, head = HEAD_A, base = BASE_1) {
+    const parent = store.get(taskId)!;
+    store.insert({ ...parent, id: reviewId, role: "review", parentTaskId: taskId, status: "done", title: "Review" });
+    store.addEvent(taskId, "review-head", JSON.stringify({ reviewId, heads: [{ path: PATH, head, base, branch: "boat/sticky", commits: 2 }], reason: null }));
+    store.addEvent(taskId, "review", `Review ${reviewId}: approve`);
+  }
+  /** Auto-ship on for the project, by the owner's own words in its orchestrator chat, past its hold. */
+  async function autoOn() {
+    const message = { id: "msg_on", text: "Turn on auto-ship", at: Date.now() };
+    const checked = autoShip.ownerWords({
+      threadId: "home-web", projectId: "web", quote: message.text,
+      origin: { initiator: "user", senderThreadId: null, via: "app", pluginId: null, input: message.text, at: message.at },
+      latest: { id: message.id, preview: message.text },
+    });
+    if (!checked.ok) throw new Error(checked.reason);
+    autoShip.enableFromChat(checked.words);
+    await sleep(60);
+  }
+  const text = (result: unknown) => (typeof result === "string" ? result : (result as { content: { text: string }[] }).content.map((part) => part.text).join("\n"));
+  /** boat_ship, as the orchestrator calls it. */
+  const tool = async (taskId: string, threadId = "home-web") => text(await harness.behavior.callAgentTool("boat_ship", { task_id: taskId, keep_open: true }, { threadId }));
+  const jobRows = () => (db.prepare("SELECT task_id FROM ship_jobs").all() as { task_id: string }[]).map((row) => row.task_id);
+  // The owner's words come after the project was added.
+  await sleep(2);
+  return { env, db, store, autoShip, runtime, notices, told, jobsFor, lifecycle, harness, now, hold, open, task, review, autoOn, tool, jobRows };
+}
+
+test("boat_ship returns at once while the checks run in the background; the ship is posted to the orchestrator chat, with Undo in Your move", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  const reply = await e.tool("t_ship");
+  assert.equal(reply, startedText(null));
+  assert.match(reply, /^Ship started: checks running, you'll be told the outcome\./);
+  // It returned while the checks still run: nothing pushed yet, and the ship is on record.
+  await until("the checks started", () => e.now.checkRuns === 1);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.deepEqual(e.jobRows(), ["t_ship"]);
+  assert.equal(e.runtime.ships!.running("t_ship")?.background, true);
+  assert.equal(e.told.length, 0);
+  e.open();
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  // Exactly the reviewed commit went out, as a ship by hand would have sent it.
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } }]);
+  assert.equal(e.told.length, 1);
+  assert.equal(e.told[0]!.threadId, "home-web");
+  assert.match(e.told[0]!.text, /^\[boat\] Shipped task t_ship "Sticky header": Shipped 2 commits to main \(abcdef1\)\. /);
+  // Your move has it with Undo (the auto-ship audit's own entry), and no failure.
+  assert.deepEqual(readAutoShips(e.runtime).map((entry) => [entry.kind, entry.taskId]), [["shipped", "t_ship"]]);
+  assert.match(e.store.latestEvent("t_ship", "shipped")?.text ?? "", /automatically under the owner's auto-ship policy/);
+  assert.deepEqual(e.notices.map((notice) => notice.title), ["Auto-ship turned on for Web app"]);
+  assert.deepEqual(e.jobRows(), []);
+  // The next ship of this repo says how long the last one took.
+  assert.equal(e.runtime.ships!.estimate({ repo: "acme/web", baseBranch: "main" })! > 0, true);
+  await e.task("t_two");
+  e.review("t_two", "t_rev2");
+  e.db.prepare("UPDATE ship_times SET ms = ?").run(33 * 60_000);
+  assert.match(await e.tool("t_two"), /^Ship started: checks running \(about 33 min\), you'll be told the outcome\./);
+  await until("the second ship ended", () => e.runtime.ships!.running("t_two") === null);
+});
+
+test("a second ship of a task that's already shipping starts nothing: boat_ship, the CLI and the owner's Ship click say so", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 1);
+  const started = e.runtime.ships!.running("t_ship")!.startedAt;
+  const hhmm = started.slice(11, 16);
+  const again = await e.tool("t_ship");
+  assert.match(again, new RegExp(`^Already shipping, started ${hhmm} UTC, less than a minute ago\\. You'll be told the outcome`));
+  const cli = await e.harness.runCli(["task", "ship", "t_ship", "--json"], { threadId: "home-web" });
+  assert.equal(cli.exitCode, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout), { alreadyShipping: true, taskId: "t_ship", startedAt: started, message: again });
+  // The owner's Ship click opens no second confirmation either.
+  await assert.rejects(e.harness.behavior.callRpc("requestShip", { id: "t_ship" }), /Already shipping, started/);
+  assert.equal(e.harness.inspection.pendingInteractions.length, 0);
+  // One check run, one push.
+  e.open();
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  assert.equal(e.now.checkRuns, 1);
+  assert.equal(e.env.boat.ships.length, 1);
+  assert.equal(e.told.filter((entry) => entry.text.startsWith("[boat] Shipped task t_ship")).length, 1);
+});
+
+test("a ship refused in the background is posted to the orchestrator chat and to Your move once, with the auto-ship failure notice", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  // Its checks fail: the guard logs that failure itself, and nothing logs it twice.
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.now.checks = "1";
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.equal(e.told.length, 1);
+  assert.match(e.told[0]!.text, /^\[boat\] Not shipped: task t_ship "Sticky header": .*test.* Have the task fix it \(a follow-up\)/);
+  assert.equal(e.told[0]!.threadId, "home-web");
+  const failed = readAutoShips(e.runtime).filter((entry) => entry.kind === "failed" && entry.taskId === "t_ship");
+  assert.equal(failed.length, 1);
+  assert.deepEqual(e.notices.map((notice) => notice.title), ["Auto-ship turned on for Web app", "Auto-ship failed: Sticky header"]);
+  assert.match(e.store.latestEvent("t_ship", "ship-failed")?.text ?? "", /^Not shipped: /);
+  assert.deepEqual(e.jobRows(), []);
+
+  // A refusal the guard doesn't log itself (the commits changed after the review): one row and one notice too.
+  await e.task("t_two");
+  e.review("t_two", "t_rev2");
+  e.now.checks = "0";
+  e.hold();
+  assert.match(await e.tool("t_two"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 2);
+  e.now.head = HEAD_B;
+  e.open();
+  await until("the ship ended", () => e.runtime.ships!.running("t_two") === null);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.match(e.told.at(-1)!.text, /^\[boat\] Not shipped: task t_two "Sticky header": the task's commits aren't the ones review t_rev2 approved \(approved aaaaaaa, now bbbbbbb\)\. Request a new independent review/);
+  const second = readAutoShips(e.runtime).filter((entry) => entry.kind === "failed" && entry.taskId === "t_two");
+  assert.equal(second.length, 1);
+  assert.match(second[0]!.detail ?? "", /^Not shipped: the task's commits aren't the ones review t_rev2 approved/);
+  assert.equal(e.notices.filter((notice) => notice.title === "Auto-ship failed: Sticky header").length, 2);
+});
+
+test("what refuses a ship at once still refuses at once: no review, another chat, or a task still working", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  assert.match(await e.tool("t_ship"), /^Not shipped: the task's latest independent review hasn't approved it, /);
+  e.review("t_ship", "t_rev");
+  assert.match(await e.tool("t_ship", "thr_other"), /^Not shipped: only the task's own orchestrator chat ships it automatically/);
+  e.store.update("t_ship", { status: "running" });
+  assert.match(await e.tool("t_ship"), /^Task t_ship is still working\./);
+  assert.equal(e.runtime.ships!.running("t_ship"), null);
+  assert.deepEqual(e.jobRows(), []);
+  assert.equal(e.now.checkRuns, 0);
+  assert.equal(e.told.length, 0);
+});
+
+test("a plugin restart mid-ship reports it interrupted, ship again, instead of leaving the chat waiting", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 1);
+  // The plugin unloads while the checks run: the ship stops, says nothing on its way out, and stays on record.
+  e.lifecycle.abort();
+  await until("the ship stopped", () => e.runtime.ships!.running("t_ship") === null);
+  await sleep(20);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.equal(e.told.length, 0);
+  assert.deepEqual(e.jobRows(), ["t_ship"]);
+  // The next start reports it where its outcome would have gone, and in Your move.
+  const next = new AbortController();
+  t.after(() => next.abort());
+  const after = e.jobsFor(next.signal);
+  assert.equal(await after.recover(), 1);
+  assert.deepEqual(e.told, [{ threadId: "home-web", text: `[boat] Ship of task t_ship "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.` }]);
+  const failed = readAutoShips(e.runtime).filter((entry) => entry.kind === "failed");
+  assert.deepEqual(failed.map((entry) => [entry.taskId, entry.by, entry.detail]), [["t_ship", "plugin", "Ship of task t_ship \"Sticky header\" was interrupted: Harbormaster restarted before it pushed anything. Ship again."]]);
+  assert.deepEqual(e.notices.map((notice) => notice.title).at(-1), "Auto-ship failed: Sticky header");
+  assert.match(e.store.latestEvent("t_ship", "ship-interrupted")?.text ?? "", /interrupted/);
+  assert.deepEqual(e.jobRows(), []);
+  assert.equal(await after.recover(), 0, "reported once");
+  // Shipping again works: a ship by its new run, and its success settles the failure in Your move.
+  e.open();
+  (e.runtime as { ships: ShipJobs }).ships = after;
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the ship ended", () => after.running("t_ship") === null);
+  assert.match(e.told.at(-1)!.text, /^\[boat\] Shipped task t_ship "Sticky header": Shipped 2 commits to main/);
+  assert.deepEqual(readAutoShips(e.runtime).map((entry) => entry.kind), ["shipped"]);
+});
+
+test("a restart while a ship was pushing says some of it may have landed; one by the owner's own OK is a plain ship failure", async (t) => {
+  const e = await setup(t);
+  await e.task();
+  const job = (over: Record<string, unknown>) =>
+    JSON.stringify({ taskId: "t_ship", title: "Sticky header", threadId: "home-web", source: "auto", background: true, phase: "pushing", baseBranch: "main", startedAt: new Date().toISOString(), ...over });
+  e.db.prepare("INSERT INTO ship_jobs (task_id, data, started_at) VALUES (?, ?, ?)").run("t_ship", job({}), new Date().toISOString());
+  const next = new AbortController();
+  t.after(() => next.abort());
+  assert.equal(await e.jobsFor(next.signal).recover(), 1);
+  assert.equal(e.told.at(-1)!.text, `[boat] Ship of task t_ship "Sticky header" was interrupted: Harbormaster restarted while it was pushing to main, so some of it may have landed. Check main, then ship again.`);
+  // The owner's own Ship click, cut off before its push: in the chat its confirmation was in.
+  await e.task("t_two");
+  e.db.prepare("INSERT INTO ship_jobs (task_id, data, started_at) VALUES (?, ?, ?)").run("t_two", job({ taskId: "t_two", source: "owner", background: false, phase: "checking", threadId: "thr_task" }), new Date().toISOString());
+  assert.equal(await e.jobsFor(next.signal).recover(), 1);
+  assert.deepEqual(e.told.at(-1), { threadId: "thr_task", text: `[boat] Ship of task t_two "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.` });
+  const failed = readAutoShips(e.runtime).find((entry) => entry.taskId === "t_two");
+  assert.equal(failed?.by, "chat");
+  assert.equal(e.notices.at(-1)?.title, "Ship failed: Sticky header");
+  // Shipped by hand afterwards (no auto-ship audit entry): its history settles the row in Your move.
+  await sleep(5);
+  e.store.addEvent("t_two", "shipped", "Shipped 2 commits to main (abcdef1); approved by the user in the in-thread confirmation");
+  assert.equal(readAutoShips(e.runtime).find((entry) => entry.taskId === "t_two"), undefined);
+  assert.ok(readAutoShips(e.runtime).find((entry) => entry.taskId === "t_ship"), "another task's failure stays");
+});
+
+test("a ship by hand (no checks) still answers in its own call, and is on record only while it runs", async (t) => {
+  const e = await setup(t);
+  await e.task();
+  // The owner's OK in a project that ships after approval: no checks, so no background.
+  (e.runtime as { chatApproval: unknown }).chatApproval = async () => ({ ok: true, reason: "" });
+  const before = e.env.boat.ship.bind(e.env.boat);
+  let seen: string[] | null = null;
+  e.env.boat.ship = async (...args: Parameters<typeof before>) => {
+    seen = e.jobRows();
+    return before(...args);
+  };
+  const reply = await e.tool("t_ship");
+  assert.match(reply, /^Shipped 2 commits to main \(abcdef1\)\./);
+  assert.deepEqual(seen, ["t_ship"], "recorded while it pushed");
+  assert.deepEqual(e.jobRows(), []);
+  assert.equal(e.runtime.ships!.running("t_ship"), null);
+  assert.equal(e.told.length, 0, "its own call has the outcome");
+});
+
+test("the plugin reports a ship its last run left unfinished when it starts, in that ship's chat and in Your move", async (t) => {
+  setShipRecoveryDelayForTests(0);
+  t.after(() => setShipRecoveryDelayForTests(5_000));
+  process.env.FAKE_BOAT_STATE = join(mkdtempSync(join(tmpdir(), "boat-ship-jobs-")), "state.json");
+  const { bb, harness } = await createTestHost({ pluginId: "boat", settings: { boatPath: fakeBoat, evidenceUploader: "" } });
+  t.after(() => harness.lifecycle.dispose());
+  const sent: { threadId: string; text: string }[] = [];
+  harness.sdk.stub("threads.send", async (args: { threadId: string; input: { text: string }[] }) => {
+    sent.push({ threadId: args.threadId, text: args.input.map((part) => part.text).join("") });
+    return { ok: true, delivery: "sent" };
+  });
+  harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => ({ id: threadId, projectId: "proj_web", environmentId: null, deletedAt: null, archivedAt: null }));
+  harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_1" }));
+  // What the last run left: a task, and its ship on record, cut off in its checks.
+  const db = bb.storage.database();
+  bb.storage.migrate(db, TaskStore.migrations());
+  const store = new TaskStore(() => db);
+  const { task } = await makeService({ reuse: { store } }).service.launchTask({ title: "Sticky header", role: "implement", brief: "Do it." }, 5_000);
+  store.update(task.id, { status: "idle", delivery: "push", orchestratorThreadId: "thr_orch", repo: "acme/web", baseBranch: "main", boatProject: "web" });
+  const startedAt = new Date().toISOString();
+  db.prepare("INSERT INTO ship_jobs (task_id, data, started_at) VALUES (?, ?, ?)").run(
+    task.id,
+    JSON.stringify({ taskId: task.id, title: "Sticky header", threadId: "thr_orch", source: "auto", background: true, phase: "checking", baseBranch: "main", startedAt }),
+    startedAt,
+  );
+  await plugin(bb);
+  const told = `[boat] Ship of task ${task.id} "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.`;
+  await until("the leftover ship was reported", () => sent.some((entry) => entry.text === told));
+  assert.deepEqual(sent.filter((entry) => entry.text.includes("was interrupted")), [{ threadId: "thr_orch", text: told }]);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM ship_jobs").get() as { n: number }).n, 0);
+  const failed = db.prepare("SELECT data FROM auto_ship_log WHERE kind = 'failed'").all() as { data: string }[];
+  assert.deepEqual(failed.map((row) => (JSON.parse(row.data) as { taskId: string; by: string }).taskId), [task.id]);
+});

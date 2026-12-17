@@ -32,7 +32,8 @@ import { quotaLine } from "./quota.ts";
 import { AGENT_NAME, effectiveRelay, onlyAgent, otherAgent, relayNote } from "./relay.ts";
 import { SIZE_SPECS } from "./memory.ts";
 import { wakeText } from "./sandbox-wake.ts";
-import { mergeTask, shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
+import { mergeTask } from "./team/consent.ts";
+import { shipFromChat } from "./ship-jobs.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { doctorText, testTaskInput, type SetupStatus } from "./providers/boat/setup.ts";
 import { ALL_SETTINGS, ORCHESTRATOR_EFFORTS, parseSettingText, type SettingKey } from "./settings.ts";
@@ -1042,25 +1043,15 @@ export function buildCli(runtime: Runtime) {
             // Only from the task's orchestrator chat, after the user wrote there since the work was
             // reported, or (Team on) with a grant the owner confirmed in the tray, or (auto
             // delivery) after an independent review approved this head and its checks passed.
-            const check = await shipConsent(runtime, ctx.threadId, task, ctx.signal);
-            if (!check.ok) {
-              throw new PluginCliError(`Not shipped: ${check.reason}.`, {
-                code: "approval_required",
-                hint: check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.",
-              });
-            }
-            const result = await service.shipTask(task.id, { keepOpen: options["keep-open"] === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
-              check.failed?.(error instanceof Error ? error.message : String(error), shippedBefore(error));
-              throw error;
-            });
-            check.ran?.(shippedEvidence(result.shipped), result.shipped);
-            runtime.changed();
-            const outcome = await describeClose(service, result);
-            return out({ ...result, keptBecause: outcome.keptBecause }, options.json, () =>
-              [
-                ...result.shipped.map((entry) => `Shipped ${entry.commits} commit${entry.commits === 1 ? "" : "s"} to ${entry.baseBranch} (${entry.sha.slice(0, 7)}).`),
-                outcome.text,
-              ].join("\n"),
+            // A ship that runs the checks goes on in the background and this returns at once (src/ship-jobs.ts).
+            const call = await shipFromChat(runtime, { threadId: ctx.threadId, task, keepOpen: options["keep-open"] === true, signal: ctx.signal });
+            if (call.kind === "shipped") return out({ ...call.result, keptBecause: call.keptBecause }, options.json, () => call.text);
+            return out(
+              call.kind === "started"
+                ? { started: true, taskId: task.id, startedAt: call.job.startedAt, estimateMinutes: call.estimateMinutes, message: call.text }
+                : { alreadyShipping: true, taskId: task.id, startedAt: call.job.startedAt, message: call.text },
+              options.json,
+              () => call.text,
             );
           });
         },

@@ -13,7 +13,8 @@ import { EFFORTS, TIERS, type Tier } from "./tiers.ts";
 import { resizeText } from "./sandbox-size.ts";
 import { continuationGoalText } from "./goal-handoff.ts";
 import { wakeText } from "./sandbox-wake.ts";
-import { mergeTask, shipConsent, shippedBefore, shippedEvidence } from "./team/consent.ts";
+import { mergeTask } from "./team/consent.ts";
+import { shipFromChat } from "./ship-jobs.ts";
 import { registerDeliveryPolicyTool } from "./delivery-policy-tool.ts";
 
 export const TOOL_NAMES = [
@@ -571,8 +572,9 @@ export function registerTools(runtime: Runtime): void {
   bb.agents.registerTool({
     name: "boat_ship",
     description:
-      "Ship a task's commits to its base branch, in projects that ship after the user approves (no pull requests). Only when the user tells you to in this chat (the plugin checks that they wrote here since the work was reported) or, with Team on, after they approved a scoped Approve ask for it in their tray, or approved it in the chief's chat (the plugin checks that approval itself; it also merges a pull request task's PR then). A message relayed from another chat never counts: when told the owner approved elsewhere, just call this and let the plugin check. In a project that ships automatically (auto delivery), call it once an independent review approved the task: the plugin checks that review, the exact head and base and the checks itself, and merges a pull request task's PR the same way. Closes the task and deletes its sandbox unless keep_open.",
-    presentation: { label: { pending: "Shipping", completed: "Shipped" }, icon: { glyph: "Rocket" } },
+      "Ship a task's commits to its base branch, in projects that ship after the user approves (no pull requests). Only when the user tells you to in this chat (the plugin checks that they wrote here since the work was reported) or, with Team on, after they approved a scoped Approve ask for it in their tray, or approved it in the chief's chat (the plugin checks that approval itself; it also merges a pull request task's PR then). A message relayed from another chat never counts: when told the owner approved elsewhere, just call this and let the plugin check. In a project that ships automatically (auto delivery), call it once an independent review approved the task: the plugin checks that review, the exact head and base and the checks itself, and merges a pull request task's PR the same way. A ship that runs the checks (auto delivery, or the owner's OK in the chief's chat) returns at once (\"Ship started\") and goes on in the background: a [boat] message here brings the outcome, so don't poll or call this again meanwhile (it answers \"Already shipping\"). Closes the task and deletes its sandbox unless keep_open.",
+    // A ship with checks only starts here (the outcome comes as a [boat] message), so the row doesn't claim it shipped.
+    presentation: { label: { pending: "Shipping", completed: "Shipped or started" }, icon: { glyph: "Rocket" } },
     parameters: z.object({
       task_id: z.string().min(4).describe("The implementation task to ship"),
       keep_open: z.boolean().optional().describe("Keep the task and its sandbox for more work"),
@@ -586,20 +588,8 @@ export function registerTools(runtime: Runtime): void {
           runtime.changed();
           return merged.text;
         }
-        const check = await shipConsent(runtime, ctx.threadId, task, ctx.signal);
-        if (!check.ok) {
-          throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
-        }
-        const result = await service.shipTask(task.id, { keepOpen: params.keep_open === true, approval: check.approval, signal: ctx.signal, beforeShip: check.beforeShip }).catch((error: unknown) => {
-          check.failed?.(error instanceof Error ? error.message : String(error), shippedBefore(error));
-          throw error;
-        });
-        check.ran?.(shippedEvidence(result.shipped), result.shipped);
-        runtime.changed();
-        return [
-          ...result.shipped.map((entry) => `Shipped ${entry.commits} commit${entry.commits === 1 ? "" : "s"} to ${entry.baseBranch} (${entry.sha.slice(0, 7)}).`),
-          (await describeClose(service, result)).text,
-        ].join("\n");
+        // The guard now; a ship that runs the checks goes on in the background and this returns at once (src/ship-jobs.ts).
+        return (await shipFromChat(runtime, { threadId: ctx.threadId, task, keepOpen: params.keep_open === true, signal: ctx.signal })).text;
       }),
   });
 

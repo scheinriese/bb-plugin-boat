@@ -262,7 +262,14 @@ export function registerShipRpc(runtime: Runtime): void {
     },
     requestInput: (request, options) => bb.ui.requestInput(request, options),
     async ship(id, options) {
-      const result = await service.shipTask(id, options);
+      // Recorded while it runs, like boat_ship's: one ship per task, and a restart mid-ship is reported (src/ship-jobs.ts).
+      const task = service.mustGet(id);
+      const ships = runtime.ships;
+      const result = ships
+        ? await ships.track(task, { source: "owner", threadId: task.threadId ?? task.orchestratorThreadId }, (job) =>
+            service.shipTask(id, { ...options, beforeShip: ships.wrapBeforeShip(job, options.beforeShip) }),
+          )
+        : await service.shipTask(id, options);
       const outcome = await describeClose(service, result);
       const where = result.shipped.map((entry) => `${entry.baseBranch} (${entry.sha.slice(0, 7)}, ${entry.commits} commit${entry.commits === 1 ? "" : "s"})`).join(", ");
       const text = `[boat] Shipped task ${result.task.id} "${result.task.title}" to ${where}, approved in the in-thread confirmation. ${outcome.text}`;
@@ -272,6 +279,10 @@ export function registerShipRpc(runtime: Runtime): void {
     record: (id, kind, text) => { service.store.addEvent(id, kind, text); },
     changed: () => runtime.changed(),
     report: (threadId, text) => runtime.tellOrchestrator(threadId, text),
+    shipping: (taskId) => {
+      const job = runtime.ships?.running(taskId);
+      return job ? runtime.ships!.busyText(job) : null;
+    },
   });
   bb.onDispose(() => interactions.dispose());
   // A UI handler: the overview's Ship, the same channel as the tray's taps.

@@ -60,6 +60,7 @@ import { parseTierMap } from "./src/tiers.ts";
 import { registerRpc } from "./src/rpc.ts";
 import { mergeTaskPullRequest, registerMergeRpc } from "./src/merge.ts";
 import { AutoShip, autoProjectFor } from "./src/auto-ship.ts";
+import { ShipJobs } from "./src/ship-jobs.ts";
 import { CheckProposals } from "./src/check-proposals.ts";
 import { registerAutoShipRpc } from "./src/auto-ship-rpc.ts";
 import { TurnOrigins } from "./src/turn-origins.ts";
@@ -689,6 +690,19 @@ export default async function plugin(bb: BbPluginApi) {
     github: { pullRequest: getPullRequest, markReady: markPullRequestReady, api: ghApi },
     merge: (id, facts, signal, guard, approval) => mergeTaskPullRequest(runtime, id, facts, signal, guard, approval),
   });
+  // Ships on their way: one per task, those that run the checks in the background, and a restart's leftovers reported.
+  runtime.ships = new ShipJobs({
+    db: () => bb.storage.database(),
+    lifecycle: lifecycle.signal,
+    task: (id) => store.get(id),
+    tell: (threadId, text) => runtime.tellOrchestrator(threadId, text),
+    failed: (task, reason, by, since) => runtime.autoShip?.shipFailed(task, reason, by, since),
+    event: (taskId, kind, text) => {
+      store.addEvent(taskId, kind, text);
+    },
+    changed: () => runtime.changed(),
+    warn: (message) => bb.log.warn(message),
+  });
   // A project's own checks change only with the owner's approval of a proposal (src/check-proposals.ts).
   runtime.checkProposals = new CheckProposals({
     db: () => bb.storage.database(),
@@ -711,6 +725,8 @@ export default async function plugin(bb: BbPluginApi) {
   registerMergeRpc(runtime);
   registerAutoShipRpc(runtime);
   registerStartQueueRpc(runtime);
+  // A ship the last run left unfinished (a restart cut it off): its chat and Your move hear "interrupted, ship again".
+  runtime.ships.recoverSoon();
 
   // Tasks at once before asking, for the instructions (bb asks for them synchronously).
   let tasksBeforeAsking = await settings

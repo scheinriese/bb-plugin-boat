@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { START_QUEUE_MIGRATIONS, SCOPED_START_QUEUE_MIGRATIONS } from "./start-queue-migrations.ts";
 import { CHAT_RECOVERY_MIGRATIONS } from "./chat-recovery-migrations.ts";
 import { PAID_RESUME_MIGRATIONS } from "./paid-resume-migrations.ts";
+import { SHIP_JOB_MIGRATIONS } from "./ship-job-migrations.ts";
 import type Database from "better-sqlite3";
 import type { OwnerConsent } from "../contract-consent.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
@@ -613,7 +614,7 @@ export class TaskStore {
       ...SCOPED_START_QUEUE_MIGRATIONS,
       `ALTER TABLE tasks ADD COLUMN purpose TEXT`,
       `ALTER TABLE tasks ADD COLUMN design_claude_preference INTEGER NOT NULL DEFAULT 0`,
-      `ALTER TABLE tasks ADD COLUMN claude_normal_routing INTEGER NOT NULL DEFAULT 0`, MAC_LEASE_END_EVIDENCE_MIGRATION, MAC_LEASE_ADOPTIONS_MIGRATION, MAC_RELEASE_INTENTS_MIGRATION, MAC_LEASE_OBSERVATIONS_MIGRATION, ...TEAM_MIGRATIONS, ...AUTO_SHIP_MIGRATIONS];
+      `ALTER TABLE tasks ADD COLUMN claude_normal_routing INTEGER NOT NULL DEFAULT 0`, MAC_LEASE_END_EVIDENCE_MIGRATION, MAC_LEASE_ADOPTIONS_MIGRATION, MAC_RELEASE_INTENTS_MIGRATION, MAC_LEASE_OBSERVATIONS_MIGRATION, ...TEAM_MIGRATIONS, ...AUTO_SHIP_MIGRATIONS, ...SHIP_JOB_MIGRATIONS];
   }
 
   insert(task: Task): Task {
