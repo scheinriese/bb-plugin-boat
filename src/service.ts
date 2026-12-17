@@ -369,8 +369,16 @@ export interface StartTaskInput {
   subscriptionGuard?: { check(provider: Provider, settings: BoatSettings, runner: Runner): Promise<void>; assertCurrent(): void };
   /** Internal: waiting requests for this same work are settled in its insertion (src/start-queue.ts); never accepted from RPC/tool input. */
   sameWork?: { insert(task: Task, save: () => Task): Task };
+  /** Internal: when this start was asked for, before its own checks (a review's source checks); never accepted from RPC/tool input. */
+  requestedAt?: string;
   signal?: AbortSignal;
 }
+/**
+ * The start queue's guard for a start outside it (src/start-queue.ts): its
+ * insertion settles the waiting requests for its work, and refuses when one
+ * started as that work since `since`.
+ */
+export type StartGuard = (scope: { threadId: string | null; since: string }) => NonNullable<StartTaskInput["sameWork"]>;
 
 export class TaskError extends Error {
   readonly code: string;
@@ -881,6 +889,7 @@ export class BoatService {
   readonly sandboxProviders: ProviderRegistry;
   readonly store: TaskStore;
   private readonly hooks: ServiceHooks;
+  private startGuard: StartGuard | null = null;
   /** Sandbox sizes and memory (src/sandbox-size.ts). */
   readonly sizes: SandboxSizes;
   /** Checkout, GitHub login and ship in a sandbox, over its provider's exec (src/sandbox-repos.ts). */
@@ -1400,6 +1409,9 @@ export class BoatService {
     return run();
   }
 
+  /** The start queue installs this: every start outside it (a review, a test task, a rental restart) settles waiting requests for its work. */
+  guardStarts(guard: StartGuard | null): void { this.startGuard = guard; }
+
   /** Automatic/public work cannot turn an explicit agent/model into paid approval. */
   async assertSubscriptionRoom(provider: Provider, options: { settings?: BoatSettings; signal?: AbortSignal; runner?: Runner; projectId?: string | null; repo?: string | null } = {}): Promise<boolean> {
     const settings = options.settings ?? await this.settings();
@@ -1427,6 +1439,8 @@ export class BoatService {
   }
 
   private async prepareTask(input: StartTaskInput): Promise<{ task: Task; run: () => Promise<Task> }> {
+    // Before any await: a waiting request for this work that starts while this one prepares refuses it at insertion.
+    const sameWork = input.sameWork ?? (input.queuedStart ? undefined : this.startGuard?.({ threadId: input.orchestratorThreadId ?? null, since: input.requestedAt ?? new Date().toISOString() }));
     const settings = await this.settings();
     const title = input.title.trim();
     if (title === "") throw new TaskError("A task needs a title.", "invalid_task");
@@ -1716,7 +1730,7 @@ export class BoatService {
     input.subscriptionGuard?.assertCurrent();
     input.signal?.throwIfAborted();
     input.macRentalStart?.assertCurrent();
-    const task = input.queuedStart ? input.queuedStart.insert(record, () => this.store.insert(record), settings) : input.sameWork ? input.sameWork.insert(record, () => this.store.insert(record)) : this.store.insert(record);
+    const task = input.queuedStart ? input.queuedStart.insert(record, () => this.store.insert(record), settings) : sameWork ? sameWork.insert(record, () => this.store.insert(record)) : this.store.insert(record);
     input.macRentalStart?.inserted(task.id);
     if(input.macRentalSelected && input.macRentalApproval)ownMacEvent(this.store,task.id,"ownmac-rental-selection",{provider:input.macRentalApproval.provider,model:input.macRentalApproval.model},"The owner selected this rental route for this task only. Nothing was rented.");
     if (paidFallback) this.store.addEvent(task.id, "paid-fallback-authorized", "Automatic Claude extra usage authorized by the saved fallback policy after included allowances reached the cutoff. Claude's billing controls apply; no euro balance is available to Harbormaster.");
@@ -4750,6 +4764,7 @@ export class BoatService {
       signal?: AbortSignal;
     } = {},
   ): Promise<StartTaskInput> {
+    const requestedAt = new Date().toISOString();
     const settings = await this.settings();
     const parent = await this.refreshChatTask(implementationId);
     // A review started mid-move would reuse a sandbox that's half a machine.
@@ -4795,6 +4810,7 @@ export class BoatService {
       parentTaskId: parent.id,
       orchestratorThreadId: options.orchestratorThreadId ?? parent.orchestratorThreadId,
       projectId: options.projectId ?? parent.projectId,
+      requestedAt,
       signal: options.signal,
     };
   }

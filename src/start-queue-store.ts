@@ -28,7 +28,7 @@ export const queuedInputSchema = z.object({
 }).strict();
 export type QueuedInput = z.infer<typeof queuedInputSchema>;
 export function durableStartInput(input: StartTaskInput): QueuedInput {
-  const { signal: _signal, nativeReview: _review, queuedStart: _queued, subscriptionGuard: _guard, sameWork: _same, ...plain } = input;
+  const { signal: _signal, nativeReview: _review, queuedStart: _queued, subscriptionGuard: _guard, sameWork: _same, requestedAt: _asked, ...plain } = input;
   if (_review || _queued || _guard || _same) throw new Error("Internal launch capabilities cannot be enqueued again.");
   return queuedInputSchema.parse(plain);
 }
@@ -44,6 +44,8 @@ export type ClaudeStartConsent = z.infer<typeof claudeStartConsentSchema>;
 export interface QueuedStart { claudeConsent: ClaudeStartConsent | null; dto: QueuedStartDto; input: QueuedInput; digest: string; parentGeneration: string | null; reservedTaskId: string; linkedTaskId: string | null; keptTaskIds: string[] }
 /** What a start did to waiting requests for its work (src/start-queue-match.ts). */
 export interface SameWork { started: string[]; held: string[] }
+/** What a start raced: the requests waiting when it began, and when it was asked for. */
+export interface StartRace { watched: readonly string[]; since?: string }
 const agentName = (provider: Provider) => provider === "codex" ? "Codex" : "Claude";
 const startedAs = (task: StartedWork) => `Started as ${task.id} on ${agentName(task.provider)}.`;
 const maybeStartedAs = (task: StartedWork) => `Maybe the same work as ${task.id} on ${agentName(task.provider)}. It won't start until you choose.`;
@@ -126,22 +128,32 @@ export class StartQueueStore {
   }
   /**
    * A start that isn't a waiting request's own (the owner's switch, a lead
-   * dispatching the same work again, a manual start): one transaction with
-   * its registry insertion. A named or same-work request that was waiting
-   * when it began and started meanwhile refuses this second task.
+   * dispatching the same work again, a review, a manual start): one
+   * transaction with its registry insertion. A named or same-work request
+   * that started while this start prepared refuses this second task.
    */
-  startElsewhere(task: Task, insert: () => Task, scope: { named: string | null; watched: readonly string[]; anyChat: boolean }): { task: Task; sameWork: SameWork } {
+  startElsewhere(task: Task, insert: () => Task, scope: { named: string | null; anyChat: boolean } & StartRace): { task: Task; sameWork: SameWork } {
     const db = this.db(); db.exec("BEGIN IMMEDIATE");
     try {
-      for (const id of scope.watched) {
-        const entry = this.read(id);
-        if (entry?.dto.state !== "started" || !entry.dto.taskId || entry.dto.taskId === task.id) continue;
-        if (id === scope.named || workMatch(entry.input, this.parentWork(entry.input.parentTaskId), task) === "same") throw new TaskError(`Waiting request ${id} already started as ${entry.dto.taskId}. No second task was started.`, "queued_start_started");
+      for (const entry of this.startedWhile(scope, task.orchestratorThreadId ?? null, scope.anyChat, task.id)) {
+        if (entry.dto.id === scope.named || workMatch(entry.input, this.parentWork(entry.input.parentTaskId), task) === "same") throw new TaskError(`Waiting request ${entry.dto.id} already started as ${entry.dto.taskId}. No second task was started.`, "queued_start_started");
       }
       const saved = insert();
       const sameWork = this.settle(saved, { named: scope.named, anyChat: scope.anyChat, briefAlone: true });
       db.exec("COMMIT"); return { task: saved, sameWork };
     } catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
+  /**
+   * The requests that started as another task while a start prepared: those
+   * waiting when it began, and any in its scope started since then.
+   */
+  startedWhile(race: StartRace, threadId: string | null, anyChat: boolean, except: string | null = null): QueuedStart[] {
+    const ids = new Set(race.watched);
+    if (race.since) for (const row of this.db().prepare("SELECT id FROM start_queue WHERE state='started' AND updated_at>=? ORDER BY updated_at DESC LIMIT 200").all(race.since) as { id: string }[]) ids.add(row.id);
+    return [...ids].flatMap(id => {
+      const entry = this.read(id);
+      return entry?.dto.state === "started" && entry.dto.taskId && entry.dto.taskId !== except && (anyChat || entry.dto.threadId === threadId) ? [entry] : [];
+    });
   }
   /** Live requests a start may concern: its chat's, or every chat's for the owner's own start. */
   live(threadId: string | null, anyChat = false): QueuedStart[] {

@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { startQuotaSchema, type QueuedStartDto } from "../contract-start-queue.ts";
 import { TaskError, type BoatService, type BoatSettings, type StartTaskInput } from "./service.ts";
-import { StartQueueStore, durableStartInput, queueDigest, type QueuedInput, type QueuedStart, type SameWork } from "./start-queue-store.ts";
+import { StartQueueStore, durableStartInput, queueDigest, type QueuedInput, type QueuedStart, type SameWork, type StartRace } from "./start-queue-store.ts";
 import { workMatch } from "./start-queue-match.ts";
 import { sameWorkNote } from "./format.ts";
 import { effortAgent, modelAgent } from "./tiers.ts";
@@ -203,21 +203,25 @@ export function createStartQueue(deps: StartQueueDeps) {
    * racing that started meanwhile as this work refuses it (the queue's later
    * drains would never see that earlier task); one that may be it holds it.
    */
-  function startedMeanwhile(watched: readonly string[], request: QueuedInput, parent: Task | null, named: string | null): Task | null {
+  function startedMeanwhile(race: StartRace, request: QueuedInput, parent: Task | null, named: string | null, anyChat: boolean): Task | null {
     let similar: Task | null = null;
-    for (const id of watched) {
-      let entry: QueuedStart | null = null;
-      try { entry = store.get(id); } catch { continue; }
-      if (entry?.dto.state !== "started" || !entry.dto.taskId) continue;
-      const task = service.store.get(entry.dto.taskId);
+    for (const entry of store.startedWhile(race, request.orchestratorThreadId ?? null, anyChat)) {
+      const id = entry.dto.id, task = service.store.get(entry.dto.taskId!);
       const match = id === named ? "same" : task ? workMatch(request, parent, task, true) : null;
       if (match === "same") throw new TaskError(`Waiting request ${id} already started as ${entry.dto.taskId}. This start wasn't queued again.`, "queued_start_started");
       if (match === "similar" && task) similar ??= task;
     }
     return similar;
   }
+  // Every start outside the queue (a review, a test task, a rental restart) settles waiting requests for its work in its insertion.
+  service.guardStarts(scope => ({ insert(task, save) {
+    const result = store.startElsewhere(task, save, { named: null, anyChat: false, watched: [], since: scope.since });
+    if (result.sameWork.started.length || result.sameWork.held.length) deps.changed();
+    return result.task;
+  } }));
   return {
     async launch(input: StartTaskInput, waitMs: number, options: LaunchOptions = {}): Promise<StartLaunch> {
+      const since = input.requestedAt ?? new Date().toISOString();
       const parent = input.parentTaskId ? service.mustGet(input.parentTaskId) : null;
       const parentGeneration = parent ? reviewGeneration(parent) : null;
       let plain: ReturnType<typeof durableStartInput>;
@@ -229,8 +233,8 @@ export function createStartQueue(deps: StartQueueDeps) {
         if (replaces && replaces.dto.id !== existing.dto.id && store.replace(replaces.dto.id, existing.dto.id)) deps.changed();
         deps.wake(); return { kind: "queued", request: existing.dto, pending: true };
       }
-      // Requests waiting now: one that starts meanwhile as this same work refuses this start.
-      const watched = store.live(input.orchestratorThreadId ?? null, options.anyChat === true).map(entry => entry.dto.id);
+      // Requests waiting now, or started since it was asked for: one that starts meanwhile as this same work refuses this start.
+      const race: StartRace = { watched: store.live(input.orchestratorThreadId ?? null, options.anyChat === true).map(entry => entry.dto.id), since };
       const revision = deps.policyRevision?.() ?? 0;
       const assertCurrent = () => {
         lifecycle.signal.throwIfAborted();
@@ -247,7 +251,7 @@ export function createStartQueue(deps: StartQueueDeps) {
           }, assertCurrent,
         }, sameWork: {
           insert(task, save) {
-            const result = store.startElsewhere(task, save, { named: replaces?.dto.id ?? null, watched, anyChat: options.anyChat === true });
+            const result = store.startElsewhere(task, save, { named: replaces?.dto.id ?? null, ...race, anyChat: options.anyChat === true });
             sameWork = result.sameWork; return result.task;
           },
         } }, waitMs);
@@ -266,7 +270,7 @@ export function createStartQueue(deps: StartQueueDeps) {
         catch { input.signal?.throwIfAborted(); lifecycle.signal.throwIfAborted(); }
         const hold = queueHold(quotas, plain, await service.settings(), error.message);
         // Synchronous from here: a drain that starts a watched request after this sees the new one as its sibling.
-        const raced = startedMeanwhile(watched, plain, parent, replaces?.dto.id ?? null);
+        const raced = startedMeanwhile(race, plain, parent, replaces?.dto.id ?? null, options.anyChat === true);
         let queued = store.enqueue(plain, parentGeneration, hold.message, hold.resetsAt);
         if (replaces) store.replace(replaces.dto.id, queued.dto.id);
         if (raced && !queued.linkedTaskId) queued = store.holdFor(queued, raced) ?? queued;

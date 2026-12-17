@@ -1018,7 +1018,10 @@ checklist warns and offers **Use Auto-detect**.
   **Different work, keep queued**, and it starts nothing until then. When
   the queue starts a request itself, it checks again in the step that
   records the task, so a request consumed, held or cancelled meanwhile, or
-  whose work a task in its chat already does, starts nothing.
+  whose work a task in its chat already does, starts nothing. Reviews and
+  other starts made outside the queue settle waiting requests the same
+  way, and one whose waiting equivalent started while it got ready starts
+  nothing: `Waiting request qs_… already started as t_…`.
 - **Start now on paid usage…** opens an in-thread confirmation for one
   queued request. It defaults to Wait and rechecks the request, project,
   meaningful start policy and provider before insertion. Reset timestamp

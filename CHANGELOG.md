@@ -15,7 +15,11 @@
   for the owner's **Same work, cancel** or **Different work, keep queued**.
   The queue's own start checks all this in the same step that records its
   task, and two starts of one request, or of two requests for the same
-  work, make one task.
+  work, make one task. A review or other start made outside the queue
+  (`boat_review`, the overview's Review, an automatic review) does the
+  same, and it starts nothing when its waiting equivalent started while it
+  was getting ready. A start that names a request while its own request is
+  already waiting replaces the named one.
 - **An approval survives a follow-up that doesn't change the commits.** A
   follow-up turn used to reset an approving review as soon as it started,
   even when the agent only answered a question. Now the plugin compares the

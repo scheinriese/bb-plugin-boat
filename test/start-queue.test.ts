@@ -459,7 +459,8 @@ test("an unrelated waiting request still starts normally beside other starts in 
 });
 test("the drain's last check finds the same work started outside the queue and starts nothing",async t=>{
  for(const kind of ["same","similar"] as const){const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(10,10));
-  // Like boat_review: BoatService.launchTask directly, past the queue's own start.
+  // A start with no queue guard (an adopted bb chat; a start from before the queue's guard).
+  e.service.guardStarts(null);
   const direct=(await e.service.launchTask({...input,provider:"codex",...(kind==="similar"?{brief:"Implement the quantity controls differently."}:{})},5000)).task;
   e.advance(30001);await e.queue.tick();await e.settle();
   assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
@@ -476,6 +477,36 @@ test("naming a request from a start already waiting as its own request replaces 
  await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
  const replaced=e.queue.get(a.id)!;assert.equal(replaced.state,"cancelled");assert.match(replaced.message,new RegExp(`Replaced by request ${b.id}`));
  assert.equal(e.queue.get(b.id)!.state,"started");assert.equal(e.registry.list()[0]!.title,"Cart drawer on Codex");
+});
+test("a direct review asked for while the drain starts its waiting equivalent starts no second review",async t=>{
+ for(const window of ["preflight","source checks"] as const){const e=setup();t.after(()=>e.dispose());e.boat.limitsValue.maxActiveSandboxes=10;
+  const parent=(await e.service.launchTask({...input,provider:"claude"},5000)).task;e.registry.update(parent.id,{status:"idle",finishedAt:new Date().toISOString()});
+  const q=await e.queued(await e.service.reviewInput(parent.id));assert.equal(e.queue.get(q.id)!.state,"waiting");e.setUsage(quotas(10,10));
+  let review:Promise<unknown>;
+  if(window==="preflight"){// Like boat_review: BoatService.launchTask directly; it waits in preflight while the drain starts the queued review.
+   const hold=gate();let held=false;e.setPreflight(async()=>{if(held)return;held=true;await hold.promise;});
+   review=e.service.launchTask(await e.service.reviewInput(parent.id),5000);review.catch(()=>{});await until(()=>held);
+   e.advance(30001);await e.queue.tick();await e.settle();assert.equal(e.queue.get(q.id)!.state,"started");hold.release();}
+  else {// Its source checks ran before the drain; it is inserted after.
+   const asked=await e.service.reviewInput(parent.id);
+   e.advance(30001);await e.queue.tick();await e.settle();assert.equal(e.queue.get(q.id)!.state,"started");
+   review=e.service.launchTask(asked,5000);}
+  const refused=await review.then(()=>null,(x:unknown)=>x);
+  await drain(e);const reviews=e.registry.list().filter(r=>r.role==="review");
+  assert.equal(reviews.length,1);assert.equal(creates(e),2);assert.equal(e.queue.get(q.id)!.taskId,reviews[0]!.id);
+  assert.ok(refused instanceof TaskError&&refused.code==="queued_start_started"&&refused.message.includes(`Waiting request ${q.id} already started as ${reviews[0]!.id}.`)&&/No second task was started/.test(refused.message));
+  // Asked for after that: the owner wants another review, and it starts.
+  const another=(await e.service.launchTask(await e.service.reviewInput(parent.id),5000)).task;assert.equal(another.role,"review");assert.equal(e.registry.list().filter(r=>r.role==="review").length,2);}
+});
+test("a direct review marks its waiting equivalent started; the drain starts no second review",async t=>{
+ const e=setup();t.after(()=>e.dispose());e.boat.limitsValue.maxActiveSandboxes=10;
+ const parent=(await e.service.launchTask({...input,provider:"claude"},5000)).task;e.registry.update(parent.id,{status:"idle",finishedAt:new Date().toISOString()});
+ const q=await e.queued(await e.service.reviewInput(parent.id));const other=await e.queued({title:"Header spacing",brief:"Tighten the header spacing."});e.setUsage(quotas(10,10));
+ const review=(await e.service.launchTask(await e.service.reviewInput(parent.id),5000)).task;assert.equal(e.queue.get(other.id)!.state,"waiting");
+ // Its card says so at once, not only at the next drain.
+ assert.equal(e.queue.get(q.id)!.state,"started");
+ await drain(e);assert.equal(e.registry.list().filter(r=>r.role==="review").length,1);assert.equal(e.queue.get(other.id)!.state,"started");assert.equal(creates(e),3);
+ const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.equal(receipt.taskId,review.id);assert.equal(receipt.startedElsewhere,true);assert.match(receipt.message,new RegExp(`^Started as ${review.id} on (Codex|Claude)\\.$`));
 });
 test("a named replacement that has to wait replaces the request; naming another chat's or a started request is refused",async t=>{
  const e=setup();t.after(()=>e.dispose());const q=await e.queued();
