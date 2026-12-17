@@ -48,6 +48,7 @@
 // access on the Mac unless the command names them explicitly.
 import type { OwnerApproval } from "../../contract-team.ts";
 import type { ConsentSubject } from "../../contract-consent.ts";
+import { checkLabel } from "../auto-checks.ts";
 import { autoProjectFor } from "../auto-ship.ts";
 import { describeClose } from "../close-outcome.ts";
 import { chiefAffirmative, normalizeIntent, type NamedProject, type ShipItem } from "../owner-intent.ts";
@@ -457,7 +458,7 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
       const consent = chiefConsent(said, { kind: "checks", projectId: now.projectId, proposalId: now.id, hash: now.hash });
       const saved = proposals.approve(now.id, now.hash, consent);
       runtime.changed();
-      const what = saved.checks?.length ? saved.checks.map((check) => check.name).join(", ") : "the approved commit's package.json scripts";
+      const what = saved.checks?.length ? saved.checks.map(checkLabel).join(", ") : "the approved commit's package.json scripts";
       return done([item("checks applied", `${saved.name}'s ships the plugin checks itself now run ${what}`, consent.id)]);
     } catch (error) {
       return done([item("not done", message(error))]);

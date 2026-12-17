@@ -751,6 +751,66 @@ test("re-review: a ship across repos that lands in one and fails in the next log
   assert.match(e.store.latestEvent("t_both", "shipped-partly")?.text ?? "", /^Shipped 2 commits to main \(abcdef1\) before it stopped/);
 });
 
+test("checks per repo: a task across two repos ships when one has no package.json (the audit says no checks are defined there); the project's checks run only in the repo they name", async (t) => {
+  const e = await setup(t);
+  const DOCS = "/home/user/work/docs";
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/docs", baseBranch: "main" }], delivery: "push" });
+  // The sandbox: both heads; and each repo's part of the check run as the script asks for it: the project's checks
+  // it names there, else package.json's (acme/web has one, acme/docs has none).
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) return { exitCode: 0, stdout: `BOAT_HEAD 0 ${HEAD_A} ${BASE_1} boat/sticky 2\nBOAT_HEAD 1 ${HEAD_B} ${BASE_2} boat/sticky 1\n`, stderr: "" };
+    if (!script.includes("BOAT_CHECKS_DONE")) return previous(script);
+    const parts = [0, 1].map((i) => {
+      const own = new RegExp(`^echo "BOAT_CHECK_REQUIRED ${i} ([^"$]+)"$`, "m").exec(script)?.[1];
+      if (own) return `BOAT_CHECK_REQUIRED ${i} ${own}\n${own.split(" ").map((name) => `BOAT_CHECK ${i} ${name} 0`).join("\n")}`;
+      return i === 0 ? "BOAT_CHECK_REQUIRED 0 test\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck none\nBOAT_CHECK 0 build none" : "BOAT_CHECK_NONE_DEFINED 1";
+    });
+    return { exitCode: 0, stdout: `${parts.join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  const both = async (id: string, reviewId: string) => {
+    await e.task(id, { extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: DOCS }] });
+    e.store.insert({ ...e.store.get(id)!, id: reviewId, role: "review", parentTaskId: id, status: "done", title: "Review" });
+    e.store.addEvent(id, "review-head", JSON.stringify({ reviewId, heads: [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }, { path: DOCS, head: HEAD_B, base: BASE_2, branch: "boat/sticky", commits: 1 }], reason: null, checks: {} }));
+    e.store.addEvent(id, "review", `Review ${reviewId}: approve`);
+  };
+  await e.enable();
+  // The repro: the second repo has no package.json. It ships, and the audit says so for that repo.
+  await both("t_both", "t_rev_both");
+  await e.ship("t_both");
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets.map((target) => target.path), [PATH, DOCS]);
+  const run = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
+  assert.ok(run.includes(`'${HEAD_A}'`) && run.includes(`'${HEAD_B}'`), "each repo at its reviewed head");
+  const shipped = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.ok(shipped.length > 0);
+  for (const entry of shipped)
+    assert.deepEqual(entry.checks, [
+      { name: "web:test", state: "pass (exit 0)" },
+      { name: "web:typecheck", state: "none" },
+      { name: "web:build", state: "none" },
+      { name: "docs", state: "no checks defined for acme/docs" },
+    ]);
+  // The owner's checks for acme/docs: they run there, and only there; acme/web still runs its package.json's.
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [{ name: "lint", command: "make lint", repo: "acme/docs" }] });
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off", "a change of the checks turns it off");
+  assert.match(e.notices.at(-1)!.body, /lint in acme\/docs \(make lint\); in a repo they don't name, the approved commit's package\.json scripts \(none without one\)/);
+  await sleep(2);
+  const on = await e.enable();
+  assert.deepEqual(on.policy?.checks, [{ name: "lint", command: "make lint", repo: "acme/docs" }], "the policy covers where each runs");
+  await both("t_lint", "t_rev_lint");
+  await e.ship("t_lint");
+  const scoped = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
+  assert.ok(scoped.indexOf("bash -c 'make lint'") > scoped.indexOf(`T='${DOCS}'`), "in acme/docs' checkout");
+  assert.equal(scoped.match(/bash -c 'make lint'/g)?.length, 1, "once");
+  assert.ok(scoped.indexOf("npm run --silent") > scoped.indexOf(`T='${PATH}'`) && scoped.indexOf("npm run --silent") < scoped.indexOf(`T='${DOCS}'`), "package.json's in acme/web's");
+  assert.deepEqual(e.autoShip.log.list({ kinds: ["shipped"] })[0]?.checks, [
+    { name: "web:test", state: "pass (exit 0)" },
+    { name: "web:typecheck", state: "none" },
+    { name: "web:build", state: "none" },
+    { name: "docs:lint", state: "pass (exit 0)" },
+  ]);
+});
+
 test("Undo is the owner's tap: a revert commit on the base, fast-forward only, else a revert pull request; never forced, never deleted", async (t) => {
   const e = await setup(t);
   await e.enable();

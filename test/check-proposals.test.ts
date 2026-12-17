@@ -16,6 +16,8 @@ import { TaskStore } from "../src/store.ts";
 
 const UNIT = { name: "unit", command: "pnpm test:unit" };
 const E2E = { name: "e2e", command: "pnpm e2e --grep 'tag pill'" };
+/** A check as a proposal holds it: in the repo it names, else the project's first. */
+const inRepo = (check: { name: string; command: string }, repo = "acme/web") => ({ ...check, repo });
 
 function setup() {
   const db = new DatabaseSync(":memory:");
@@ -55,21 +57,23 @@ test("anyone proposes checks; nothing changes, and the owner hears of it with it
   assert.equal(e.projects.get("web")?.checks, undefined, "nothing changes");
   assert.deepEqual(e.proposals.pending("web"), proposal);
   // Its id: c_ and the start of the hash of its project and exact commands.
-  assert.equal(proposal.hash, proposalHash("web", [UNIT, E2E]));
+  assert.equal(proposal.hash, proposalHash("web", [inRepo(UNIT), inRepo(E2E)]));
+  // Each check runs in the repo it names: none named, the project's first.
+  assert.deepEqual(proposal.checks, [inRepo(UNIT), inRepo(E2E)]);
   assert.equal(proposal.id, `c_${proposal.hash.slice(0, 6)}`);
   assert.match(proposal.id, PROPOSAL_ID);
   assert.deepEqual(e.proposals.get(proposal.id.toUpperCase()), proposal, "named in any case");
   // In the chief's chat: its id, the exact commands in a block, what it runs now, and the words that apply it.
   assert.equal(e.told.length, 1);
   assert.match(e.told[0]!, new RegExp(`^\\[boat\\] Checks proposed for Web app \\(web\\), waiting for the owner's approval: proposal ${proposal.id}\\.`));
-  assert.ok(e.told[0]!.includes("```\nunit: pnpm test:unit\ne2e: pnpm e2e --grep 'tag pill'\n```"), e.told[0]);
+  assert.ok(e.told[0]!.includes("```\nunit in acme/web: pnpm test:unit\ne2e in acme/web: pnpm e2e --grep 'tag pill'\n```"), e.told[0]);
   assert.match(e.told[0]!, /Its checks now: the approved commit's package\.json scripts\./);
   assert.ok(e.told[0]!.includes(`with their own message here naming this proposal: "Approve checks ${proposal.id}"`));
   assert.match(e.told[0]!, /A project name alone never approves checks, and a proposal changed since has another id/);
   await tick();
   assert.deepEqual(e.notices.at(-1), {
     title: `Checks proposed for Web app (${proposal.id})`,
-    body: `unit (pnpm test:unit), e2e (pnpm e2e --grep 'tag pill'). Nothing changes until you tell Nora "Approve checks ${proposal.id}".`,
+    body: `unit in acme/web (pnpm test:unit), e2e in acme/web (pnpm e2e --grep 'tag pill'). Nothing changes until you tell Nora "Approve checks ${proposal.id}".`,
   });
   // A command with a run of backticks gets a longer fence; with Team off, the notice names the chief's chat.
   assert.equal(fenced(["a: echo ``x``"]), "```\na: echo ``x``\n```");
@@ -77,9 +81,9 @@ test("anyone proposes checks; nothing changes, and the owner hears of it with it
   e.team.chief = null;
   const off = await e.proposals.propose("web", [{ name: "unit", command: "echo `date`" }], null);
   await tick();
-  assert.equal(e.notices.at(-1)!.body, `unit (echo \`date\`). Nothing changes until you say "Approve checks ${off.id}" in the chief's chat (Team).`);
+  assert.equal(e.notices.at(-1)!.body, `unit in acme/web (echo \`date\`). Nothing changes until you say "Approve checks ${off.id}" in the chief's chat (Team).`);
   // The view the tray and Your move show: its id, the commands, and what they replace.
-  assert.deepEqual(checkProposalViews({ checkProposals: e.proposals, projects: e.projects }).map((view) => [view.id, view.projectName, view.checks, view.current]), [[off.id, "Web app", [{ name: "unit", command: "echo `date`" }], []]]);
+  assert.deepEqual(checkProposalViews({ checkProposals: e.proposals, projects: e.projects }).map((view) => [view.id, view.projectName, view.checks, view.current]), [[off.id, "Web app", [{ name: "unit", command: "echo `date`", repo: "acme/web" }], []]]);
   // Refused: the same checks it has, malformed ones, a project that isn't there.
   const unit = await e.proposals.propose("web", [UNIT], null);
   e.proposals.approve(unit.id, unit.hash, words(subjectOf(unit)));
@@ -129,12 +133,12 @@ test("only the owner's own words in the chief's chat, minted for exactly that pr
   assert.throws(() => e.proposals.approve(proposal.id, proposal.hash, words({ ...subjectOf(proposal), projectId: "billing" })), /This approval was for something else/);
   // An id or hash that isn't the one waiting.
   assert.throws(() => e.proposals.approve("c_000000", proposal.hash, words(subjectOf(proposal))), /no proposal c_000000 is waiting/);
-  assert.throws(() => e.proposals.approve(proposal.id, proposalHash("web", [UNIT]), words(subjectOf(proposal))), /no proposal .* is waiting/);
+  assert.throws(() => e.proposals.approve(proposal.id, proposalHash("web", [inRepo(UNIT)]), words(subjectOf(proposal))), /no proposal .* is waiting/);
   assert.equal(e.projects.get("web")?.checks, undefined);
   // Their words, minted for it: exactly it, once.
   const consent = words(subjectOf(proposal));
   const saved = e.proposals.approve(proposal.id, proposal.hash, consent);
-  assert.deepEqual([saved.checks, e.projects.get("web")?.checks, e.proposals.pending("web")], [[UNIT, E2E], [UNIT, E2E], null]);
+  assert.deepEqual([saved.checks, e.projects.get("web")?.checks, e.proposals.pending("web")], [[inRepo(UNIT), inRepo(E2E)], [inRepo(UNIT), inRepo(E2E)], null]);
   assert.ok(e.projects.get("web")?.checksAt);
   assert.throws(() => e.proposals.approve(proposal.id, proposal.hash, consent), /no proposal .* is waiting/);
   // Back to package.json's, likewise.
@@ -179,4 +183,36 @@ test("a proposal for a project that's gone, made before it was added again, or w
   const other = proposalHash("web", [{ name: "unit", command: "true" }]);
   write({ ...fresh, checks: [{ name: "unit", command: "true" }], hash: other });
   assert.equal(e.proposals.pending("web"), null, "its id was shown for other commands");
+});
+
+test("each check names the repo it runs in: the first one unless it says another of the project's; the mapping is part of its id and what the owner approves", async () => {
+  const e = setup();
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "Acme/Docs", baseBranch: "main" }], delivery: "push" });
+  // Unnamed: the project's first repo, never every repo.
+  const first = await e.proposals.propose("web", [UNIT], null);
+  assert.deepEqual(first.checks, [inRepo(UNIT)]);
+  // Named: that repo, whatever its case, stored as one spelling.
+  const docs = await e.proposals.propose("web", [{ ...UNIT, repo: "ACME/docs" }], null);
+  assert.deepEqual(docs.checks, [inRepo(UNIT, "acme/docs")]);
+  // The same commands in another repo: another hash and id, so words naming the first never apply it.
+  assert.notEqual(docs.hash, first.hash);
+  assert.notEqual(docs.id, first.id);
+  assert.notEqual(proposalHash("web", [inRepo(UNIT)]), proposalHash("web", [inRepo(UNIT, "acme/docs")]));
+  assert.notEqual(proposalHash("web", [inRepo(UNIT)]), proposalHash("web", [UNIT]), "a check for every repo (approved before checks named theirs) isn't one for the first");
+  assert.throws(() => e.proposals.approve(docs.id, first.hash, words(subjectOf(first))), /no proposal .* is waiting/);
+  assert.throws(() => e.proposals.approve(docs.id, docs.hash, words(subjectOf(first))), /This approval was for something else/);
+  // The owner hears where each runs.
+  assert.ok(e.told.at(-1)!.includes("```\nunit in acme/docs: pnpm test:unit\n```"), e.told.at(-1));
+  // A repo that isn't the project's, or isn't a repo, is refused; nothing waits for it.
+  await assert.rejects(e.proposals.propose("web", [{ ...UNIT, repo: "acme/billing" }], null), /acme\/billing isn't one of Web app's repos \(acme\/web, Acme\/Docs\)/);
+  await assert.rejects(e.proposals.propose("web", [{ ...UNIT, repo: "not a repo" }], null));
+  assert.equal(e.proposals.pending("web")?.id, docs.id);
+  // Applied: the project's checks name their repos, and the same mapping again is nothing to propose.
+  const project = e.proposals.approve(docs.id, docs.hash, words(subjectOf(docs)));
+  assert.deepEqual(project.checks, [inRepo(UNIT, "acme/docs")]);
+  await assert.rejects(e.proposals.propose("web", [{ ...UNIT, repo: "acme/docs" }], null), /Those are already Web app's checks/);
+  // Moving it to the first repo is a change, with its own id.
+  const moved = await e.proposals.propose("web", [UNIT], null);
+  assert.equal(moved.id, first.id, "the same content keeps its id");
+  assert.deepEqual(checkProposalViews({ checkProposals: e.proposals, projects: e.projects }).map((view) => [view.checks, view.current]), [[[inRepo(UNIT)], [inRepo(UNIT, "acme/docs")]]]);
 });

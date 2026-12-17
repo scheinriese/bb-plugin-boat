@@ -1896,17 +1896,19 @@ export function buildCli(runtime: Runtime) {
 
 function projectLine(project: BoatProject): string {
   const repos = project.repos.map((entry) => `${entry.repo}@${entry.baseBranch}`).join(" + ");
-  return `${project.id}  ${project.name}  ${repos}  env ${project.environment ?? "default"}${project.snapshot ? `  snapshot ${project.snapshot}` : ""}${project.protocolPath ? `  protocol ${project.protocolPath}` : ""}  ${project.workerMode === "boat" ? "tasks in boat only" : "tasks as chats allowed"}  ${project.delivery === "push" ? "ships after approval" : "draft PRs"}${project.machineType ? `  ${SIZE_SPECS[project.machineType].label.toLowerCase()} sandboxes` : ""}${project.protectedBranches.length > 0 ? `  protects ${project.protectedBranches.join(", ")}` : ""}${project.instructions ? "  has instructions" : ""}${project.neverPaidClaude ? "  never continues on paid Claude" : ""}${project.checks?.length ? `  checks ${project.checks.map((check) => `${check.name}=${check.command}`).join("; ")}` : ""}`;
+  return `${project.id}  ${project.name}  ${repos}  env ${project.environment ?? "default"}${project.snapshot ? `  snapshot ${project.snapshot}` : ""}${project.protocolPath ? `  protocol ${project.protocolPath}` : ""}  ${project.workerMode === "boat" ? "tasks in boat only" : "tasks as chats allowed"}  ${project.delivery === "push" ? "ships after approval" : "draft PRs"}${project.machineType ? `  ${SIZE_SPECS[project.machineType].label.toLowerCase()} sandboxes` : ""}${project.protectedBranches.length > 0 ? `  protects ${project.protectedBranches.join(", ")}` : ""}${project.instructions ? "  has instructions" : ""}${project.neverPaidClaude ? "  never continues on paid Claude" : ""}${project.checks?.length ? `  checks ${project.checks.map((check) => `${check.name}${check.repo ? `@${check.repo}` : ""}=${check.command}`).join("; ")}` : ""}`;
 }
 
 const CHECK_OPTION =
-  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout; repeat it, in order. Replaces the approved commit's package.json scripts (test, typecheck, build). Nothing changes until the owner's own words in the chief's chat name the proposal's id (\"Approve checks c_…\", shown when it's proposed). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
+  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout of the project's first repo, or name@owner/repo=command for another of its repos; repeat it, in order. In each repo it replaces the approved commit's package.json scripts (test, typecheck, build); a repo with neither runs none. Nothing changes until the owner's own words in the chief's chat name the proposal's id (\"Approve checks c_…\", shown when it's proposed). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
 
 /**
- * --check name=command (repeated, in order), or --check none: the checks to
- * propose for the project, or back to the approved commit's package.json
- * scripts; undefined when not given. A proposal changes nothing by itself:
- * only the owner's approval of it applies it (src/check-proposals.ts).
+ * --check name=command or name@owner/repo=command (repeated, in order), or
+ * --check none: the checks to propose for the project (each in the repo it
+ * names, else the project's first: CheckProposals.propose), or back to the
+ * approved commit's package.json scripts; undefined when not given. A
+ * proposal changes nothing by itself: only the owner's approval of it
+ * applies it (src/check-proposals.ts).
  */
 function projectChecksArg(values: readonly string[] | undefined): ProjectCheck[] | undefined {
   if (values === undefined || values.length === 0) return undefined;
@@ -1917,7 +1919,11 @@ function projectChecksArg(values: readonly string[] | undefined): ProjectCheck[]
   const checks = values.map((value) => {
     const at = value.indexOf("=");
     if (at <= 0) throw new PluginCliError(`"${value}" needs a name and a command, like unit="npm run test:unit".`, { code: "invalid_value" });
-    return { name: value.slice(0, at).trim(), command: value.slice(at + 1).trim() };
+    // A check's name has no @: what follows one is the repo it runs in (name@owner/repo=command).
+    const [name, ...repo] = value.slice(0, at).split("@");
+    if (repo.length > 1 || repo[0]?.trim() === "")
+      throw new PluginCliError(`"${value.slice(0, at)}" needs a name and one repo, like unit@acme/web="npm run test:unit".`, { code: "invalid_value" });
+    return { name: name!.trim(), command: value.slice(at + 1).trim(), ...(repo.length === 1 ? { repo: repo[0]!.trim() } : {}) };
   });
   const parsed = projectChecksSchema.safeParse(checks);
   if (!parsed.success) throw new PluginCliError(parsed.error.issues[0]?.message ?? "Those checks aren't valid.", { code: "invalid_value" });

@@ -1,9 +1,12 @@
 // A project's own checks (src/auto-checks.ts) change only when the owner
 // approves a proposal in their own words in the chief's chat (docs/team/SPEC.md
 // §5.12, §5.13). Anyone may propose checks for a project, an agent with bb's
-// CLI included (`bb boat project set <id> --check name=command`). A proposal
-// is named by an id from the hash of its project and exact commands
-// (`c_3f9a2b`), and each id names one content, ever: a different content whose
+// CLI included (`bb boat project set <id> --check name=command`, or
+// `name@owner/repo=command` for another of its repos). Each check in a
+// proposal names the repo it runs in (the project's first repo unless it
+// says another). A proposal is named by an id from the hash of its project
+// and exact commands and repos (`c_3f9a2b`), and each id names one content,
+// ever: a different content whose
 // short id was already shown gets a longer one, so an edit or a replacement
 // always has an id the owner hasn't seen. It waits, with that id and its exact
 // commands, in Your move and the tray (to read, nothing to tap), in a message
@@ -16,9 +19,10 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { CheckProposalView } from "../contract-auto.ts";
-import { sameChecks, type OwnerConsent } from "../contract-consent.ts";
+import { checkEntry, sameChecks, type OwnerConsent } from "../contract-consent.ts";
+import { checkLabel } from "./auto-checks.ts";
 import { assertOwnerConsent } from "./owner-consent.ts";
-import { projectChecksSchema, projectInput, type BoatProject, type ProjectCheck, type ProjectStore } from "./projects.ts";
+import { checksInRepos, projectChecksSchema, projectInput, type BoatProject, type ProjectCheck, type ProjectStore } from "./projects.ts";
 import { TaskError } from "./service.ts";
 
 /** A proposal's id as the owner says it: `c_` and hex digits (6, or more when a shorter one was taken). */
@@ -35,9 +39,9 @@ export interface CheckProposal {
   /** `c_` and the start of `hash`: what the owner's words name. It names this content and no other, ever. */
   id: string;
   projectId: string;
-  /** The checks it sets, in order; none: back to the approved commit's package.json scripts. */
+  /** The checks it sets, in order, each with the repo it runs in; none: back to the approved commit's package.json scripts. */
   checks: ProjectCheck[];
-  /** sha256 of the project's id and these checks. */
+  /** sha256 of the project's id and these checks (names, commands and repos). */
   hash: string;
   /** The chat a CLI call came from, as bb forwarded it (null: none). */
   fromThreadId: string | null;
@@ -45,14 +49,14 @@ export interface CheckProposal {
   at: string;
 }
 
-/** What a proposal's id comes from: its project and its checks, names and commands in order. */
+/** What a proposal's id comes from: its project and its checks, names, commands and repos in order (checkEntry). */
 export function proposalHash(projectId: string, checks: readonly ProjectCheck[]): string {
-  return createHash("sha256").update(JSON.stringify([projectId, checks.map(({ name, command }) => [name, command])])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([projectId, checks.map(checkEntry)])).digest("hex");
 }
 
-/** Checks as plain lines, `name: command`, exactly as they'd run. */
+/** Checks as plain lines, `name in owner/repo: command`, exactly as they'd run. */
 export function checkLines(checks: readonly ProjectCheck[]): string[] {
-  return checks.map(({ name, command }) => `${name}: ${command}`);
+  return checks.map((check) => `${checkLabel(check)}: ${check.command}`);
 }
 
 /** A fenced block for text that may hold backticks: longer than any run of them inside. */
@@ -71,7 +75,7 @@ export function checkProposalViews(runtime: { checkProposals?: CheckProposals; p
   return (runtime.checkProposals?.list() ?? []).flatMap((proposal) => {
     const project = runtime.projects?.get(proposal.projectId) ?? null;
     if (project === null) return [];
-    const plain = (checks: readonly ProjectCheck[]) => checks.map(({ name, command }) => ({ name, command }));
+    const plain = (checks: readonly ProjectCheck[]) => checks.map(({ name, command, repo }) => ({ name, command, ...(repo !== undefined ? { repo } : {}) }));
     return [{ id: proposal.id, projectId: project.id, projectName: project.name, checks: plain(proposal.checks), current: plain(project.checks ?? []), hash: proposal.hash, at: proposal.at }];
   });
 }
@@ -98,7 +102,7 @@ const ID_PREFIX = "checks-proposal-id:";
 
 /** Checks for a notice, each with its command, kept short. */
 function short(checks: readonly ProjectCheck[]): string {
-  const text = checks.length ? checks.map(({ name, command }) => `${name} (${command.length > 60 ? `${command.slice(0, 59)}…` : command})`).join(", ") : "back to package.json's scripts";
+  const text = checks.length ? checks.map((check) => `${checkLabel(check)} (${check.command.length > 60 ? `${check.command.slice(0, 59)}…` : check.command})`).join(", ") : "back to package.json's scripts";
   return text.length > 240 ? `${text.slice(0, 239)}…` : text;
 }
 type Row = Record<string, unknown>;
@@ -146,14 +150,22 @@ export class CheckProposals {
   }
 
   /**
-   * Propose these checks for the project ([]: back to package.json's).
-   * Anyone may; it replaces one waiting, and the owner hears of it with its
-   * id and the exact commands. Nothing changes until their words name it.
+   * Propose these checks for the project ([]: back to package.json's), each
+   * in the repo it names or else the project's first (checksInRepos), so the
+   * proposal and its id always say where each one runs. Anyone may; it
+   * replaces one waiting, and the owner hears of it with its id and the
+   * exact commands and repos. Nothing changes until their words name it.
    */
   async propose(projectId: string, checks: readonly ProjectCheck[], fromThreadId: string | null): Promise<CheckProposal> {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
-    const parsed = projectChecksSchema.parse(checks);
+    const valid = projectChecksSchema.parse(checks);
+    let parsed: ProjectCheck[];
+    try {
+      parsed = checksInRepos(project, valid);
+    } catch (error) {
+      throw new TaskError(error instanceof Error ? error.message : String(error), "invalid_value");
+    }
     if (sameChecks(parsed, project.checks)) throw new TaskError(`Those are already ${project.name}'s checks: nothing to propose.`, "invalid_value");
     const hash = proposalHash(projectId, parsed);
     const proposal: CheckProposal = { id: this.claim(hash), projectId, checks: parsed, hash, fromThreadId, at: new Date().toISOString() };

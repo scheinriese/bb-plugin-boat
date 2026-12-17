@@ -6,7 +6,7 @@ import { assertBranch, invalidBranchNames, normalizeRepo, parseBranchList } from
 import { DEFAULT_PROTECTED_BRANCHES } from "./sandbox-repos.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
 import { autoPolicySchema, covers, inScope, sameChecks, type AutoPolicy } from "../contract-consent.ts";
-import { CHECK_NAME, MAX_CHECK_COMMAND, MAX_PROJECT_CHECKS, type ProjectCheck } from "./auto-checks.ts";
+import { CHECK_NAME, CHECK_REPO, MAX_CHECK_COMMAND, MAX_PROJECT_CHECKS, type ProjectCheck } from "./auto-checks.ts";
 
 /** Longest project instructions (they go into every brief of the project's tasks). */
 export const MAX_PROJECT_INSTRUCTIONS = 10_000;
@@ -47,10 +47,12 @@ export type ProjectInput = z.infer<typeof projectInputSchema>;
 
 /**
  * A project's own checks (src/auto-checks.ts), in order: the plugin runs them
- * instead of the approved commit's package.json scripts before a ship it
- * checks itself. Only the owner sets them (`bb boat project add|set --check`
- * from their own terminal, or their backup): no project input carries them,
- * so saveProject, agent tools and the settings form can't.
+ * in the checkout of the repo each names, instead of the approved commit's
+ * package.json scripts there, before a ship it checks itself. Only the owner
+ * applies them (a proposal they approve, src/check-proposals.ts): no project
+ * input carries them, so saveProject, agent tools and the settings form
+ * can't. A check without a repo (approved before checks named theirs) runs
+ * in every repo; a proposal always names one (checksInRepos).
  */
 export const projectChecksSchema = z
   .array(
@@ -62,11 +64,28 @@ export const projectChecksSchema = z
         .min(1, "Give each check a command.")
         .max(MAX_CHECK_COMMAND, `A check's command has at most ${MAX_CHECK_COMMAND} characters.`)
         .refine((command) => !/[\r\n\0]/.test(command), "A check's command is one line."),
+      repo: z.string().trim().toLowerCase().regex(CHECK_REPO, "Name a check's repo as owner/name, like acme/web.").optional(),
     }),
   )
   .max(MAX_PROJECT_CHECKS, `A project has at most ${MAX_PROJECT_CHECKS} checks.`)
   .refine((checks) => new Set(checks.map(({ name }) => name)).size === checks.length, "Each check needs its own name.");
 export type { ProjectCheck };
+
+/**
+ * Checks as a proposal for this project holds them: each in the repo it
+ * names, which must be one of the project's, or else in its first repo (the
+ * main one), never every repo. Throws naming the repos it may use.
+ */
+export function checksInRepos(project: Pick<BoatProject, "name" | "repos">, checks: readonly ProjectCheck[]): ProjectCheck[] {
+  const first = project.repos[0]?.repo.toLowerCase();
+  if (first === undefined) throw new Error(`${project.name} has no repo to run checks in.`);
+  return checks.map((check) => {
+    const repo = (check.repo ?? first).toLowerCase();
+    if (!project.repos.some((entry) => entry.repo.toLowerCase() === repo))
+      throw new Error(`${check.repo} isn't one of ${project.name}'s repos (${project.repos.map((entry) => entry.repo).join(", ")}).`);
+    return { name: check.name, command: check.command, repo };
+  });
+}
 
 export interface ProjectRepo {
   /** owner/name */

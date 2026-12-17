@@ -5,10 +5,13 @@
 // its CLI, so no tap here applies them.
 import type { CheckProposalView } from "../contract-auto";
 
+/** A check as the owner reads it: its name, and the repo it runs in when it names one. */
+export const checkLabelText = (check: { name: string; repo?: string }) => (check.repo === undefined ? check.name : `${check.name} in ${check.repo}`);
+
 /** What a proposal replaces, in one line. */
 export function checksNowText(proposal: CheckProposalView): string {
   return proposal.current.length
-    ? `It runs now: ${proposal.current.map((check) => `${check.name} (${check.command})`).join(", ")}.`
+    ? `It runs now: ${proposal.current.map((check) => `${checkLabelText(check)} (${check.command})`).join(", ")}.`
     : "It runs now: the approved commit's package.json scripts.";
 }
 
@@ -29,12 +32,13 @@ export function CheckProposalLines({ proposal, chief }: { proposal: CheckProposa
           {proposal.checks.map((check) => (
             <li key={check.name}>
               <span className="team-check-name">{check.name}</span>
+              {check.repo ? <span className="team-check-repo">in {check.repo}</span> : null}
               <code>{check.command}</code>
             </li>
           ))}
         </ol>
       ) : (
-        <p className="team-notice">Back to the approved commit's package.json scripts (test, typecheck, build).</p>
+        <p className="team-notice">Back to the approved commit's package.json scripts (test, typecheck, build), in each repo with one.</p>
       )}
       <p className="team-notice">{checksNowText(proposal)}</p>
       <p className="team-notice team-checks-approve">

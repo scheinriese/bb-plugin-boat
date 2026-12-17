@@ -24,7 +24,7 @@ import { covers, policyScope, sameChecks, type AutoPolicy, type ConsentSubject, 
 import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
-import { checksHash, checkStates, type CheckRun, type ProjectCheck } from "./auto-checks.ts";
+import { checkLabel, checksHash, checkStates, type CheckRun, type CheckTarget, type ProjectCheck } from "./auto-checks.ts";
 import { affirmative, chiefAffirmative } from "./owner-intent.ts";
 import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
@@ -303,7 +303,7 @@ export class AutoShip {
       pausedAt: null,
       landing: landing(project),
       // The checks it ships on: the project's own as they are now, or (absent) each commit's package.json scripts.
-      ...(project.checks?.length ? { checks: project.checks.map(({ name, command }) => ({ name, command })) } : {}),
+      ...(project.checks?.length ? { checks: project.checks.map(({ name, command, repo }) => ({ name, command, ...(repo !== undefined ? { repo } : {}) })) } : {}),
     };
     const saved = this.deps.projects.setAutoPolicy(projectId, policy);
     this.log.add({ projectId, kind, by: from.source === "chief-chat" ? "chief" : "chat", policyId: policy.id, ref: from.ref, detail: `“${from.quote.slice(0, 200)}”` });
@@ -631,7 +631,7 @@ export class AutoShip {
         try {
           await verify(current, live);
           // The checks, run by the plugin at exactly the commits it will push: the project's own the policy covers, or package.json's.
-          const checked = await this.deps.service.runChecks(current, review.heads.map((repo) => ({ path: repo.path, head: repo.head })), policy.checks ?? null, own.signal);
+          const checked = await this.deps.service.runChecks(current, checkTargets(current, review.heads), policy.checks ?? null, own.signal);
           live();
           runs = checked.runs;
           if (!checked.ok) {
@@ -847,7 +847,7 @@ export class AutoShip {
         };
         await verify();
         // The checks, run by the plugin at exactly the commits it will push: the ones the owner's OK covers.
-        const checked = await this.deps.service.runChecks(current, bound.heads.map((repo) => ({ path: repo.path, head: repo.head })), checksNow(current), signal);
+        const checked = await this.deps.service.runChecks(current, checkTargets(current, bound.heads), checksNow(current), signal);
         // A change while they ran: what ran isn't what's covered now.
         checksNow(current);
         runs = checked.runs;
@@ -1068,15 +1068,25 @@ export function autoProjectFor(projects: readonly BoatProject[], task: Pick<Task
   return owners.find((entry) => entry.id === task.boatProject) ?? null;
 }
 
-/** A project's own checks for a notice: each name with its command, kept short. */
+/** A project's own checks for a notice: each name with its repo and command, kept short. */
 function describeChecks(checks: readonly ProjectCheck[]): string {
-  const text = checks.map(({ name, command }) => `${name} (${command.length > 80 ? `${command.slice(0, 79)}…` : command})`).join(", ");
+  const text = checks.map((check) => `${checkLabel(check)} (${check.command.length > 80 ? `${check.command.slice(0, 79)}…` : check.command})`).join(", ");
   return text.length > 300 ? `${text.slice(0, 299)}…` : text;
+}
+
+/**
+ * The checkouts a ship's checks run in: each reviewed head with the repo
+ * checked out there (the task's own, or one of its extra repos), so the
+ * project's checks that name a repo run only in its checkout.
+ */
+export function checkTargets(task: Pick<Task, "repo" | "repoPath" | "extraRepos">, heads: readonly Pick<RepoHead, "path" | "head">[]): CheckTarget[] {
+  return heads.map(({ path, head }) => ({ path, head, repo: path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === path)?.repo ?? null) }));
 }
 
 /** Which checks a project's ships run (those the plugin checks itself), for a notice. */
 function checksLine(checks: readonly ProjectCheck[] | null | undefined, now = false): string {
-  return `Its checks are ${now ? "now " : ""}${checks?.length ? `the project's own: ${describeChecks(checks)}` : "the approved commit's package.json scripts (test, typecheck, build)"}.`;
+  const scoped = checks?.some((check) => check.repo !== undefined) ? "; in a repo they don't name, the approved commit's package.json scripts (none without one)" : "";
+  return `Its checks are ${now ? "now " : ""}${checks?.length ? `the project's own: ${describeChecks(checks)}${scoped}` : "the approved commit's package.json scripts (test, typecheck, build)"}.`;
 }
 
 function undoBody(entry: AutoShipEntry): string {

@@ -114,7 +114,8 @@ export const autoShipRpcContract = defineRpcContract({
   undoAutoShip: { input: z.object({ entryId: z.string().min(1) }), output: autoShipEntrySchema },
 });
 
-const projectCheckSchema = z.object({ name: z.string(), command: z.string() });
+/** A project's own check: its name, its command, and the repo it runs in (absent: every repo, for checks approved before checks named theirs). */
+const projectCheckSchema = z.object({ name: z.string(), command: z.string(), repo: z.string().optional() });
 /**
  * A project's own checks as proposed, waiting for the owner's approval
  * (src/check-proposals.ts): what the tray and Your move show, to read. `id`

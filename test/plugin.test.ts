@@ -873,9 +873,10 @@ test("a project's own protected branches and instructions reach its tasks, and t
 test("review repro: an agent proposes checks with --check and can't apply them: no RPC, no tap, no hold; only the owner's words in the chief's chat do", async (t) => {
   const { harness } = await setup();
   t.after(() => harness.lifecycle.dispose());
-  const CHECKS = [{ name: "unit", command: "pnpm test:unit" }, { name: "e2e", command: "pnpm e2e --grep 'tag pill'" }];
+  // Each in the repo it runs in: none named, the project's first.
+  const CHECKS = [{ name: "unit", command: "pnpm test:unit", repo: "acme/web" }, { name: "e2e", command: "pnpm e2e --grep 'tag pill'", repo: "acme/web" }];
   const checksNow = async () => (JSON.parse((await harness.runCli(["project", "list", "--json"])).stdout) as { projects: { checks?: unknown }[] }).projects[0]!.checks;
-  type Proposal = { id: string; hash: string; checks: { name: string; command: string }[] };
+  type Proposal = { id: string; hash: string; checks: { name: string; command: string; repo?: string }[] };
   // From an agent's chat, as an orchestrator would: proposed, with its id, and nothing changes.
   const added = await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main", "--delivery", "push", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'", "--json"], { threadId: "thr_orch" });
   assert.equal(added.exitCode, 0, added.stderr);
@@ -899,10 +900,19 @@ test("review repro: an agent proposes checks with --check and can't apply them: 
   // What the CLI says: the id, the commands as they'd run, and the owner's words that apply them.
   await harness.runCli(["project", "set", "web-app", "--withdraw-checks"]);
   const text = await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'"]);
-  assert.match(text.stdout, /^Proposed checks for Web app as (c_[0-9a-f]{6,}), waiting for the owner's approval \(nothing changes until then\):\n {2}unit: pnpm test:unit\n {2}e2e: pnpm e2e --grep 'tag pill'\nThe owner applies them by saying "Approve checks \1" in the chief's chat\. A project's name alone doesn't, and a changed proposal has another id\.\n?$/);
+  assert.match(text.stdout, /^Proposed checks for Web app as (c_[0-9a-f]{6,}), waiting for the owner's approval \(nothing changes until then\):\n {2}unit in acme\/web: pnpm test:unit\n {2}e2e in acme\/web: pnpm e2e --grep 'tag pill'\nThe owner applies them by saying "Approve checks \1" in the chief's chat\. A project's name alone doesn't, and a changed proposal has another id\.\n?$/);
   // The same commands keep their id; other commands get another.
   const same = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'", "--json"])).stdout) as { proposal: Proposal }).proposal;
   assert.equal(same.id, first.proposal.id);
+  // Naming the first repo is the same proposal; another repo of the project's is another, with its own id.
+  const named = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit@acme/web=pnpm test:unit", "--check", "e2e@Acme/Web=pnpm e2e --grep 'tag pill'", "--json"])).stdout) as { proposal: Proposal }).proposal;
+  assert.equal(named.id, first.proposal.id);
+  await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main", "--repo", "acme/docs@main", "--delivery", "push"]);
+  const docs = await harness.runCli(["project", "set", "web-app", "--check", "unit@acme/docs=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'", "--json"]);
+  assert.equal(docs.exitCode, 0, docs.stderr);
+  const inDocs = (JSON.parse(docs.stdout) as { proposal: Proposal }).proposal;
+  assert.deepEqual(inDocs.checks, [{ ...CHECKS[0], repo: "acme/docs" }, CHECKS[1]]);
+  assert.notEqual(inDocs.id, first.proposal.id);
   const other = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit=true", "--json"], { threadId: "thr_orch" })).stdout) as { proposal: Proposal }).proposal;
   assert.notEqual(other.id, first.proposal.id);
   // Withdrawn by anyone: nothing changes.
@@ -922,6 +932,10 @@ test("review repro: an agent proposes checks with --check and can't apply them: 
     [["unit=  "], /Give each check a command/],
     [["unit=a", "unit=b"], /Each check needs its own name/],
     [["none", "unit=a"], /--check none clears the checks: give it alone/],
+    [["unit@acme/billing=a"], /acme\/billing isn't one of Web app's repos \(acme\/web, acme\/docs\)/],
+    [["unit@=a"], /"unit@" needs a name and one repo, like unit@acme\/web="npm run test:unit"/],
+    [["unit@acme/web@acme/docs=a"], /needs a name and one repo/],
+    [["unit@not a repo=a"], /Name a check's repo as owner\/name/],
   ] as [string[], RegExp][]) {
     const bad = await harness.runCli(["project", "set", "web-app", ...check.flatMap((value) => ["--check", value])]);
     assert.notEqual(bad.exitCode, 0, check.join(" "));

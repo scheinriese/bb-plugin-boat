@@ -1040,7 +1040,7 @@ test("review repro: checks apply only with the owner's words naming the proposal
   const approveChecks = (id: string, quote: string) => e.approve({ action: "checks", targets: [id], quote });
   // A lead proposes them: the chief's chat is told, with the id and the exact commands; nothing changes.
   const seen = await proposals.propose("web", [UNIT, E2E], LEAD);
-  assert.ok(e.told.some((note) => note.threadId === CHIEF && note.text.includes(`proposal ${seen.id}.`) && note.text.includes("```\nunit: pnpm test:unit\ne2e: pnpm e2e\n```")));
+  assert.ok(e.told.some((note) => note.threadId === CHIEF && note.text.includes(`proposal ${seen.id}.`) && note.text.includes("```\nunit in acme/web: pnpm test:unit\ne2e in acme/web: pnpm e2e\n```")));
   assert.equal(e.projects.get("web")?.checks, undefined);
   await sleep(2);
   // The repro: after the owner read that one, it's replaced (by the lead or anyone) before they write.
@@ -1109,9 +1109,9 @@ test("review repro: checks apply only with the owner's words naming the proposal
   await sleep(2);
   const messageId = e.says(CHIEF, `OK, please approve checks ${latest.id.toUpperCase()}, thanks`);
   const applied = await approveChecks(latest.id, `approve checks ${latest.id.toUpperCase()}`);
-  assert.deepEqual(applied.result?.items.map((item) => [item.outcome, item.detail]), [["checks applied", "Web app's ships the plugin checks itself now run unit, e2e"]], applied.text);
+  assert.deepEqual(applied.result?.items.map((item) => [item.outcome, item.detail]), [["checks applied", "Web app's ships the plugin checks itself now run unit in acme/web, e2e in acme/web"]], applied.text);
   assert.equal(applied.result?.messageId, messageId);
-  assert.deepEqual(e.projects.get("web")?.checks, [UNIT, E2E]);
+  assert.deepEqual(e.projects.get("web")?.checks, [UNIT, E2E].map((check) => ({ ...check, repo: "acme/web" })));
   assert.equal(proposals.pending("web"), null);
   const again = await approveChecks(latest.id, `approve checks ${latest.id.toUpperCase()}`);
   assert.deepEqual(again.result?.items.map((item) => item.outcome), ["not done"]);
