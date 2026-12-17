@@ -1863,12 +1863,22 @@ answers "Already shipping, started <time>" and starts nothing, and the
 overview's Ship opens no confirmation for it. One exception: when the
 owner's newer words in the chief's chat retired the approval a ship runs
 under, it can't land, so the chief's ship under their new OK stops it
-("the owner's newer OK … replaces it", not a failure) and goes ahead. A
-record left when the plugin starts (a few seconds after, so a reload's
-outgoing run can finish first) is a ship a restart cut off: its chat, Your
-move and the task's history say "interrupted … Ship again"; one cut off
-while pushing says some of it may have landed and to check the base
-first, or that it shipped, when the task's history says so. A failed row
+("the owner's newer OK … replaces it", not a failure) and goes ahead. The
+record is the lock: one row per task (its primary key), held by one run
+of the plugin (`instance`, a fresh id per run) and kept alive by that
+run's heartbeat (`beat`, every 10 seconds). A new ship claims the task
+with one `INSERT … ON CONFLICT DO NOTHING`, checked against the database,
+not the run's memory: a record another run still beats for (a reload's
+other half, which bb can have up at once, or a run that stopped moments
+ago) refuses it ("still on record from another run … Try again
+shortly"), so two runs never both ship a task. A record no run has beaten
+for in three beats is a ship a restart cut off: the run that takes it
+over (one `DELETE … RETURNING`, so only one does) reports it first, at
+its start or before a new ship of the task: its chat, Your move and the
+task's history say "interrupted … Ship again"; one cut off while pushing
+says some of it may have landed and to check the base first, or that it
+shipped, when the task's history says so. Records still beating at the
+start are looked at again until they end or go stale. A failed row
 in Your move is settled by a later ship of the task by any path.
 
 **Hard limits auto never overrides.**
