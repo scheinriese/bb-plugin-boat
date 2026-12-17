@@ -321,3 +321,26 @@ test("the chief's chat: auto-ship turns on for the projects the command names, o
   assert.deepEqual(projectList("web, billing and storefront", KNOWN)?.map((project) => project.id), ["web", "billing", "storefront"]);
   assert.equal(projectList("web and marketing", KNOWN), null);
 });
+
+test("the chief's chat: \"Approve checks for <project>\" names the project whose proposed checks it applies, and nothing else", () => {
+  const checks = (project: (typeof KNOWN)[number]): ChiefItem => ({ kind: "checks", project, known: KNOWN });
+  const web = KNOWN[1]!;
+  for (const message of ["Approve checks for Web app", "approve checks for web.", "OK, please approve the checks for Web app, thanks", "Approve the checks for the Web app project", "Accept the new checks for web", "Yes, approve checks on Web app"])
+    chiefYes(message, checks(web));
+  for (const [message, why] of [
+    ["Approve checks", /name the project/],
+    // "Proposed" reads as someone else's words: the owner names the project instead.
+    ["Approve the proposed checks for Web app", /.+/],
+    ["Approve checks for Billing", /it approves Billing's checks, not Web app's/],
+    ["Approve checks for Webshop", /a project Harbormaster doesn't know/],
+    ["Approve checks for Web app and Billing", /a project Harbormaster doesn't know/],
+    ["Approve checks for Web app tomorrow", /.+/],
+    ["Don't approve checks for Web app", /.+/],
+    ["Should I approve checks for Web app?", /.+/],
+    ['The lead said "approve checks for Web app"', /.+/],
+    ["> Approve checks for Web app", /.+/],
+    ["Approve k_0123456789abcdef", /name the project/],
+    ["Ship everything that's reviewed", /name the project/],
+  ] as [string, RegExp][])
+    chiefNo(message, checks(web), why);
+});

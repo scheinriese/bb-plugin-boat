@@ -176,7 +176,9 @@ export type ChiefItem =
    */
   | { kind: "answer"; askId: string; option: { id: string; label: string }; sole: boolean; actionClass: string | null }
   /** Turn auto-ship on for these projects, or every project ("all"). */
-  | { kind: "auto"; projects: readonly NamedProject[] | "all"; known: readonly NamedProject[] };
+  | { kind: "auto"; projects: readonly NamedProject[] | "all"; known: readonly NamedProject[] }
+  /** Apply the checks proposed for this project (src/check-proposals.ts): the command names it. */
+  | { kind: "checks"; project: NamedProject; known: readonly NamedProject[] };
 
 export type ChiefCheck = { ok: true; command: string } | { ok: false; reason: string };
 
@@ -217,6 +219,8 @@ const ASK_ANSWER = new RegExp(`^${OPENER}${PLEASE}(?:answer|reply to) (?:the )?(
 const ASK_CHOOSE = new RegExp(`^${OPENER}${PLEASE}(?:go with|choose|pick) (?<label>.+?) (?:for|on) (?:the )?(?:ask )?(?<id>${ASK_ID})${TAIL}$`, "i");
 const AUTO_EVERY = "(?:for|on|in|across) (?:all|every|each)(?: of)?(?: (?:the|my))? projects?|everywhere";
 const CHIEF_AUTO = new RegExp(`^${OPENER}${PLEASE}(?:${AUTO_COMMAND})(?: (?<every>${AUTO_EVERY})| (?:for|on|in) (?:the )?(?:projects? )?(?<names>.+?)(?: projects?)?)${AUTO_TAIL}${THANKS}$`);
+
+const CHECKS_APPROVE = new RegExp(`^${OPENER}${PLEASE}${APPROVE_VERB} (?:the )?(?:new )?checks (?:for|on|of) (?:the )?(?:project )?(?<project>.+?)(?: project)?${TAIL}$`, "i");
 
 const plain = (text: string) => normalizeIntent(text).toLowerCase().replace(/[.!]+$/, "").trim();
 const idsIn = (text: string, pattern: string) => [...text.matchAll(new RegExp(pattern, "gi"))].map((match) => match[0].toLowerCase());
@@ -312,6 +316,14 @@ export function chiefAffirmative(message: string, item: ChiefItem): ChiefCheck {
       if (item.projects === "all") return { ok: false, reason: `it names ${named.map((project) => project.name).join(", ")}, not every project` };
       const missing = item.projects.filter((project) => !named.some((other) => other.id === project.id));
       return missing.length ? { ok: false, reason: `it doesn't name ${missing.map((project) => project.name).join(", ")}` } : yes;
+    }
+    case "checks": {
+      const match = CHECKS_APPROVE.exec(bare);
+      if (!match) return { ok: false, reason: `the whole message must be the command and name the project, like "Approve checks for ${item.project.name}"` };
+      const project = oneProject(match.groups!.project!, item.known);
+      if (!project) return { ok: false, reason: `it names a project Harbormaster doesn't know (${match.groups!.project!.slice(0, 80)}); say its name or id exactly` };
+      if (project.id !== item.project.id) return { ok: false, reason: `it approves ${project.name}'s checks, not ${item.project.name}'s` };
+      return yes;
     }
   }
 }

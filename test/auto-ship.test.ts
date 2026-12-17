@@ -818,10 +818,20 @@ test("structural: only the owner's words in the orchestrator chat or the chief's
   // No project input takes auto.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /"auto"/, source.path);
-  // A project's own checks: no project input carries them, and no import names them in a save.
+  // A project's own checks: no project input carries them, and no import, CLI command or agent tool sets them.
+  // Only an approved proposal does (src/check-proposals.ts), with the owner's consent to exactly it, minted by
+  // the tap's UI handler or from their words in the chief's chat.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /checks/, source.path);
-  assert.deepEqual(callers(/\.save\([^;]*\{ checks/), ["src/cli.ts"]);
+  assert.deepEqual(callers(/\.save\([^;]*\{ checks/), ["src/check-proposals.ts"]);
+  // The owner's words apply at once (after the final gate); a tap only holds, and applies after its hold.
+  assert.deepEqual(callers(/proposals(?:\(\))?\.approve\(/), ["src/team/chief-consent.ts"]);
+  assert.deepEqual(callers(/proposals(?:\(\))?\.hold\(/), ["src/check-proposals-rpc.ts"]);
+  assert.deepEqual(callers(/kind: "checks", projectId/), ["src/check-proposals-rpc.ts", "src/check-proposals.ts", "src/team/chief-consent.ts"]);
+  const checksRpc = sources.find((source) => source.path === "src/check-proposals-rpc.ts")!.text;
+  assert.deepEqual([...checksRpc.matchAll(/ownerHandler\("(\w+)"/g)].map((match) => match[1]), ["approveChecks"]);
+  assert.match(checksRpc, /owner\.consent\(\{ kind: "checks"/);
+  assert.match(sources.find((source) => source.path === "src/team/chief-consent.ts")!.text, /assertConsentStillValid\(runtime, engine, ctx\);\n\s+const consent = chiefConsent\(said, \{ kind: "checks"/);
 });
 
 const PR_URL = "https://github.com/acme/web/pull/7";

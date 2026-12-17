@@ -11,6 +11,7 @@ import { rpcErrorInfo } from "../contract.ts";
 import { createTestHost } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { decisionRelay } from "../src/rpc.ts";
+import { setChecksHoldForTests } from "../src/check-proposals.ts";
 
 const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
 
@@ -870,36 +871,61 @@ test("a project's own protected branches and instructions reach its tasks, and t
   assert.equal(kept.project.instructions, "Run the linter.");
 });
 
-test("a project's own checks: --check from the owner's terminal sets them; an agent's chat and saveProject never do", async (t) => {
+test("a project's own checks: anyone proposes them with --check, an agent's chat included; only the owner's tap on that exact proposal applies them", async (t) => {
   const { harness } = await setup();
   t.after(() => harness.lifecycle.dispose());
+  setChecksHoldForTests(30);
+  t.after(() => setChecksHoldForTests(30_000));
   const CHECKS = [{ name: "unit", command: "pnpm test:unit" }, { name: "e2e", command: "pnpm e2e --grep 'tag pill'" }];
-  const added = await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main", "--delivery", "push", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'", "--json"]);
-  assert.equal(added.exitCode, 0, added.stderr);
-  assert.deepEqual(JSON.parse(added.stdout).checks, CHECKS);
-  assert.match((await harness.runCli(["project", "list"])).stdout, /checks unit=pnpm test:unit; e2e=pnpm e2e --grep 'tag pill'/);
   const checksNow = async () => (JSON.parse((await harness.runCli(["project", "list", "--json"])).stdout) as { projects: { checks?: unknown }[] }).projects[0]!.checks;
-  // From an agent's chat (bb names the chat a CLI call came from): refused, with add or set, and nothing changes.
-  for (const args of [
-    ["project", "set", "web-app", "--check", "unit=true", "--json"],
-    ["project", "set", "web-app", "--check", "none", "--json"],
-    ["project", "add", "--name", "Web app", "--repo", "acme/web@main", "--check", "unit=true", "--json"],
-  ]) {
-    const refused = await harness.runCli(args, { threadId: "thr_orch" });
-    assert.equal(JSON.parse(refused.stdout).error.code, "owner_only", args.join(" "));
-    assert.match(JSON.parse(refused.stdout).error.message, /Only the owner sets a project's checks, from their own terminal/);
-  }
-  assert.deepEqual(await checksNow(), CHECKS);
-  // Its other settings from there still change, and keep the checks.
-  const instructions = await harness.runCli(["project", "set", "web-app", "--instructions", "Use pnpm.", "--json"], { threadId: "thr_orch" });
-  assert.equal(instructions.exitCode, 0, instructions.stderr);
-  assert.deepEqual(JSON.parse(instructions.stdout).checks, CHECKS);
-  // saveProject (the settings form, or any bb client) never sets or clears them.
+  type Proposal = { id: string; hash: string; checks: { name: string; command: string }[] };
+  // From an agent's chat, as an orchestrator would: proposed, and nothing changes.
+  const added = await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main", "--delivery", "push", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'", "--json"], { threadId: "thr_orch" });
+  assert.equal(added.exitCode, 0, added.stderr);
+  const first = JSON.parse(added.stdout) as { checks?: unknown; proposal: Proposal };
+  assert.deepEqual([first.checks, first.proposal.checks], [undefined, CHECKS]);
+  assert.equal(await checksNow(), undefined);
+  const text = await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'"]);
+  assert.match(text.stdout, /^Proposed checks for Web app, waiting for the owner's approval \(nothing changes until then\):\n {2}unit: pnpm test:unit\n {2}e2e: pnpm e2e --grep 'tag pill'\nThe owner approves them with a tap in the tray \(Your move\), or by saying "Approve checks for Web app" in the chief's chat\.\n?$/);
+  const second = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'", "--json"])).stdout) as { proposal: Proposal }).proposal;
+  // Each one replaces the last: a tap on an older one never applies the one waiting now, and nor does a wrong hash.
+  await assert.rejects(harness.callRpc("approveChecks", { proposalId: first.proposal.id, hash: first.proposal.hash }), /changed or withdrawn since they were shown/);
+  await assert.rejects(harness.callRpc("approveChecks", { proposalId: second.id, hash: first.proposal.hash.replace(/^./, (c) => (c === "0" ? "1" : "0")) }), /changed or withdrawn/);
+  assert.equal(await checksNow(), undefined);
+  // saveProject (the settings form, or any bb client) never sets them either.
   await harness.callRpc("saveProject", {
     id: "web-app", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], environment: null, snapshot: null, protocolPath: null,
     checks: [{ name: "unit", command: "true" }],
   });
+  assert.equal(await checksNow(), undefined);
+  // The owner's tap on the one waiting: exactly those checks, after the hold (Cancel and a notice in it).
+  const held = (await harness.callRpc("approveChecks", { proposalId: second.id, hash: second.hash })) as { projectId: string; heldUntil: string };
+  assert.equal(held.projectId, "web-app");
+  assert.ok(Date.parse(held.heldUntil) > Date.now() - 1000);
+  assert.equal(await checksNow(), undefined, "nothing changes in the hold");
+  await new Promise((resolve) => setTimeout(resolve, 80));
   assert.deepEqual(await checksNow(), CHECKS);
+  assert.match((await harness.runCli(["project", "list"])).stdout, /checks unit=pnpm test:unit; e2e=pnpm e2e --grep 'tag pill'/);
+  // Used once: the same tap again finds nothing waiting.
+  await assert.rejects(harness.callRpc("approveChecks", { proposalId: second.id, hash: second.hash }), /changed or withdrawn/);
+  // The same checks again aren't a proposal; Not now withdraws one, and nothing changes.
+  const same = await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'"]);
+  assert.notEqual(same.exitCode, 0);
+  assert.match(same.stderr, /Those are already Web app's checks: nothing to propose/);
+  const none = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "none", "--json"], { threadId: "thr_orch" })).stdout) as { proposal: Proposal }).proposal;
+  assert.deepEqual(none.checks, []);
+  // A tap, then Cancel in its hold: nothing changes, and it's still waiting.
+  await harness.callRpc("approveChecks", { proposalId: none.id, hash: none.hash });
+  assert.deepEqual(await harness.callRpc("cancelChecks", { proposalId: none.id }), { ok: true });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(await checksNow(), CHECKS);
+  assert.deepEqual(await harness.callRpc("declineChecks", { proposalId: none.id }), { ok: true });
+  await assert.rejects(harness.callRpc("approveChecks", { proposalId: none.id, hash: none.hash }), /changed or withdrawn/);
+  assert.deepEqual(await checksNow(), CHECKS);
+  // Only --check: the project itself isn't saved (its updatedAt stays).
+  const before = (JSON.parse((await harness.runCli(["project", "list", "--json"])).stdout) as { projects: { updatedAt: string }[] }).projects[0]!.updatedAt;
+  await harness.runCli(["project", "set", "web-app", "--check", "lint=pnpm lint"]);
+  assert.equal((JSON.parse((await harness.runCli(["project", "list", "--json"])).stdout) as { projects: { updatedAt: string }[] }).projects[0]!.updatedAt, before);
   // Ones the plugin can't run as given are refused, saying how to write them.
   for (const [check, why] of [
     [["two words=x"], /Name each check with letters, digits, dots, dashes or underscores/],
@@ -914,11 +940,6 @@ test("a project's own checks: --check from the owner's terminal sets them; an ag
     assert.match(bad.stderr, why);
   }
   assert.deepEqual(await checksNow(), CHECKS);
-  // --check none: the approved commit's package.json scripts again.
-  const none = await harness.runCli(["project", "set", "web-app", "--check", "none", "--json"]);
-  assert.equal(none.exitCode, 0, none.stderr);
-  assert.equal(JSON.parse(none.stdout).checks, undefined);
-  assert.doesNotMatch((await harness.runCli(["project", "list"])).stdout, /checks/);
 });
 
 test("How tasks run: in boat needs no bb Connect; chats for projects only where a project runs them; everywhere for every repo", async (t) => {

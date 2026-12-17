@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import plugin from "../server.ts";
 import { createTestHost } from "./fakes.ts";
 import { CONFIG_FORMAT, ConfigError, parseConfigText } from "../src/config.ts";
+import { setChecksHoldForTests } from "../src/check-proposals.ts";
 import { ALL_SETTINGS, PLUGIN_SETTINGS, SETTINGS } from "../src/settings.ts";
 import { PLUGIN_SETTINGS_KEY } from "../src/settings-store.ts";
 import { DEFAULT_TIERS } from "../src/tiers.ts";
@@ -692,6 +693,22 @@ test("a project's own checks: a backup lists them, and no import sets or changes
   assert.ok(preview.sections.some((section) => section.lines.some((line) => /Checks not restored for web/.test(line))));
   await harness.callRpc("importConfig", { text, replaceProjects: false });
   assert.equal((await exported()).projects.some((project) => "checks" in project), false);
+  // Checks the owner approved stay, whatever a file says: others, none, or malformed ones.
+  setChecksHoldForTests(20);
+  t.after(() => setChecksHoldForTests(30_000));
+  const proposed = JSON.parse((await cli(["project", "set", "web", "--check", "unit=pnpm test:unit", "--json"])).stdout) as { proposal: { id: string; hash: string } };
+  await harness.callRpc("approveChecks", { proposalId: proposed.proposal.id, hash: proposed.proposal.hash });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const OWNERS = [{ name: "unit", command: "pnpm test:unit" }];
+  const webChecks = async () => (await exported()).projects.find((project) => project.id === "web")?.checks;
+  assert.deepEqual(await webChecks(), OWNERS);
+  for (const checks of [AGENTS, undefined, [{ name: "two words", command: "x" }]]) {
+    const file = JSON.stringify({ format: CONFIG_FORMAT, version: 2, projects: PROJECTS.map((project) => (project.id === "web" ? { ...project, ...(checks ? { checks } : {}) } : project)) });
+    await harness.callRpc("importConfig", { text: file, replaceProjects: false });
+    files.set("/work/backup.json", file);
+    assert.equal((await cli(["config", "import", "backup.json"], { cwd: "/work", threadId: "thr_orch" })).exitCode, 0);
+    assert.deepEqual(await webChecks(), OWNERS);
+  }
 });
 
 test("local bb project links survive backup roundtrip and unrelated legacy imports", async (t) => {

@@ -21,6 +21,7 @@ import {
 import { ConfigError, applyImport, changeCount, exportConfig, planImport, summarize, summaryText } from "./config.ts";
 import { listLocalProjects } from "./local-projects.ts";
 import { alwaysProtectedBranches, projectChecksSchema, projectInput, protectedBranches, toOrchestratorProject, type BoatProject, type ProjectCheck } from "./projects.ts";
+import { checkLines, type CheckProposal } from "./check-proposals.ts";
 import { keptDelivery } from "../contract.ts";
 import { parseProjectRef, type Runtime } from "./runtime.ts";
 import { TaskError, type ProjectAccess } from "./service.ts";
@@ -1560,7 +1561,7 @@ export function buildCli(runtime: Runtime) {
         async run({ options }, ctx) {
           return guard(async () => {
             assertProjectSizeAllowed(options.size, options["user-approved"] === true, ctx.threadId);
-            const checks = projectChecksArg(options.check, ctx.threadId);
+            const checks = projectChecksArg(options.check);
             const repos = options.repo.map((entry) => {
               const at = entry.lastIndexOf("@");
               if (at <= 0) {
@@ -1585,13 +1586,15 @@ export function buildCli(runtime: Runtime) {
                 ...(instructions !== undefined ? { instructions } : {}),
                 // Leaving the flag out keeps the project's size.
                 ...(options.size ? { machineType: options.size as MachineType } : {}),
-              }, { checks });
+              });
             } catch (error) {
               throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
             }
             runtime.changed();
+            // Its own checks are only proposed: they apply when the owner approves them.
+            const proposal = checks === undefined ? null : await proposeChecks(runtime, project, checks, ctx.threadId ?? null);
             const sizeNote = await projectSizeNote(runtime, project);
-            return out({ ...project, sizeNote }, options.json, () => `Saved project ${projectLine(project)}${sizeNote ? `\n${sizeNote}` : ""}`);
+            return out({ ...project, sizeNote, proposal }, options.json, () => [`Saved project ${projectLine(project)}`, sizeNote, proposal && proposalText(project, proposal)].filter(Boolean).join("\n"));
           });
         },
       }),
@@ -1625,13 +1628,15 @@ export function buildCli(runtime: Runtime) {
         async run({ positionals, options }, ctx) {
           return guard(async () => {
             assertProjectSizeAllowed(options.size, options["user-approved"] === true, ctx.threadId);
-            const checks = projectChecksArg(options.check, ctx.threadId);
+            const checks = projectChecksArg(options.check);
             const existing = runtime.projects.get(positionals.id);
             if (existing === null) throw new PluginCliError(`No project "${positionals.id}".`, { code: "project_not_found" });
             const value = (next: string | undefined, current: string | null) => (next === undefined ? current : next === "none" ? null : next);
             const instructions = await projectInstructionsArg(runtime, ctx, options.instructions, options["instructions-file"]);
-            let project;
-            try {
+            // Only --check: nothing about the project itself changes, so it isn't saved (its proposal waits for the owner).
+            const settings = (["delivery", "workers", "snapshot", "environment", "protected-branches", "instructions", "instructions-file", "size", "paid-claude", "runs-on"] as const).some((key) => options[key] !== undefined);
+            let project = existing;
+            if (settings) try {
               project = runtime.projects.save({
                 id: existing.id,
                 name: existing.name,
@@ -1648,13 +1653,16 @@ export function buildCli(runtime: Runtime) {
                 ...(options.size !== undefined ? { machineType: options.size === "none" ? null : (options.size as MachineType) } : {}),
                 ...(options["paid-claude"] !== undefined ? { neverPaidClaude: options["paid-claude"] === "never" } : {}),
                 ...(options["runs-on"] !== undefined ? { sandboxProvider: options["runs-on"] as ProviderId, sandboxSystem: projectSystem(options["runs-on"], existing.sandboxSystem) } : {}),
-              }, { checks });
+              });
             } catch (error) {
               throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
             }
-            runtime.changed();
-            const sizeNote = await projectSizeNote(runtime, project);
-            return out({ ...project, sizeNote }, options.json, () => `Saved project ${projectLine(project)}${sizeNote ? `\n${sizeNote}` : ""}`);
+            if (settings) runtime.changed();
+            const proposal = checks === undefined ? null : await proposeChecks(runtime, project, checks, ctx.threadId ?? null);
+            const sizeNote = settings ? await projectSizeNote(runtime, project) : null;
+            return out({ ...project, sizeNote, proposal }, options.json, () =>
+              [settings ? `Saved project ${projectLine(project)}` : null, sizeNote, proposal && proposalText(project, proposal)].filter(Boolean).join("\n"),
+            );
           });
         },
       }),
@@ -1884,23 +1892,16 @@ function projectLine(project: BoatProject): string {
 }
 
 const CHECK_OPTION =
-  "A check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout; repeat it, in order. Replaces the approved commit's package.json scripts (test, typecheck, build). Only the owner sets them, from their own terminal: refused in an agent's chat. A change turns auto-ship off until the owner turns it on again";
+  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout; repeat it, in order. Replaces the approved commit's package.json scripts (test, typecheck, build). Nothing changes until the owner approves the proposal: a tap in the tray or Your move, or their own words in the chief's chat (\"Approve checks for <project>\"). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
 
 /**
- * --check name=command (repeated, in order), or --check none: the
- * project's own checks, or back to the approved commit's package.json
- * scripts; undefined when not given. Only the owner sets them, from their own
- * terminal: never from an agent's chat (bb forwards the chat a CLI call came
- * from). A change also turns auto-ship off until the owner's new words turn it
- * on, and the owner always hears of it (src/projects.ts, src/auto-ship.ts).
+ * --check name=command (repeated, in order), or --check none: the checks to
+ * propose for the project, or back to the approved commit's package.json
+ * scripts; undefined when not given. A proposal changes nothing by itself:
+ * only the owner's approval of it applies it (src/check-proposals.ts).
  */
-function projectChecksArg(values: readonly string[] | undefined, threadId: string | null | undefined): ProjectCheck[] | undefined {
+function projectChecksArg(values: readonly string[] | undefined): ProjectCheck[] | undefined {
   if (values === undefined || values.length === 0) return undefined;
-  if (threadId)
-    throw new PluginCliError("Only the owner sets a project's checks, from their own terminal: not from an agent's chat.", {
-      code: "owner_only",
-      hint: "Tell the owner the command to run in their terminal.",
-    });
   if (values.some((value) => value.trim().toLowerCase() === "none")) {
     if (values.length > 1) throw new PluginCliError('--check none clears the checks: give it alone.', { code: "invalid_value" });
     return [];
@@ -1913,6 +1914,25 @@ function projectChecksArg(values: readonly string[] | undefined, threadId: strin
   const parsed = projectChecksSchema.safeParse(checks);
   if (!parsed.success) throw new PluginCliError(parsed.error.issues[0]?.message ?? "Those checks aren't valid.", { code: "invalid_value" });
   return parsed.data;
+}
+
+/** Propose a project's checks; they wait for the owner's approval. */
+async function proposeChecks(runtime: Runtime, project: BoatProject, checks: ProjectCheck[], threadId: string | null): Promise<CheckProposal> {
+  if (!runtime.checkProposals) throw new PluginCliError("Checks aren't ready yet.", { code: "unavailable" });
+  try {
+    return await runtime.checkProposals.propose(project.id, checks, threadId);
+  } catch (error) {
+    throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
+  }
+}
+
+/** What a proposal says in the CLI: the checks as they'd run, and how the owner approves them. */
+function proposalText(project: BoatProject, proposal: CheckProposal): string {
+  return [
+    `Proposed checks for ${project.name}, waiting for the owner's approval (nothing changes until then):`,
+    ...(proposal.checks.length ? checkLines(proposal.checks).map((line) => `  ${line}`) : ["  none of its own: the approved commit's package.json scripts"]),
+    `The owner approves them with a tap in the tray (Your move), or by saying "Approve checks for ${project.name}" in the chief's chat.`,
+  ].join("\n");
 }
 
 /**

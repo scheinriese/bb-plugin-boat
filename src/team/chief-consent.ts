@@ -81,8 +81,8 @@ export const NEW_OWNER_WORDS = "the owner wrote in the chief's chat again, and f
 /** What the chief passes: the action, what it names, and the owner's words. Never anything that proves consent. */
 export interface OwnerApproveInput {
   /** discard is always refused: throwing work away isn't approved in the chief's chat. */
-  action: "ship" | "answer" | "discard" | "auto-ship-on" | "auto-ship-off";
-  /** ship: task ids; auto-ship: project ids or names. */
+  action: "ship" | "answer" | "discard" | "auto-ship-on" | "auto-ship-off" | "checks";
+  /** ship: task ids; auto-ship: project ids or names; checks: the one project whose proposed checks they approve. */
   targets?: string[];
   /** ship: everything ready with an approving review at its head; auto-ship: every project. */
   all?: boolean;
@@ -103,7 +103,7 @@ export interface ApprovedItem {
   /** A task, an ask or a project id. */
   id: string;
   title: string;
-  outcome: "shipped" | "merged" | "answered" | "auto-ship on" | "auto-ship off" | "not done" | "not covered";
+  outcome: "shipped" | "merged" | "answered" | "auto-ship on" | "auto-ship off" | "checks applied" | "not done" | "not covered";
   detail: string;
   /** The consent record, when one was made. */
   consent?: string;
@@ -421,6 +421,35 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
     resolveShipAsks(runtime, engine, ctx, items);
     await notifyShipped(runtime, chief.name, said, items);
     return done(items);
+  }
+
+  if (input.action === "checks") {
+    // The checks proposed for one project (src/check-proposals.ts), as they were when the owner wrote.
+    const proposals = runtime.checkProposals;
+    if (!proposals) throw new Error("Checks aren't ready yet");
+    const projectsNamed = (input.targets ?? []).map((name) => named(projects, name));
+    if (projectsNamed.length !== 1) throw new Error("Name the one project whose proposed checks the owner approves (targets)");
+    const project = projectsNamed[0];
+    if (!project) throw new Error(`Harbormaster has no project ${input.targets![0]}`);
+    const words = chiefAffirmative(said.text, { kind: "checks", project, known: projects });
+    if (!words.ok) refuse(words.reason);
+    const item = (outcome: ApprovedItem["outcome"], detail: string, consent?: string): ApprovedItem => ({ id: project.id, title: project.name, outcome, detail, ...(consent ? { consent } : {}) });
+    const proposal = proposals.pending(project.id);
+    if (!proposal) return done([item("not done", "No checks are waiting for the owner's approval for it")]);
+    // Their words cover exactly the proposal they saw: one proposed (or replaced) after they wrote isn't covered.
+    if (!(Date.parse(proposal.at) < said.at))
+      return done([item("not covered", "Its checks were proposed or changed after the owner's message, so their words don't cover them; a new message of theirs approves the ones waiting now")]);
+    try {
+      // The final gate, then the consent and the write, with nothing awaited in between.
+      assertConsentStillValid(runtime, engine, ctx);
+      const consent = chiefConsent(said, { kind: "checks", projectId: project.id, proposalId: proposal.id, hash: proposal.hash });
+      const saved = proposals.approve(proposal.id, proposal.hash, consent);
+      runtime.changed();
+      const what = saved.checks?.length ? saved.checks.map((check) => check.name).join(", ") : "the approved commit's package.json scripts";
+      return done([item("checks applied", `Its ships the plugin checks itself now run ${what}`, consent.id)]);
+    } catch (error) {
+      return done([item("not done", message(error))]);
+    }
   }
 
   if (input.action === "answer") {

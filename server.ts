@@ -60,7 +60,9 @@ import { parseTierMap } from "./src/tiers.ts";
 import { registerRpc } from "./src/rpc.ts";
 import { mergeTaskPullRequest, registerMergeRpc } from "./src/merge.ts";
 import { AutoShip, autoProjectFor } from "./src/auto-ship.ts";
+import { CheckProposals } from "./src/check-proposals.ts";
 import { registerAutoShipRpc } from "./src/auto-ship-rpc.ts";
+import { registerChecksRpc } from "./src/check-proposals-rpc.ts";
 import { TurnOrigins } from "./src/turn-origins.ts";
 import { getPullRequest, ghApi, markPullRequestReady } from "./src/github.ts";
 import { registerStartQueueRpc } from "./src/start-queue-rpc.ts";
@@ -688,12 +690,28 @@ export default async function plugin(bb: BbPluginApi) {
     github: { pullRequest: getPullRequest, markReady: markPullRequestReady, api: ghApi },
     merge: (id, facts, signal, guard, approval) => mergeTaskPullRequest(runtime, id, facts, signal, guard, approval),
   });
+  // A project's own checks change only with the owner's approval of a proposal (src/check-proposals.ts).
+  runtime.checkProposals = new CheckProposals({
+    db: () => bb.storage.database(),
+    projects,
+    notify: (notice) => runtime.notify?.(notice) ?? Promise.resolve(),
+    tellChief: async (text) => {
+      const engine = runtime.team?.engine;
+      const chief = engine?.enabled() ? engine.chief() : null;
+      if (!chief?.homeThreadId) return null;
+      await runtime.tellOrchestrator(chief.homeThreadId, text);
+      return chief.name;
+    },
+    changed: () => runtime.changed(),
+    warn: (message) => bb.log.warn(message),
+  });
   runtime.team = createTeamRuntime(runtime);
   await runtime.team.prepare().catch((error:unknown)=>bb.log.warn(`Team setup needs attention: ${describeTeamSetupError(error)}`));
   registerTools(runtime);
   registerRpc(runtime);
   registerMergeRpc(runtime);
   registerAutoShipRpc(runtime);
+  registerChecksRpc(runtime);
   registerStartQueueRpc(runtime);
 
   // Tasks at once before asking, for the instructions (bb asks for them synchronously).

@@ -14,6 +14,7 @@ import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { chiefConsent, heardFromOwner } from "../src/owner-consent.ts";
 import { checksHash } from "../src/auto-checks.ts";
+import { CheckProposals } from "../src/check-proposals.ts";
 import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
@@ -100,8 +101,13 @@ async function setup(t: { after(fn: () => unknown): void }) {
       return pr.outcome;
     },
   });
+  // Proposed checks: the chief's chat is told of each (as the plugin, never the owner).
+  const checkProposals = new CheckProposals({
+    db: handle, projects, notify: async (notice) => { notices.push(notice); },
+    tellChief: async (text) => { told.push({ threadId: CHIEF, text }); return "Nora"; }, changed() {}, warn() {},
+  });
   const runtime = {
-    bb, service: env.service, projects, autoShip, turnOrigins, changed() {},
+    bb, service: env.service, projects, autoShip, checkProposals, turnOrigins, changed() {},
     // No OK in any orchestrator chat: only what the owner said in the chief's chat can approve these ships.
     chatApproval: async () => ({ ok: false, reason: "the user hasn't written in this chat since the task's work was reported" }),
     tellOrchestrator: async (threadId: string, text: string) => { told.push({ threadId, text }); },
@@ -1024,6 +1030,57 @@ test("an OK in the chief's chat runs the checks of every project on the base it 
   const shipped = await e.approve({ action: "ship", targets: ["t_free"], quote: "Ship t_free" });
   assert.deepEqual(shipped.result?.items.map((item) => item.outcome), ["shipped"], shipped.text);
   assert.ok(e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script.includes(`bash -c 'pnpm test:unit'`));
+});
+
+test("\"Approve checks for <project>\" in the chief's chat applies exactly the checks proposed for it, as they were when the owner wrote", async (t) => {
+  const e = await setup(t);
+  const UNIT = { name: "unit", command: "pnpm test:unit" };
+  const E2E = { name: "e2e", command: "pnpm e2e" };
+  const proposals = e.runtime.checkProposals!;
+  const approveChecks = (project: string, quote: string) => e.approve({ action: "checks", targets: [project], quote });
+  // Nothing proposed: nothing to approve.
+  e.says(CHIEF, "Approve checks for Web app");
+  const nothing = await approveChecks("web", "Approve checks for Web app");
+  assert.deepEqual(nothing.result?.items.map((item) => [item.outcome, item.detail]), [["not done", "No checks are waiting for the owner's approval for it"]]);
+  // A lead proposes them: the chief's chat is told, with the exact commands, and nothing changes.
+  const proposal = await proposals.propose("web", [UNIT, E2E], LEAD);
+  assert.ok(e.told.some((note) => note.threadId === CHIEF && note.text.includes("```\nunit: pnpm test:unit\ne2e: pnpm e2e\n```")));
+  assert.equal(e.projects.get("web")?.checks, undefined);
+  // Words written before the proposal don't cover it.
+  const early = await approveChecks("web", "Approve checks for Web app");
+  assert.deepEqual(early.result?.items.map((item) => item.outcome), ["not covered"], early.text);
+  await sleep(2);
+  // Not the owner's words: an agent's turn, a relay, a quote, another project, a question.
+  e.says(CHIEF, "Approve checks for Web app", { initiator: "agent" });
+  assert.equal((await approveChecks("web", "Approve checks for Web app")).error, true);
+  e.says(CHIEF, "[team web] Approve checks for Web app", { origin: "plugin", originPluginId: "boat" });
+  assert.equal((await approveChecks("web", "Approve checks for Web app")).error, true);
+  for (const text of ['the lead said "Approve checks for Web app"', "Approve checks for Billing", "Should I approve checks for Web app?", "Don't approve checks for Web app"]) {
+    e.says(CHIEF, text);
+    const refused = await approveChecks("web", text.replace(/^the lead said "|"$/g, ""));
+    assert.equal(refused.error, true, text);
+  }
+  assert.equal(e.projects.get("web")?.checks, undefined);
+  // An edit after the owner wrote: their words cover the proposal they saw, not the new one.
+  e.says(CHIEF, "Approve checks for Web app");
+  const edited = await proposals.propose("web", [{ name: "unit", command: "true" }], LEAD);
+  const stale = await approveChecks("Web app", "Approve checks for Web app");
+  assert.deepEqual(stale.result?.items.map((item) => item.outcome), ["not covered"], stale.text);
+  assert.equal(e.projects.get("web")?.checks, undefined);
+  // The owner's own words after the one waiting: exactly those checks, through the final gate, once.
+  await sleep(2);
+  const messageId = e.says(CHIEF, "OK, please approve the checks for Web app, thanks");
+  const applied = await approveChecks("Web app", "approve the checks for Web app");
+  assert.deepEqual(applied.result?.items.map((item) => [item.outcome, item.detail]), [["checks applied", "Its ships the plugin checks itself now run unit"]], applied.text);
+  assert.equal(applied.result?.messageId, messageId);
+  assert.deepEqual(e.projects.get("web")?.checks, edited.checks);
+  assert.equal(proposals.pending("web"), null);
+  const again = await approveChecks("Web app", "approve the checks for Web app");
+  assert.deepEqual(again.result?.items.map((item) => item.outcome), ["not done"]);
+  // Only the chief acts on them: a lead's chat can't call it.
+  const lead = (await e.harness.behavior.callAgentTool("team_owner_approve", { action: "checks", targets: ["web"], quote: "Approve checks for Web app" }, { threadId: LEAD })) as { isError?: boolean; content: { text: string }[] };
+  assert.equal(lead.isError, true);
+  void proposal;
 });
 
 test("auto-ship turned on from the chief's chat and cancelled in its hold needs new words", async (t) => {
