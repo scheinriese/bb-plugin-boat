@@ -21,15 +21,35 @@
 // from the pin, never the checkout's own (no index flag, intent-to-add entry
 // or index extension of the checkout's counts). A required check is never
 // "none": a check that didn't run, or anything that keeps one from running,
-// refuses the ship.
+// refuses the ship. A project the owner gave checks of its own (`bb boat
+// project set --check name=command`, src/projects.ts) runs those instead of
+// package.json's, every one of them, in order, with the same verification
+// before each and after the last; the checkout never decides which run.
 import { shellQuote } from "./providers/shell.ts";
 
 export const AUTO_CHECKS = ["test", "typecheck", "build"] as const;
-export type AutoCheckName = (typeof AUTO_CHECKS)[number];
 
-/** Each check's time limit in the sandbox, and the whole run's. */
+/**
+ * A check the owner set for a project (src/projects.ts), run with bash in the
+ * verified checkout instead of the approved commit's package.json scripts.
+ */
+export interface ProjectCheck {
+  name: string;
+  command: string;
+}
+/** A check's name: a word of letters, digits, dots, dashes and underscores (the run's own output lines carry it). */
+export const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+/** At most this many checks of a project's own, each one line of at most this many characters. */
+export const MAX_PROJECT_CHECKS = 8;
+export const MAX_CHECK_COMMAND = 2000;
+
+/** Each check's time limit in the sandbox. */
 export const CHECK_LIMIT_SECONDS = 1200;
-export const CHECKS_TIMEOUT_MS = (CHECK_LIMIT_SECONDS * AUTO_CHECKS.length + 300) * 1000;
+/** The whole run's limit: each check's, for the three package.json checks or the project's own, and 5 minutes more. */
+export function checksTimeoutMs(checks: readonly ProjectCheck[] | null = null): number {
+  return (CHECK_LIMIT_SECONDS * Math.max(AUTO_CHECKS.length, checks?.length ?? 0) + 300) * 1000;
+}
+export const CHECKS_TIMEOUT_MS = checksTimeoutMs();
 
 export interface CheckTarget {
   path: string;
@@ -38,7 +58,7 @@ export interface CheckTarget {
 
 export interface CheckRun {
   path: string;
-  name: AutoCheckName;
+  name: string;
   state: "pass" | "fail" | "none";
   /** The exit code the plugin saw; null for none. */
   exitCode: number | null;
@@ -266,16 +286,65 @@ try {
 }
 `;
 
+/** The project's own checks as the run takes them (null: package.json's); throws on one it can't run as given. */
+function ownChecks(checks: readonly ProjectCheck[] | null): readonly ProjectCheck[] | null {
+  if (checks === null || checks.length === 0) return null;
+  if (checks.length > MAX_PROJECT_CHECKS) throw new Error(`A project has at most ${MAX_PROJECT_CHECKS} checks.`);
+  for (const { name, command } of checks) {
+    if (!CHECK_NAME.test(name)) throw new Error(`"${name}" isn't a check name.`);
+    if (command.trim() === "" || command.length > MAX_CHECK_COMMAND || /[\r\n\0]/.test(command)) throw new Error(`The check ${name} needs a one-line command.`);
+  }
+  if (new Set(checks.map(({ name }) => name)).size !== checks.length) throw new Error("Each check needs its own name.");
+  return checks;
+}
+
 /**
  * The script: per repo, HEAD and the checkout exactly at the pin; then the
  * required checks from the pinned manifest's bytes that check just hashed
  * (written to the run's own folder, hashed again with git hash-object
- * against the pin's tree entry); each one after the same checks; then those
- * checks again.
+ * against the pin's tree entry), or the project's own checks when the owner
+ * set them (`checks`); each one after the same checks; then those checks
+ * again.
  */
-export function checksScript(targets: readonly CheckTarget[]): string {
+export function checksScript(targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null = null): string {
+  const own = ownChecks(checks);
   // Reads a manifest on stdin; prints the names among argv it defines as a non-empty script string.
   const required = `node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const s=(JSON.parse(t).scripts)||{};process.stdout.write(process.argv.slice(1).filter((n)=>typeof s[n]==="string"&&s[n].trim()).join(" "))})'`;
+  /** package.json's checks in this checkout: the ones the pinned manifest defines. */
+  const manifestChecks = (index: number) => `# The required checks, once the checkout is the pin: from the package.json bytes VERIFY just hashed against the
+# pin's verified tree, hashed again here against the tree's entry; never a blob from git's object store.
+rm -f "$MANIFEST"
+pinned "$MANIFEST"
+G rev-parse --verify --quiet "$PIN:package.json" >/dev/null || fail ${index} nopackage
+[ -f "$MANIFEST" ] || fail ${index} badpackage
+[ "$(G hash-object --no-filters -- "$MANIFEST" 2>/dev/null)" = "$(G rev-parse --verify --quiet "$PIN:package.json" 2>/dev/null)" ] || fail ${index} unverified
+REQUIRED=$(${required} ${AUTO_CHECKS.join(" ")} <"$MANIFEST") || fail ${index} badpackage
+rm -f "$MANIFEST"
+echo "BOAT_CHECK_REQUIRED ${index} $REQUIRED"
+for NAME in ${AUTO_CHECKS.join(" ")}; do
+  case " $REQUIRED " in
+    *" $NAME "*)
+      pinned
+      $LIMIT npm run --silent "$NAME" >"$LOG" 2>&1
+      CODE=$?
+      echo "BOAT_CHECK ${index} $NAME $CODE"
+      [ "$CODE" = 0 ] || tail -5 "$LOG" | sed "s/^/BOAT_CHECK_OUT ${index} $NAME /"
+      ;;
+    *) echo "BOAT_CHECK ${index} $NAME none" ;;
+  esac
+done`;
+  /** The project's own checks, as the owner set them: all of them, in order, whatever the checkout holds. */
+  const projectChecks = (index: number, list: readonly ProjectCheck[]) => `# The project's own checks, set by the owner: every one, in order, each after the same checks; the checkout never picks.
+echo "BOAT_CHECK_REQUIRED ${index} ${list.map(({ name }) => name).join(" ")}"
+${list
+  .map(
+    ({ name, command }) => `pinned
+$LIMIT bash -c ${shellQuote(command)} >"$LOG" 2>&1
+CODE=$?
+echo "BOAT_CHECK ${index} ${name} $CODE"
+[ "$CODE" = 0 ] || tail -5 "$LOG" | sed "s/^/BOAT_CHECK_OUT ${index} ${name} /"`,
+  )
+  .join("\n")}`;
   return `set -uo pipefail
 # No GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS or the like from the sandbox's environment.
 unset $(git rev-parse --local-env-vars 2>/dev/null)
@@ -283,8 +352,7 @@ export CI=1 GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0
 fail() { echo "BOAT_CHECK_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_CHECK_DETAIL /'; exit 3; }
 VERIFY=${shellQuote(VERIFY)}
 command -v node >/dev/null 2>&1 || fail - nonode
-command -v npm >/dev/null 2>&1 || fail - nonpm
-LIMIT=""
+${own ? "" : "command -v npm >/dev/null 2>&1 || fail - nonpm\n"}LIMIT=""
 command -v timeout >/dev/null 2>&1 && LIMIT="timeout ${CHECK_LIMIT_SECONDS}"
 # The run's own folder (the checks' log, the fresh index), removed on every exit.
 TMP=""
@@ -317,28 +385,7 @@ pinned() {
   rm -f "$IDX"
   [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 }
-# The required checks, once the checkout is the pin: from the package.json bytes VERIFY just hashed against the
-# pin's verified tree, hashed again here against the tree's entry; never a blob from git's object store.
-rm -f "$MANIFEST"
-pinned "$MANIFEST"
-G rev-parse --verify --quiet "$PIN:package.json" >/dev/null || fail ${index} nopackage
-[ -f "$MANIFEST" ] || fail ${index} badpackage
-[ "$(G hash-object --no-filters -- "$MANIFEST" 2>/dev/null)" = "$(G rev-parse --verify --quiet "$PIN:package.json" 2>/dev/null)" ] || fail ${index} unverified
-REQUIRED=$(${required} ${AUTO_CHECKS.join(" ")} <"$MANIFEST") || fail ${index} badpackage
-rm -f "$MANIFEST"
-echo "BOAT_CHECK_REQUIRED ${index} $REQUIRED"
-for NAME in ${AUTO_CHECKS.join(" ")}; do
-  case " $REQUIRED " in
-    *" $NAME "*)
-      pinned
-      $LIMIT npm run --silent "$NAME" >"$LOG" 2>&1
-      CODE=$?
-      echo "BOAT_CHECK ${index} $NAME $CODE"
-      [ "$CODE" = 0 ] || tail -5 "$LOG" | sed "s/^/BOAT_CHECK_OUT ${index} $NAME /"
-      ;;
-    *) echo "BOAT_CHECK ${index} $NAME none" ;;
-  esac
-done
+${own ? projectChecks(index, own) : manifestChecks(index)}
 pinned`,
   )
   .join("\n")}
@@ -370,17 +417,20 @@ const ERRORS: Record<string, string> = {
 /**
  * What the run showed, and whether the ship may go on: every check the
  * pinned manifest requires ran and passed (tests are always required), and
- * none of them was skipped.
+ * none of them was skipped. With the project's own checks (`checks`, as
+ * checksScript ran them): every one of them ran, in each repo, and passed.
  */
-export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null): ChecksOutcome {
+export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null, checks: readonly ProjectCheck[] | null = null): ChecksOutcome {
+  const own = checks !== null && checks.length > 0 ? checks.map(({ name }) => name) : null;
+  const names: readonly string[] = own ?? AUTO_CHECKS;
   const runs: CheckRun[] = [];
-  for (const match of stdout.matchAll(/^BOAT_CHECK (\d+) (test|typecheck|build) (none|\d+)$/gm)) {
+  for (const match of stdout.matchAll(/^BOAT_CHECK (\d+) (\S+) (none|\d+)$/gm)) {
     const target = targets[Number(match[1])];
-    if (!target) continue;
-    const name = match[2] as AutoCheckName;
+    const name = match[2]!;
+    if (!target || !names.includes(name)) continue;
     const none = match[3] === "none";
     const code = none ? null : Number(match[3]);
-    const detail = [...stdout.matchAll(new RegExp(`^BOAT_CHECK_OUT ${match[1]} ${name} (.*)$`, "gm"))].map((line) => line[1]!.trim()).filter(Boolean);
+    const detail = [...stdout.matchAll(new RegExp(`^BOAT_CHECK_OUT ${match[1]} ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} (.*)$`, "gm"))].map((line) => line[1]!.trim()).filter(Boolean);
     runs.push({ path: target.path, name, state: none ? "none" : code === 0 ? "pass" : "fail", exitCode: code, detail });
   }
   const error = stdout.match(/^BOAT_CHECK_ERROR (\S+) (\w+)$/m);
@@ -392,14 +442,17 @@ export function parseChecks(stdout: string, targets: readonly CheckTarget[], exi
   if (!stdout.includes("BOAT_CHECKS_DONE")) return { ok: false, runs, reason: `the plugin's check run didn't finish (exit code ${exitCode ?? "unknown"})` };
   for (const [index, target] of targets.entries()) {
     const line = stdout.match(new RegExp(`^BOAT_CHECK_REQUIRED ${index}(?: (.*))?$`, "m"));
-    if (!line) return { ok: false, runs, reason: `the plugin's check run in ${target.path} didn't say which checks the approved commit requires` };
+    if (!line) return { ok: false, runs, reason: `the plugin's check run in ${target.path} didn't say which checks ${own ? "of the project's it ran" : "the approved commit requires"}` };
     const required = (line[1] ?? "").split(" ").filter(Boolean);
-    if (!required.includes("test")) return { ok: false, runs, reason: `the approved commit in ${target.path} has no test script, and an automatic ship needs a passing test run` };
-    for (const name of AUTO_CHECKS) {
+    // The project's own checks: all of them, in the owner's order, never fewer or others.
+    if (own && required.join(" ") !== own.join(" ")) return { ok: false, runs, reason: `the plugin's check run in ${target.path} didn't run the project's checks` };
+    if (!own && !required.includes("test")) return { ok: false, runs, reason: `the approved commit in ${target.path} has no test script, and an automatic ship needs a passing test run` };
+    for (const name of names) {
       const results = runs.filter((run) => run.path === target.path && run.name === name);
       if (results.length !== 1) return { ok: false, runs, reason: `the plugin's check run in ${target.path} has no single result for ${name}` };
       // A required check is never "none", and one the manifest doesn't define never ran.
-      if (required.includes(name) && results[0]!.state === "none") return { ok: false, runs, reason: `${name} is required by the approved commit's package.json in ${target.path} but didn't run` };
+      if (required.includes(name) && results[0]!.state === "none")
+        return { ok: false, runs, reason: own ? `${name} is one of the project's checks but didn't run in ${target.path}` : `${name} is required by the approved commit's package.json in ${target.path} but didn't run` };
       if (!required.includes(name) && results[0]!.state !== "none") return { ok: false, runs, reason: `the plugin's check run in ${target.path} ran ${name}, which the approved commit doesn't define` };
     }
   }

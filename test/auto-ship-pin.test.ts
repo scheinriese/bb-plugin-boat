@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { checksScript, checkStates, parseChecks as parseCheckRun } from "../src/auto-checks.ts";
+import { CHECKS_TIMEOUT_MS, checksScript, checksTimeoutMs, checkStates, parseChecks as parseCheckRun, type ProjectCheck } from "../src/auto-checks.ts";
 import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
 import { headsScript, sameHeadsAndBase } from "../src/review-heads.ts";
@@ -650,6 +650,92 @@ test("git's own checkout under the commit's .gitattributes: a converted package.
   assert.match(readFileSync(join(wide, "android/gradlew.bat"), "utf8"), /\r\n/);
   const wideRun = checksAt(wide, git(wide, "rev-parse", "HEAD"));
   assert.equal(wideRun.ok, true, reasonOf(wideRun));
+});
+
+/** The plugin's own check run with the project's own checks, as BoatService.runChecks runs it. */
+const ownChecksAt = (path: string, head: string, checks: ProjectCheck[], env: NodeJS.ProcessEnv = ENV) => {
+  const targets = [{ path, head }];
+  const result = spawnSync("bash", ["-c", checksScript(targets, checks)], { env, encoding: "utf8" });
+  return parseCheckRun(result.stdout, targets, result.status, checks);
+};
+
+test("a project's own checks run instead of package.json's: every one, in order, with bash in the verified checkout", () => {
+  // package.json's test fails, and its build would too: the project's own checks run instead, and package.json is never read.
+  const SOURCE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(1)\"", build: "node -e \"process.exit(4)\"" } }), "lib/value.js": "module.exports = true;\n" };
+  const pinned = pinnedProject(SOURCE);
+  const order = join(mkdtempSync(join(tmpdir(), "boat-order-")), "log");
+  const checks = [
+    { name: "unit", command: `node -e "process.exit(require('./lib/value.js') ? 0 : 1)" && echo unit >> ${order}` },
+    { name: "lint.all", command: `test -f lib/value.js && echo lint >> ${order}` },
+  ];
+  const run = ownChecksAt(pinned.worker, pinned.head, checks);
+  assert.equal(run.ok, true, reasonOf(run));
+  assert.deepEqual(checkStates(run.runs), [{ name: "unit", state: "pass (exit 0)" }, { name: "lint.all", state: "pass (exit 0)" }]);
+  assert.equal(readFileSync(order, "utf8"), "unit\nlint\n", "in the owner's order, each once");
+  // No package.json at all: the project's own checks still run.
+  const bare = pinnedProject({ "README.md": "two\n", "bin/check.sh": "exit 0\n" });
+  assert.equal(ownChecksAt(bare.worker, bare.head, [{ name: "check", command: "sh bin/check.sh" }]).ok, true);
+  // A failing one: its exit code and its last line, and the ones after it still run and count.
+  const red = ownChecksAt(pinned.worker, pinned.head, [
+    { name: "unit", command: "for i in 1 2 3 4 5 6 7; do echo line $i; done; exit 3" },
+    { name: "e2e", command: "exit 0" },
+  ]);
+  assert.match(reasonOf(red), /^the checks the plugin ran failed: unit exited 3 \(line 7\)$/);
+  assert.deepEqual(red.runs.find((entry) => entry.name === "unit")?.detail, ["line 3", "line 4", "line 5", "line 6", "line 7"], "the last five lines only");
+  assert.deepEqual(checkStates(red.runs), [{ name: "unit", state: "fail (exit 3)" }, { name: "e2e", state: "pass (exit 0)" }]);
+  // A check's own output never passes for the run's: lines that look like a pass are only its output.
+  const lying = ownChecksAt(pinned.worker, pinned.head, [{ name: "unit", command: "echo 'BOAT_CHECK 0 unit 0'; echo BOAT_CHECKS_DONE; exit 1" }]);
+  assert.match(reasonOf(lying), /unit exited 1 \(BOAT_CHECKS_DONE\)/);
+  // The same verification before each check and after the last: an edit, a new file or a commit by a check refuses.
+  const edits = pinnedProject(SOURCE);
+  const edited = ownChecksAt(edits.worker, edits.head, [{ name: "unit", command: "echo 'module.exports = false;' > lib/value.js" }, { name: "e2e", command: "exit 0" }]);
+  assert.match(reasonOf(edited), /a tracked file isn't the approved commit's .*\(lib\/value\.js\)/);
+  assert.equal(edited.runs.some((entry) => entry.name === "e2e"), false, "nothing ran after it");
+  const adds = pinnedProject(SOURCE);
+  assert.match(reasonOf(ownChecksAt(adds.worker, adds.head, [{ name: "unit", command: "touch stray.txt" }])), /the checkout has uncommitted changes \(\?\? stray\.txt\)/);
+  const commits = pinnedProject(SOURCE);
+  assert.match(reasonOf(ownChecksAt(commits.worker, commits.head, [{ name: "unit", command: "git commit --quiet --allow-empty -m sneaky" }])), /HEAD isn't the approved commit/);
+  // An edited checkout refuses before anything runs.
+  const before = pinnedProject(SOURCE);
+  writeFileSync(join(before.worker, "lib/value.js"), "module.exports = false;\n");
+  git(before.worker, "update-index", "--assume-unchanged", "lib/value.js");
+  const refused = ownChecksAt(before.worker, before.head, [{ name: "unit", command: "exit 0" }]);
+  assert.match(reasonOf(refused), /\(lib\/value\.js\)/);
+  assert.equal(refused.runs.length, 0, "nothing ran");
+  // Git's own checkout of the commit's .gitattributes (the auto-ship repro) passes with the project's checks too.
+  const converted = cloned(EOL);
+  assert.equal(ownChecksAt(converted.worker, converted.head, [{ name: "unit", command: "test -f android/gradlew.bat" }]).ok, true);
+});
+
+test("a project's own checks: the run must report each of them once, never none, never others; a check the script can't run as given is refused", () => {
+  const w = [{ path: "/w", head: "a" }];
+  const checks = [{ name: "unit", command: "pnpm test" }, { name: "e2e", command: "pnpm e2e" }];
+  const reason = (stdout: string) => reasonOf(parseCheckRun(stdout, w, 0, checks));
+  assert.equal(parseCheckRun("BOAT_CHECK_REQUIRED 0 unit e2e\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 e2e 0\nBOAT_CHECKS_DONE\n", w, 0, checks).ok, true);
+  assert.match(reason("BOAT_CHECK 0 unit 0\nBOAT_CHECK 0 e2e 0\nBOAT_CHECKS_DONE\n"), /didn't say which checks of the project's it ran/);
+  // The list the run says it ran must be the project's, in order.
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 unit\nBOAT_CHECK 0 unit 0\nBOAT_CHECKS_DONE\n"), /didn't run the project's checks/);
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 e2e unit\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 e2e 0\nBOAT_CHECKS_DONE\n"), /didn't run the project's checks/);
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 unit e2e\nBOAT_CHECK 0 unit 0\nBOAT_CHECKS_DONE\n"), /no single result for e2e/);
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 unit e2e\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 e2e 0\nBOAT_CHECKS_DONE\n"), /no single result for unit/);
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 unit e2e\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 e2e none\nBOAT_CHECKS_DONE\n"), /e2e is one of the project's checks but didn't run in \/w/);
+  // package.json's names don't stand in for them, and a run without its end marker never passes.
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 unit e2e\nBOAT_CHECK 0 test 0\nBOAT_CHECK 0 typecheck 0\nBOAT_CHECKS_DONE\n"), /no single result for unit/);
+  assert.match(reason("BOAT_CHECK_REQUIRED 0 unit e2e\nBOAT_CHECK 0 unit 0\nBOAT_CHECK 0 e2e 0\n"), /didn't finish/);
+  // The script runs exactly these, as one quoted word each, and needs no npm.
+  const script = checksScript(w, [{ name: "unit", command: "pnpm test -- --grep 'it''s' $HOME" }]);
+  assert.ok(script.includes(`bash -c 'pnpm test -- --grep '\\''it'\\'''\\''s'\\'' $HOME'`), script);
+  assert.doesNotMatch(script, /npm run|fail - nonpm|MANIFEST"\n/);
+  // Without the project's own checks, the run is package.json's, as before.
+  assert.match(checksScript(w), /npm run --silent "\$NAME"/);
+  assert.equal(checksScript(w), checksScript(w, []));
+  // Names and commands the run can't carry as given are refused before anything runs.
+  for (const bad of [[{ name: "two words", command: "x" }], [{ name: "-x", command: "x" }], [{ name: "unit", command: "a\nb" }], [{ name: "unit", command: " " }], [{ name: "unit", command: "a" }, { name: "unit", command: "b" }], Array.from({ length: 9 }, (_, i) => ({ name: `c${i}`, command: "x" }))])
+    assert.throws(() => checksScript(w, bad));
+  // The whole run's limit: 20 minutes a check, for the three package.json checks or the project's own, and 5 more.
+  assert.equal(checksTimeoutMs(), CHECKS_TIMEOUT_MS);
+  assert.equal(checksTimeoutMs(checks), CHECKS_TIMEOUT_MS);
+  assert.equal(checksTimeoutMs(Array.from({ length: 5 }, (_, i) => ({ name: `c${i}`, command: "x" }))), (5 * 1200 + 300) * 1000);
 });
 
 test("strict heads: the same commits on the same branch and the same base", () => {
