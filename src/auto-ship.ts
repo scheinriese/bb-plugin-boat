@@ -686,10 +686,12 @@ export class AutoShip {
    * failure here sends, unless its guard already logged this one (since
    * `since`, when the ship started). `by`: whose ship it was (plugin: the
    * auto-ship policy; chief: the owner's OK in the chief's chat; chat: the
-   * owner's own OK in the task's chat, their tray or their Ship click).
+   * owner's own OK in the task's chat, their tray or their Ship click). A
+   * ship a kill switch stopped is logged "stopped" already, and not again.
    */
   shipFailed(task: Task, reason: string, by: "plugin" | "chief" | "chat", since: string): void {
-    const logged = this.log.list({ kinds: ["failed"], limit: 50 }).some((entry) => entry.taskId === task.id && entry.at >= since);
+    // A kill switch's stop is logged too ("stopped"): the owner did that, so it isn't a failure to tell them about.
+    const logged = this.log.list({ kinds: ["failed", "stopped"], limit: 50 }).some((entry) => entry.taskId === task.id && entry.at >= since);
     if (logged) return;
     this.log.add({ projectId: task.boatProject ?? "", kind: "failed", by, taskId: task.id, title: task.title, repo: task.repo, baseBranch: task.baseBranch, prUrl: task.prUrl, detail: reason.slice(0, 600) });
     void this.deps

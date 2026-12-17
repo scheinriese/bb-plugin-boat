@@ -369,3 +369,77 @@ test("the plugin reports a ship its last run left unfinished when it starts, in 
   const failed = db.prepare("SELECT data FROM auto_ship_log WHERE kind = 'failed'").all() as { data: string }[];
   assert.deepEqual(failed.map((row) => (JSON.parse(row.data) as { taskId: string; by: string }).taskId), [task.id]);
 });
+
+test("a background ship stops before its push when the task is closed or auto-ship is paused meanwhile; a Pause isn't a failure to report", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 1);
+  // The work is thrown away while the checks run: no turn waits on the ship to stop it, so the ship checks itself.
+  e.store.update("t_ship", { status: "cancelled" });
+  e.open();
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.equal(e.told.at(-1)!.text, `[boat] Not shipped: task t_ship "Sticky header": task t_ship was cancelled while its checks ran, and nothing was pushed.`);
+
+  // Paused while the checks run: the agent hears why; the owner, who paused it, gets no failure.
+  await e.task("t_two");
+  e.review("t_two", "t_rev2");
+  e.hold();
+  assert.match(await e.tool("t_two"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 2);
+  const failuresBefore = e.notices.filter((notice) => notice.title.startsWith("Auto-ship failed")).length;
+  e.autoShip.pause("web", "settings");
+  await until("the ship ended", () => e.runtime.ships!.running("t_two") === null);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.match(e.told.at(-1)!.text, /^\[boat\] Not shipped: task t_two "Sticky header": auto-ship was paused or turned off for Web app before it shipped, and nothing was pushed\. Tell the owner/);
+  assert.equal(e.notices.filter((notice) => notice.title.startsWith("Auto-ship failed")).length, failuresBefore);
+  assert.equal(readAutoShips(e.runtime).find((entry) => entry.taskId === "t_two"), undefined);
+  assert.deepEqual(e.autoShip.log.list({ kinds: ["stopped"] }).map((entry) => entry.taskId), ["t_two"]);
+});
+
+test("a restart after the push landed says it shipped; a partial ship across repos says what landed", async (t) => {
+  const e = await setup(t);
+  await e.task();
+  const startedAt = new Date(Date.now() - 1_000).toISOString();
+  e.db.prepare("INSERT INTO ship_jobs (task_id, data, started_at) VALUES (?, ?, ?)").run(
+    "t_ship",
+    JSON.stringify({ taskId: "t_ship", title: "Sticky header", threadId: "home-web", source: "auto", background: true, phase: "pushing", baseBranch: "main", startedAt }),
+    startedAt,
+  );
+  e.store.addEvent("t_ship", "shipped", "Shipped 2 commits to main (abcdef1); approved automatically under the owner's auto-ship policy");
+  const next = new AbortController();
+  t.after(() => next.abort());
+  const store = e.store;
+  const after = new ShipJobs({
+    db: () => e.db as unknown as Database.Database, lifecycle: next.signal, task: (id) => store.get(id),
+    tell: async (threadId, text) => { e.told.push({ threadId, text }); },
+    failed: (task, reason, by, since) => e.autoShip.shipFailed(task, reason, by, since),
+    event: (taskId, kind, text) => { store.addEvent(taskId, kind, text); },
+    shipped: (taskId, since) => {
+      const shipped = store.latestEvent(taskId, "shipped");
+      return shipped !== null && Date.parse(shipped.at) >= Date.parse(since) ? shipped.text : null;
+    },
+    changed() {}, warn() {},
+  });
+  assert.equal(await after.recover(), 1);
+  assert.equal(e.told.at(-1)!.text, `[boat] Shipped task t_ship "Sticky header" before Harbormaster restarted: Shipped 2 commits to main (abcdef1).`);
+  assert.deepEqual(readAutoShips(e.runtime), []);
+
+  // Two repos: the first lands, the second's push is refused.
+  await e.autoOn();
+  (e.runtime as { ships: ShipJobs }).ships = after;
+  await e.task("t_two");
+  e.review("t_two", "t_rev2");
+  e.env.boat.shipError = Object.assign(new BoatError("Couldn't ship acme/billing → main: the push was refused (protected branch).", { code: "ship_push" }), {
+    shipped: [{ path: PATH, baseBranch: "main", sha: "abcdef1234567890", commits: 2 }],
+  });
+  assert.match(await e.tool("t_two"), /^Ship started/);
+  await until("the ship ended", () => after.running("t_two") === null);
+  assert.match(e.told.at(-1)!.text, /^\[boat\] Shipped part of task t_two "Sticky header" \(2 commits to main \(abcdef1\)\), then it stopped: Couldn't ship acme\/billing → main: the push was refused \(protected branch\)\./);
+  // Your move: the landed repo with Undo, and the failure (logged by the guard, once).
+  assert.deepEqual(readAutoShips(e.runtime).map((entry) => [entry.kind, entry.taskId]), [["failed", "t_two"], ["shipped", "t_two"]]);
+});

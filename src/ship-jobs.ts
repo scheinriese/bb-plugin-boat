@@ -1,8 +1,7 @@
 // Ships on their way: boat_ship (src/tools.ts), `bb boat task ship`
-// (src/cli.ts), the owner's Ship click (src/rpc.ts) and a ship the owner
-// approved in the chief's chat (src/team/chief-consent.ts). One ship per
-// task at a time: another one for it says "already shipping" instead of
-// starting a second run. Each is recorded (ship_jobs) until it ends, so a
+// (src/cli.ts) and the owner's Ship click (src/rpc.ts). One ship per task at
+// a time: another one for it says "already shipping" instead of starting a
+// second run. Each is recorded (ship_jobs) until it ends, so a
 // ship a plugin restart cut off is reported at the next start ("interrupted,
 // ship again") instead of leaving its chat waiting for an outcome that never
 // comes.
@@ -13,15 +12,16 @@
 // caller's turn, as before, then returns at once: the checks, the hold where
 // it applies and the push run here in the background, on the same path with
 // every gate, final check and consent rule unchanged (the guard's
-// beforeShip, BoatService.shipTask, then its ran or failed). The outcome is
-// posted to the task's orchestrator chat; one that didn't ship also goes to
-// Your move with a push notice, as an auto-ship failure does.
+// beforeShip, BoatService.shipTask, then its ran or failed), and one more:
+// a task closed or discarded while its checks ran ships nothing. The outcome
+// is posted to the task's orchestrator chat; one that didn't ship also goes
+// to Your move with a push notice, as an auto-ship failure does.
 import type Database from "better-sqlite3";
 import { describeClose } from "./close-outcome.ts";
 import type { Runtime } from "./runtime.ts";
 import { TaskError, type BoatService } from "./service.ts";
 import type { Task } from "./store.ts";
-import { shipConsent, shippedBefore, shippedEvidence, type ShipConsent } from "./team/consent.ts";
+import { shipConsent, shippedBefore, shippedEvidence, type ShipConsent, type ShippedRepo } from "./team/consent.ts";
 
 /**
  * Whose OK a ship goes under: auto (the auto-ship policy), chief (the
@@ -55,6 +55,8 @@ export interface ShipJobsDeps {
   failed?(task: Task, reason: string, by: "plugin" | "chief" | "chat", since: string): void;
   /** A line in the task's history. */
   event(taskId: string, kind: string, text: string): void;
+  /** What the task's history says it shipped since `since` (its "shipped" line), or null. */
+  shipped?(taskId: string, since: string): string | null;
   changed(): void;
   warn(message: string): void;
   now?(): number;
@@ -102,8 +104,8 @@ export class ShipJobs {
     const started = new Date(job.startedAt);
     const minutes = Math.max(0, Math.round((this.now() - started.getTime()) / 60_000));
     const when = `${started.toISOString().slice(11, 16)} UTC, ${minutes < 1 ? "less than a minute" : `${minutes} min`} ago`;
-    // A background ship, the owner's click and the chief's own ship post their outcome to the task's chats.
-    const told = job.background || job.source === "owner" || job.source === "chief" ? " You'll be told the outcome; don't ship it again meanwhile." : "";
+    // A background ship and the owner's click post their outcome to the task's chats.
+    const told = job.background || job.source === "owner" ? " You'll be told the outcome; don't ship it again meanwhile." : "";
     return `Already shipping, started ${when}.${told}`;
   }
 
@@ -139,7 +141,8 @@ export class ShipJobs {
     this.jobs.delete(job.taskId);
     if (!this.deps.lifecycle.aborted) {
       try {
-        this.deps.db().prepare(`DELETE FROM ship_jobs WHERE task_id = ?`).run(job.taskId);
+        // Its own row only: on a reload, the next run may have one of its own for this task.
+        this.deps.db().prepare(`DELETE FROM ship_jobs WHERE task_id = ? AND started_at = ?`).run(job.taskId, job.startedAt);
       } catch (error) {
         this.deps.warn(`ship record ${job.taskId}: ${message(error)}`);
       }
@@ -167,10 +170,15 @@ export class ShipJobs {
    * A guard's beforeShip (or none), with the job marked as pushing once it
    * passed: nothing more is awaited, so its last word (`live`, which
    * BoatService.shipTask calls after it) still comes right before the push.
+   * A background ship also refuses if its task was closed or discarded
+   * while its checks ran: no caller's turn is waiting on it to stop it.
    */
   wrapBeforeShip<A extends unknown[], R>(job: ShipJob, beforeShip: ((current: Task, ...rest: A) => Promise<R>) | undefined): (current: Task, ...rest: A) => Promise<R | undefined> {
     return async (current, ...rest) => {
       const checked = beforeShip ? await beforeShip(current, ...rest) : undefined;
+      const now = job.background ? this.deps.task(job.taskId) : null;
+      if (now && (now.status === "done" || now.status === "cancelled"))
+        throw new TaskError(`Not shipped: task ${job.taskId} was ${now.status === "done" ? "closed" : "cancelled"} while its checks ran, and nothing was pushed.`, "task_closed");
       this.pushing(job);
       return checked;
     };
@@ -217,8 +225,14 @@ export class ShipJobs {
     }
     const reason = message(outcome.error).replace(/^Not shipped: /, "");
     const hint = outcome.error instanceof TaskError && outcome.error.hint ? ` ${outcome.error.hint}` : "";
-    const detail = `Not shipped: ${reason}`;
-    this.notShipped(job, detail, "ship-failed");
+    // Repos that landed before a later one failed did ship.
+    const landed = shippedBefore(outcome.error);
+    if (landed.length > 0) {
+      this.notShipped(job, `Shipped part of it (${landedText(landed)}), then it stopped: ${reason}`, "ship-failed");
+      await this.post(job, `[boat] Shipped part of ${what} (${landedText(landed)}), then it stopped: ${reason}${hint}`);
+      return;
+    }
+    this.notShipped(job, `Not shipped: ${reason}`, "ship-failed");
     await this.post(job, `[boat] Not shipped: ${what}: ${reason}${hint}`);
   }
 
@@ -247,6 +261,12 @@ export class ShipJobs {
       }
     }
     for (const job of left) {
+      // Cut off after its push landed (closing the task, say): it shipped.
+      const shipped = job.phase === "pushing" ? (this.deps.shipped?.(job.taskId, job.startedAt) ?? null) : null;
+      if (shipped !== null) {
+        await this.post(job, `[boat] Shipped task ${job.taskId} "${job.title}" before Harbormaster restarted: ${shipped.split("; approved")[0]}.`);
+        continue;
+      }
       const text = interruptedText(job);
       this.notShipped(job, text, "ship-interrupted");
       await this.post(job, `[boat] ${text}`);
@@ -313,6 +333,11 @@ export function startedText(estimateMs: number | null): string {
   return `Ship started: checks running${about}, you'll be told the outcome. A [boat] message in this chat brings it: don't poll, and don't ship it again meanwhile.`;
 }
 
+/** What landed, in a line: "2 commits to main (abc1234), 1 commit to main (def5678)". */
+function landedText(shipped: readonly ShippedRepo[]): string {
+  return shipped.map((entry) => `${plural(entry.commits)} to ${entry.baseBranch} (${entry.sha.slice(0, 7)})`).join(", ");
+}
+
 /** The lines a ship's result reads as. */
 function shippedLines(shipped: readonly { commits: number; baseBranch: string; sha: string }[]): string[] {
   return shipped.map((entry) => `Shipped ${plural(entry.commits)} to ${entry.baseBranch} (${entry.sha.slice(0, 7)}).`);
@@ -347,11 +372,13 @@ export async function shipFromChat(runtime: Runtime, input: { threadId: string |
     if (!check.ok) {
       throw new TaskError(`Not shipped: ${check.reason}.`, "approval_required", check.hint ?? "Ship only when the user tells you to in this chat, or ask them to click Ship on the overview.");
     }
+    // The caller's turn stopped while the guard was read: nothing starts.
+    if (turn.signal.aborted) throw new TaskError("Not shipped: it was stopped before it started, and nothing was pushed.", "cancelled");
     if (ships === null) return await shipHere(runtime, task, check, input.keepOpen, signal, null);
     const source: ShipSource = check.runsChecks ? (check.runsChecks.by === "chief" ? "chief" : "auto") : "chat";
     const background = check.runsChecks !== undefined;
-    // What would refuse it at once refuses it now, not half an hour later.
-    if (background) service.assertShippable(service.mustGet(task.id));
+    // What would refuse it at once refuses it now, not half an hour later (a chat task's status read fresh, as shipTask reads it).
+    if (background) service.assertShippable(await service.refreshChatTask(task.id));
     const job = ships.begin(task, { source, background, threadId: task.orchestratorThreadId ?? input.threadId ?? null });
     if (job === null) {
       const other = ships.running(task.id)!;
@@ -382,8 +409,13 @@ async function shipNow(runtime: Runtime, task: Task, check: Extract<ShipConsent,
     check.failed?.(message(error), shippedBefore(error));
     throw error;
   });
-  check.ran?.(shippedEvidence(result.shipped), result.shipped);
-  runtime.changed();
+  // It shipped: nothing after this makes it "not shipped".
+  try {
+    check.ran?.(shippedEvidence(result.shipped), result.shipped);
+    runtime.changed();
+  } catch (error) {
+    runtime.bb.log.warn(`after shipping ${task.id}: ${message(error)}`);
+  }
   return result;
 }
 

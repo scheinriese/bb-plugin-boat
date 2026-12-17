@@ -700,6 +700,10 @@ export default async function plugin(bb: BbPluginApi) {
     event: (taskId, kind, text) => {
       store.addEvent(taskId, kind, text);
     },
+    shipped: (taskId, since) => {
+      const shipped = store.latestEvent(taskId, "shipped");
+      return shipped !== null && Date.parse(shipped.at) >= Date.parse(since) ? shipped.text : null;
+    },
     changed: () => runtime.changed(),
     warn: (message) => bb.log.warn(message),
   });
