@@ -1,7 +1,7 @@
 import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
-import { headsScript, parseHeads, sameHeads } from "./review-heads.ts";
+import { headsScript, parseHeads, sameHeads, shortSha } from "./review-heads.ts";
 import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -4042,12 +4042,78 @@ export class BoatService {
     };
   }
 
-  /** A new turn on reviewed work: the old verdict no longer covers it. */
+  /**
+   * A new turn on reviewed work: the old verdict no longer covers it. An
+   * approval of a recorded head is the exception: it stays until a turn
+   * really moves that head, which the turn's end checks
+   * (settleApprovalAfterTurn).
+   */
   private markChangedSinceReview(task: Task): void {
     if (task.role !== "implement") return;
     const last = this.store.latestEvent(task.id, "review");
     if (last === null || /^Changed since/.test(last.text)) return;
+    if (this.recordedApproval(task.id) !== null) return;
     this.store.addEvent(task.id, "review", "Changed since the last review");
+  }
+
+  /**
+   * The task's latest review when it's an approval, with the head it recorded
+   * (settleReview's "review-head"): each repo's head in the sandbox, or the
+   * pull request's head. Null otherwise (no head recorded: nothing to compare).
+   */
+  private recordedApproval(taskId: string): { reviewId: string; record: string; heads: RepoHead[] | null; pr: { url: string; head: string } | null } | null {
+    const review = this.store.latestEvent(taskId, "review")?.text ?? null;
+    if (reviewState(review) !== "approve") return null;
+    const reviewId = /^Review (\S+): /.exec(review!)?.[1];
+    const recorded = this.store.latestEvent(taskId, "review-head");
+    if (!reviewId || recorded === null) return null;
+    let parsed: { reviewId?: unknown; heads?: unknown; pr?: { url?: unknown; head?: unknown } | null };
+    try {
+      parsed = JSON.parse(recorded.text) as typeof parsed;
+    } catch {
+      return null;
+    }
+    if (parsed.reviewId !== reviewId) return null;
+    const heads = Array.isArray(parsed.heads) && parsed.heads.length > 0 ? (parsed.heads as RepoHead[]) : null;
+    const pr = typeof parsed.pr?.url === "string" && typeof parsed.pr.head === "string" ? { url: parsed.pr.url, head: parsed.pr.head } : null;
+    return heads === null && pr === null ? null : { reviewId, record: recorded.text, heads, pr };
+  }
+
+  /**
+   * After an implementation's turn ends (finished, failed or cut off): an
+   * approving review stays valid while the head it approved is still the
+   * task's head in every repo the task touches (or its pull request's head).
+   * A turn that moved one (a new commit, an amend, a rebase), or whose heads
+   * couldn't be read, takes the approval away; a turn that left them as they
+   * were records them again, as of now (a turn that ended after the record
+   * otherwise reads as one that moved them, src/team/review-recommendation.ts).
+   * The ship-time head checks stay as they are. Never fails the turn.
+   */
+  private async settleApprovalAfterTurn(task: Task): Promise<void> {
+    if (task.role !== "implement") return;
+    const approval = this.recordedApproval(task.id);
+    if (approval === null) return;
+    let unchanged = false;
+    if (approval.pr !== null) {
+      const facts = task.repo !== null && task.prUrl !== null ? await getPullRequest(task.repo, task.prUrl, this.hooks.lifecycle).catch(() => null) : null;
+      unchanged = facts !== null && facts.url === approval.pr.url && facts.head === approval.pr.head;
+    } else {
+      const now = await this.readHeads(task, this.hooks.lifecycle);
+      unchanged = now !== null && sameHeads(approval.heads!, now);
+    }
+    if (this.hooks.lifecycle.aborted) return;
+    // Only for the turn it read and the approval it compared: a newer turn's end checks again.
+    const current = this.store.get(task.id);
+    if (current === null || current.promptId !== task.promptId || current.status === "running" || current.status === "starting") return;
+    if (this.recordedApproval(task.id)?.record !== approval.record) return;
+    if (unchanged) {
+      const heads = approval.pr !== null ? [approval.pr.head] : approval.heads!.map((repo) => repo.head);
+      this.store.addEvent(task.id, "review-head", approval.record);
+      this.store.addEvent(task.id, "review-kept", `The turn didn't change the commits review ${approval.reviewId} approved (${heads.map(shortSha).join(", ")}): its approval still covers them`);
+    } else {
+      this.store.addEvent(task.id, "review", "Changed since the last review");
+    }
+    this.hooks.changed([task.id]);
   }
 
   /** Passive native registrations never transfer core's chat or machine ownership. */
@@ -6290,6 +6356,7 @@ export class BoatService {
           );
           if (failed === null) continue;
           this.store.addEvent(task.id, "failed", reason);
+          await this.settleApprovalAfterTurn(failed);
           changed.push(task.id);
         }
         continue;
@@ -6320,6 +6387,7 @@ export class BoatService {
           if (failed === null) continue;
           this.store.addEvent(task.id, "failed", reason);
           this.sizes.afterTurn(failed, { failed: true, sandbox }); // sizes
+          await this.settleApprovalAfterTurn(failed);
           changed.push(task.id);
           continue;
         }
@@ -6463,6 +6531,7 @@ export class BoatService {
       this.store.addEvent(task.id, "failed", error);
       this.sizes.afterTurn(failed, { failed: true }); // sizes
       await this.noteUnshipped(failed);
+      await this.settleApprovalAfterTurn(failed);
       return true;
     }
     const report = fresh ? parseReport(text) : { status: null, verdict: null };
@@ -6503,6 +6572,7 @@ export class BoatService {
     // A turn that ended without a new message may have been cut short (sizes).
     this.sizes.afterTurn(done, { failed: !fresh });
     await this.noteUnshipped(done);
+    await this.settleApprovalAfterTurn(done);
     return true;
   }
 
@@ -6644,6 +6714,7 @@ export class BoatService {
       this.store.addEvent(task.id, "failed", reason);
       this.sizes.afterTurn(updated, { failed: true, sandbox }); // sizes
       await this.noteUnshipped(updated, sandbox);
+      await this.settleApprovalAfterTurn(updated);
       return true;
     }
     const cutOff = !terminal;
@@ -6681,6 +6752,7 @@ export class BoatService {
     }
     this.sizes.afterTurn(updated, { failed: cutOff, interrupted: status === "interrupted", sandbox }); // sizes
     await this.noteUnshipped(updated, sandbox);
+    await this.settleApprovalAfterTurn(updated);
     return true;
   }
 

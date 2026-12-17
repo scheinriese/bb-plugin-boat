@@ -8,9 +8,10 @@
 // settleReview's "review-head": the pull request's head, or each repo's head
 // in the sandbox), and only when it read the same head when it started and
 // when it finished. A task's head moves only with a turn (its agent commits
-// in turns, and a new turn on reviewed work adds "Changed since the last
-// review"), so the recorded head is the task's head exactly while the latest
-// review is that approval and no turn ran, or runs, after it was recorded.
+// in turns; a turn that moved an approved head adds "Changed since the last
+// review" when it ends, and one that left it as it was records it again), so
+// the recorded head is the task's head exactly while the latest review is
+// that approval and no turn ran, or runs, after it was recorded.
 import type { Ask } from "../../contract-team.ts";
 import { reviewState } from "../board.ts";
 import type { Task } from "../store.ts";
