@@ -467,6 +467,16 @@ test("the drain's last check finds the same work started outside the queue and s
   if(kind==="same"){assert.equal(receipt.state,"started");assert.equal(receipt.taskId,direct.id);}else{assert.equal(receipt.state,"waiting");assert.equal(receipt.linkedTaskId,direct.id);
    e.queue.keep(q.id,receipt.revision);await drain(e);assert.equal(e.registry.list().length,2);assert.equal(e.queue.get(q.id)!.state,"started");}}
 });
+test("naming a request from a start already waiting as its own request replaces the named one; the drain starts one task",async t=>{
+ const e=setup();t.after(()=>e.dispose());const a=await e.queued();
+ const codex:StartTaskInput={...input,title:"Cart drawer on Codex",brief:"Implement the quantity controls. Use Codex.",provider:"codex"};
+ const b=await e.queued(codex);assert.notEqual(b.id,a.id);assert.equal(e.queue.get(a.id)!.state,"waiting");
+ // The lead dispatches the replacement again, now naming the original request.
+ const again=await e.queue.launch(codex,5000,{replaces:a.id});assert.equal(again.kind,"queued");if(again.kind!=="queued")throw Error("Not queued");assert.equal(again.request.id,b.id);
+ await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+ const replaced=e.queue.get(a.id)!;assert.equal(replaced.state,"cancelled");assert.match(replaced.message,new RegExp(`Replaced by request ${b.id}`));
+ assert.equal(e.queue.get(b.id)!.state,"started");assert.equal(e.registry.list()[0]!.title,"Cart drawer on Codex");
+});
 test("a named replacement that has to wait replaces the request; naming another chat's or a started request is refused",async t=>{
  const e=setup();t.after(()=>e.dispose());const q=await e.queued();
  const replacement=await e.queue.launch({...input,provider:"codex"},5000,{replaces:q.id});assert.equal(replacement.kind,"queued");if(replacement.kind!=="queued")throw Error("Not queued");

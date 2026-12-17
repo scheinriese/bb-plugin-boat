@@ -224,7 +224,11 @@ export function createStartQueue(deps: StartQueueDeps) {
       try { plain = durableStartInput(input); } catch { throw new TaskError("The task request is invalid or exceeds the queue's supported bounds.", "invalid_task"); }
       const replaces = options.replaces?.trim() ? named(options.replaces.trim(), input, options) : null;
       const existing = store.pending(plain, parentGeneration);
-      if (existing) { deps.wake(); return { kind: "queued", request: existing.dto, pending: true }; }
+      if (existing) {
+        // Already waiting as another request: the named one is replaced by it, never run too.
+        if (replaces && replaces.dto.id !== existing.dto.id && store.replace(replaces.dto.id, existing.dto.id)) deps.changed();
+        deps.wake(); return { kind: "queued", request: existing.dto, pending: true };
+      }
       // Requests waiting now: one that starts meanwhile as this same work refuses this start.
       const watched = store.live(input.orchestratorThreadId ?? null, options.anyChat === true).map(entry => entry.dto.id);
       const revision = deps.policyRevision?.() ?? 0;
