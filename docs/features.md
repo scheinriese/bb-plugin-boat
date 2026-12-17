@@ -600,7 +600,12 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     `.gitattributes` give other line endings on checkout, like a `.bat`
     file with CRLF, counts when it's exactly what git's checkout writes). After a rebase or new commits, a new approving
     review is enough. Each ship waits 30 seconds first, then pushes
-    exactly the reviewed commit.
+    exactly the reviewed commit. The checks can take a while, so
+    `boat_ship` answers at once ("Ship started: checks running") and the
+    orchestrator hears the outcome in its chat when it's done; one that
+    didn't ship shows in Your move too. Shipping a task that's already on
+    its way says so instead of starting again, and a ship a restart cut
+    off is reported as interrupted, to ship again.
   - It never goes past branch protection or required reviews, never
     force-pushes or deletes a branch, and only touches the project's base
     branch and repos. Changing the project's repos, base branches or

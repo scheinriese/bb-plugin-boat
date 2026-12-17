@@ -1816,6 +1816,32 @@ guard right before the merge is submitted). A Pause during any of them
 stops it and logs "stopped". Once submitted, a merge isn't torn down
 halfway.
 
+**In the background** (`src/ship-jobs.ts`). A push ship whose guard runs
+the checks (this policy's, or the owner's OK in the chief's chat, §5.13:
+`ShipConsent.runsChecks`) can take as long as the checks, half an hour or
+more, longer than an agent's tool call lives. `boat_ship` and `bb boat
+task ship` check the guard in the caller's turn as before, and what would
+refuse at once still does (no approving review, another chat, a task
+still working); then they return "Ship started: checks running (about N
+min), you'll be told the outcome". N is how long the last ship with checks
+to that repo and base took (`ship_times`); with none, it's left out. The
+checks, the hold and the push then run under the plugin's lifetime, not
+the caller's turn, on the same path: the same `beforeShip`, `shipTask`,
+`live`, `ran` and `failed`, so every gate and final check is unchanged.
+The outcome goes to the task's orchestrator chat as a `[boat]` message:
+"Shipped … to <base> (<sha>)", or "Not shipped: <reason>" with the hint.
+One that didn't ship is also logged "failed" (Your move, with the
+"Auto-ship failed" or "Ship failed" push notice) unless its guard logged
+it already. A ship with no checks (the owner's own OK, a Team grant) still
+answers in its call. Every ship, the owner's Ship click and the chief's
+own included, is recorded per task (`ship_jobs`) while it runs: another
+ship of a task already shipping answers "Already shipping, started <time>"
+and starts nothing, and the overview's Ship opens no confirmation for it.
+A record left when the plugin starts (a few seconds after, so a reload's
+outgoing run can finish first) is a ship a restart cut off: its chat, Your
+move and the task's history say "interrupted … Ship again" (or, if it was
+pushing, that some of it may have landed and to check the base first).
+
 **Hard limits auto never overrides.**
 
 - Only the project's base branch, in the project's own repos (a task
