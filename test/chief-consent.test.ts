@@ -13,6 +13,7 @@ import type { Ask, Member, TeamState } from "../contract-team.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { chiefConsent, heardFromOwner } from "../src/owner-consent.ts";
+import { checksHash } from "../src/auto-checks.ts";
 import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
@@ -218,7 +219,8 @@ test("an owner turn in the chief's chat ships the task it names: reviewed head, 
     { provenance: approval!.consent.words?.provenance, threadId: approval!.consent.words?.threadId, messageId: approval!.consent.words?.messageId, quote: approval!.consent.words?.quote },
     { provenance: "owner words in chief chat", threadId: CHIEF, messageId, quote: "Ship t_one" },
   );
-  assert.deepEqual(approval!.consent.subject, { kind: "ship", taskId: "t_one", reviewId: "t_rev1", heads: [{ path: pathOf("t_one"), head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 2 }] });
+  // Bound to the checks it runs too (here package.json's: the hash of none).
+  assert.deepEqual(approval!.consent.subject, { kind: "ship", taskId: "t_one", reviewId: "t_rev1", heads: [{ path: pathOf("t_one"), head: HEAD_A, base: BASE, branch: "boat/sticky", commits: 2 }], checks: checksHash(null) });
   // The task's history says who approved it; the lead's chat is told; a push notice goes out.
   assert.match(e.store.latestEvent("t_one", "shipped")!.text, /approved by the owner in the chief's chat \(oc_\w+; independent review t_rev1/);
   assert.ok(e.told.some((note) => note.threadId === LEAD && /^\[boat\] Shipped task t_one .* with the owner's OK in the chief's chat/.test(note.text)));
@@ -939,6 +941,57 @@ test("an OK in the chief's chat covers the project's own checks as they were whe
   assert.equal(e.shipsOf("t_two").length, 0);
 });
 
+test("review repro: a ship OK'd in the chief's chat is bound to its checks' hash; a change while they run, or before the push, refuses it and spends nothing", async (t) => {
+  const e = await setup(t);
+  const UNIT = { name: "unit", command: "pnpm test:unit" };
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_CHECKS_DONE") || !script.includes("bash -c")) return previous(script);
+    e.sandbox.onChecks?.();
+    const names = [...script.matchAll(/^echo "BOAT_CHECK 0 (\S+) \$CODE"$/gm)].map((match) => match[1]!);
+    return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${names.join(" ")}\n${names.map((name) => `BOAT_CHECK 0 ${name} 0`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  await sleep(2);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  // The repro: while the plugin runs the checks the OK covers, they're changed to ones that pass anything.
+  let changed = false;
+  e.sandbox.onChecks = () => {
+    if (changed) return;
+    changed = true;
+    e.projects.save(projectInput(e.projects.get("web")!), { checks: [{ name: "unit", command: "true" }] });
+  };
+  e.says(CHIEF, "Ship t_one");
+  const during = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(during.result?.items.map((item) => item.outcome), ["not done"], during.text);
+  assert.match(during.result!.items[0]!.detail, /Web app's checks changed after the owner's OK in the chief's chat, so the owner's OK doesn't cover the checks it would run now/);
+  assert.equal(e.shipsOf("t_one").length, 0);
+  const [kept] = approvals(e);
+  assert.equal(kept?.status, "active", "nothing spent");
+  assert.equal((kept?.consent.subject as { checks?: string }).checks, checksHash([UNIT]), "bound to the checks as they were");
+  // The lead's ship under that approval refuses too, now and after the checks go back to what the OK covered.
+  e.sandbox.onChecks = null;
+  await assert.rejects(e.leadShips("t_one"), /checks changed after the owner's OK/);
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  await assert.rejects(e.leadShips("t_one"), /checks changed after the owner's OK/);
+  // Before the push: a change during the last head read, after the checks passed.
+  await e.task("t_two");
+  await e.review("t_two", "t_rev2");
+  await sleep(2);
+  let reads = 0;
+  e.sandbox.onHeadRead = (path) => {
+    if (path !== pathOf("t_two") || ++reads !== 3) return;
+    e.projects.save(projectInput(e.projects.get("web")!), { checks: [{ name: "unit", command: "true" }] });
+  };
+  e.says(CHIEF, "Ship t_two");
+  const before = await e.approve({ action: "ship", targets: ["t_two"], quote: "Ship t_two" });
+  assert.deepEqual(before.result?.items.map((item) => item.outcome), ["not done"], before.text);
+  assert.match(before.result!.items[0]!.detail, /checks changed after the owner's OK/);
+  assert.equal(e.shipsOf("t_two").length, 0);
+  assert.ok(reads >= 3, "the change came after the checks ran");
+});
+
 test("an OK in the chief's chat runs the checks of every project on the base it lands on: another project there without them, or with others, refuses", async (t) => {
   const e = await setup(t);
   const UNIT = { name: "unit", command: "pnpm test:unit" };
@@ -958,7 +1011,8 @@ test("an OK in the chief's chat runs the checks of every project on the base it 
   }
   e.says(CHIEF, "Ship t_copy and t_none");
   const refused = await e.approve({ action: "ship", targets: ["t_copy", "t_none"], quote: "Ship t_copy and t_none" });
-  assert.deepEqual(refused.result?.items.map((item) => item.outcome), ["not done", "not done"], refused.text);
+  // Not covered: the OK can't bind to one set of checks, so no approval is made at all.
+  assert.deepEqual(refused.result?.items.map((item) => item.outcome), ["not covered", "not covered"], refused.text);
   for (const item of refused.result!.items) assert.match(item.detail, /Web app and Web copy land on the same base branch with different checks|Web copy and Web app land on the same base branch with different checks/);
   assert.equal(e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).length, 0, "no check ran");
   // The same checks everywhere on that base: a task in either project, or in none, runs them.

@@ -245,7 +245,10 @@ async function shipSubject(runtime: Runtime, task: Task, at: number, batch: bool
   // the reviewed head anyway: the ship wakes the sandbox and the guard compares them before the push.
   const now = await runtime.service.readHeads(task, signal);
   if (now && !sameHeads(reviewed.review.heads, now)) return { ok: false, reason: `its commits changed since review ${reviewed.review.reviewId} approved them` };
-  return { ok: true, subject: { kind: "ship", taskId: task.id, reviewId: reviewed.review.reviewId, heads: reviewed.review.heads } };
+  // Bound to the checks it runs as they were when the owner wrote: a change of them later refuses the ship.
+  const checks = auto.checksCovered(runtime.service.store.get(task.id) ?? task, at);
+  if (!checks.ok) return { ok: false, reason: `${checks.reason}, so their words don't cover the checks it would run` };
+  return { ok: true, subject: { kind: "ship", taskId: task.id, reviewId: reviewed.review.reviewId, heads: reviewed.review.heads, checks: checks.hash } };
 }
 
 /**

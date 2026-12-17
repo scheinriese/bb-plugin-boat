@@ -25,6 +25,7 @@
 // project set --check name=command`, src/projects.ts) runs those instead of
 // package.json's, every one of them, in order, with the same verification
 // before each and after the last; the checkout never decides which run.
+import { createHash } from "node:crypto";
 import { shellQuote } from "./providers/shell.ts";
 
 export const AUTO_CHECKS = ["test", "typecheck", "build"] as const;
@@ -36,6 +37,14 @@ export const AUTO_CHECKS = ["test", "typecheck", "build"] as const;
 export interface ProjectCheck {
   name: string;
   command: string;
+}
+/**
+ * What an approval of a ship binds to (docs/team/SPEC.md §5.13): sha256 of
+ * the checks it runs, names and commands in order; none (package.json's) is
+ * the hash of an empty list.
+ */
+export function checksHash(checks: readonly ProjectCheck[] | null | undefined): string {
+  return createHash("sha256").update(JSON.stringify((checks ?? []).map(({ name, command }) => [name, command]))).digest("hex");
 }
 /** A check's name: a word of letters, digits, dots, dashes and underscores (the run's own output lines carry it). */
 export const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;

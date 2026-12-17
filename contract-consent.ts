@@ -54,8 +54,14 @@ export const ownerConsentSchema = z.object({
     // can't tell its app from a CLI client (docs/team/SPEC.md §5.12).
     /** Undo of one automatic ship (a revert commit or a revert pull request). */
     z.object({ kind: z.literal("undo"), auditId: z.string() }),
-    /** chief-chat: ship one task, bound to the review that approved it and the head that review recorded. */
-    z.object({ kind: z.literal("ship"), taskId: z.string(), reviewId: z.string(), heads: z.array(boundHeadSchema).min(1) }),
+    /**
+     * chief-chat: ship one task, bound to the review that approved it, the
+     * head that review recorded, and `checks`: the sha256 of the checks the
+     * plugin runs before it (src/auto-checks.ts checksHash), as they were when
+     * the owner wrote. A ship whose checks hash differently, or that has none
+     * (a record from before), refuses.
+     */
+    z.object({ kind: z.literal("ship"), taskId: z.string(), reviewId: z.string(), heads: z.array(boundHeadSchema).min(1), checks: z.string().optional() }),
     /** chief-chat: merge one task's pull request at the head its approving review recorded. */
     z.object({ kind: z.literal("merge"), taskId: z.string(), reviewId: z.string(), prUrl: z.string(), head: z.string(), base: z.string() }),
   ]),

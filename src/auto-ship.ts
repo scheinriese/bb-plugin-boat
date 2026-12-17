@@ -24,7 +24,7 @@ import { covers, policyScope, sameChecks, type AutoPolicy, type ConsentSubject, 
 import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
-import { checkStates, type CheckRun, type ProjectCheck } from "./auto-checks.ts";
+import { checksHash, checkStates, type CheckRun, type ProjectCheck } from "./auto-checks.ts";
 import { affirmative, chiefAffirmative } from "./owner-intent.ts";
 import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
@@ -792,7 +792,18 @@ export class AutoShip {
     const bound = work.subject;
     if (bound.kind !== "ship" || bound.taskId !== task.id) return { ok: false, reason: "the owner's approval in the chief's chat is for something else", hint: null };
     if (task.delivery !== "push") return { ok: false, reason: `${task.id} delivers through a pull request, which merges instead`, hint: null };
-    /** The approval and the review, now; throws why not. */
+    /**
+     * The checks it runs, now: the ones the owner's OK is bound to (their
+     * hash), as they were when the owner wrote. Throws when they aren't.
+     */
+    const checksNow = (now: Task): readonly ProjectCheck[] | null => {
+      const covered = this.checksCovered(now, work.writtenAt);
+      if (!covered.ok) throw new TaskError(`Not shipped: ${covered.reason}, so the owner's OK doesn't cover the checks it would run now.`, "approval_stale", ASK_AGAIN);
+      if (bound.checks === undefined || covered.hash !== bound.checks)
+        throw new TaskError("Not shipped: the checks it would run aren't the ones the owner's OK in the chief's chat covered (they changed since it).", "approval_stale", ASK_AGAIN);
+      return covered.checks;
+    };
+    /** The approval, the review and the checks, now; throws why not. */
     const still = (now: Task) => {
       const problem = work.problem();
       if (problem) throw new TaskError(`Not shipped: ${problem}.`, "approval_stale", ASK_AGAIN);
@@ -800,6 +811,7 @@ export class AutoShip {
       if (!reviewed.ok) throw new TaskError(`Not shipped: ${reviewed.reason}.`, "approval_stale", ASK_AGAIN);
       if (reviewed.review.reviewId !== bound.reviewId)
         throw new TaskError(`Not shipped: a newer review (${reviewed.review.reviewId}) replaced ${bound.reviewId}, the one the owner's OK covered.`, "approval_stale", ASK_AGAIN);
+      checksNow(now);
     };
     try {
       still(task);
@@ -834,15 +846,19 @@ export class AutoShip {
           if (why) throw new TaskError(`Not shipped: ${why}.`, "approval_stale", ASK_AGAIN);
         };
         await verify();
-        // The checks, run by the plugin at exactly the commits it will push: the project's own, as the owner's words cover them.
-        const checked = await this.deps.service.runChecks(current, bound.heads.map((repo) => ({ path: repo.path, head: repo.head })), this.approvedChecks(current, work), signal);
+        // The checks, run by the plugin at exactly the commits it will push: the ones the owner's OK covers.
+        const checked = await this.deps.service.runChecks(current, bound.heads.map((repo) => ({ path: repo.path, head: repo.head })), checksNow(current), signal);
+        // A change while they ran: what ran isn't what's covered now.
+        checksNow(current);
         runs = checked.runs;
         if (!checked.ok) throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", `Have the task fix it (a follow-up) and request a new review. ${ASK_AGAIN}`);
         await verify();
         return {
           pin: bound.heads.map((repo) => ({ path: repo.path, head: repo.head, base: repo.base })),
-          // The last word, with nothing awaited before the push: spend the approval.
+          // The last word, with nothing awaited before the push: the checks are still the bound ones, and the
+          // approval is spent, in one step.
           live: () => {
+            checksNow(current);
             work.spend();
             spent = true;
           },
@@ -867,28 +883,29 @@ export class AutoShip {
   }
 
   /**
-   * The checks a ship the owner OK'd in the chief's chat runs: the own checks
-   * of the projects on the repos and base branches it lands on, and of its
-   * own project (or, with none, package.json's), as they were when the owner
-   * wrote. Throws when that can't be told: its project is gone, one of them
-   * was added or its checks changed after their words, or they don't agree.
+   * The checks a ship of this task the owner OKs in the chief's chat runs,
+   * and their hash (what the OK binds to): the own checks of the projects on
+   * the repos and base branches it lands on, and of its own project (or, with
+   * none, package.json's), as they were when the owner wrote (`at`). Not ok
+   * when that can't be told: its project is gone, one of them was added or
+   * its checks changed after their words, or they don't agree.
    */
-  private approvedChecks(task: Task, work: ApprovedWork): readonly ProjectCheck[] | null {
+  checksCovered(task: Task, at: number): { ok: true; checks: readonly ProjectCheck[] | null; hash: string } | { ok: false; reason: string } {
     const own = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
-    const refuse = (why: string) => new TaskError(`Not shipped: ${why}, so the owner's OK doesn't cover the checks it would run now.`, "approval_stale", ASK_AGAIN);
-    if (task.boatProject && own === null) throw refuse(`its project ${task.boatProject} is gone`);
+    if (task.boatProject && own === null) return { ok: false, reason: `its project ${task.boatProject} is gone` };
     const lands = [[task.repo, task.baseBranch], ...task.extraRepos.map((extra) => [extra.repo, extra.baseBranch])].filter((pair): pair is [string, string] => pair[0] !== null && pair[1] !== null);
     const covering = this.deps.projects.list().filter((project) => project.repos.some((entry) => lands.some(([repo, base]) => entry.repo.toLowerCase() === repo.toLowerCase() && entry.baseBranch === base)));
     const projects = [...(own ? [own] : []), ...covering.filter((project) => project.id !== own?.id)];
-    const after = (at: string | undefined) => at !== undefined && !(Date.parse(at) < work.writtenAt);
+    const after = (when: string | undefined) => when !== undefined && !(Date.parse(when) < at);
     for (const project of projects) {
-      if (after(project.createdAt)) throw refuse(`${project.name} was added after the owner's OK in the chief's chat`);
-      if (after(project.checksAt)) throw refuse(`${project.name}'s checks changed after the owner's OK in the chief's chat`);
+      if (after(project.createdAt)) return { ok: false, reason: `${project.name} was added after the owner's OK in the chief's chat` };
+      if (after(project.checksAt)) return { ok: false, reason: `${project.name}'s checks changed after the owner's OK in the chief's chat` };
     }
     // Projects on the same repo and base that disagree: no one of their checks gates the base for the others.
     if (projects.some((project) => !sameChecks(project.checks, projects[0]!.checks)))
-      throw refuse(`${projects.map((project) => project.name).join(" and ")} land on the same base branch with different checks`);
-    return projects[0]?.checks ?? null;
+      return { ok: false, reason: `${projects.map((project) => project.name).join(" and ")} land on the same base branch with different checks` };
+    const checks = projects[0]?.checks?.length ? projects[0].checks : null;
+    return { ok: true, checks, hash: checksHash(checks) };
   }
 
   /**

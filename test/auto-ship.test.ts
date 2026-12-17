@@ -16,6 +16,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { autoShipRpcContract, type AutoShipEntry, type AutoShipProject } from "../contract-auto.ts";
 import { ownerConsentSchema, type OwnerConsent } from "../contract-consent.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
+import { checksHash } from "../src/auto-checks.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
 import { ProjectStore, projectInput } from "../src/projects.ts";
@@ -172,7 +173,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   };
   // The owner's words come after the project was added (turning on refuses words that don't).
   await sleep(2);
-  return { env, store, projects, autoShip, runtime, notices, api, rpc, task, review, ship, say, turnOn, ownerSays, enable, now, pr, chat, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
+  return { env, store, projects, db: handle, autoShip, runtime, notices, api, rpc, task, review, ship, say, turnOn, ownerSays, enable, now, pr, chat, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
 }
 
 /** Wait until the project's ship is in `phase`. */
@@ -571,6 +572,50 @@ test("a project's own checks: the policy covers exactly them, its ships run exac
   assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
 });
 
+test("review repro: a ship the owner OK'd in the chief's chat checks the bound checks' hash in its last word, in the step that spends the approval", async (t) => {
+  const e = await setup(t);
+  const UNIT = { name: "unit", command: "pnpm test:unit" };
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_CHECKS_DONE") || !script.includes("bash -c")) return previous(script);
+    const names = [...script.matchAll(/^echo "BOAT_CHECK 0 (\S+) \$CODE"$/gm)].map((match) => match[1]!);
+    return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${names.join(" ")}\n${names.map((name) => `BOAT_CHECK 0 ${name} 0`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  await e.task();
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  await sleep(2);
+  // The owner's OK in the chief's chat, as src/team/consent.ts hands it over: bound to the head, the review and the checks.
+  const heads = [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }];
+  let spent = 0;
+  const work = (checks: string | undefined) => ({
+    id: "oc_test", subject: { kind: "ship" as const, taskId: "t_ship", reviewId: "t_rev", heads, ...(checks === undefined ? {} : { checks }) },
+    writtenAt: Date.now(), problem: () => null, spend: () => { spent += 1; }, settle: () => {},
+  });
+  // Bound to other checks, or to none (a record from before): refused before anything runs.
+  for (const checks of [checksHash(null), undefined]) {
+    const refused = e.autoShip.approvedShip(e.store.get("t_ship")!, work(checks));
+    assert.equal(refused.ok, false);
+    assert.match((refused as { reason: string }).reason, /the checks it would run aren't the ones the owner's OK in the chief's chat covered/);
+  }
+  // Bound to these: the checks run; then a write that changes them without a save (so no time of change) lands
+  // right before the push. The last word refuses, and spends nothing.
+  const check = e.autoShip.approvedShip(e.store.get("t_ship")!, work(checksHash([UNIT])));
+  assert.ok(check.ok);
+  const guard = await check.beforeShip!(e.store.get("t_ship")!);
+  const run = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
+  assert.ok(run.includes(`bash -c 'pnpm test:unit'`));
+  const project = e.projects.get("web")!;
+  e.db().prepare(`UPDATE projects SET data = ? WHERE id = ?`).run(JSON.stringify({ ...project, checks: [{ name: "unit", command: "true" }] }), "web");
+  assert.equal(e.projects.get("web")!.checksAt, project.checksAt, "no time of change to go by");
+  assert.throws(() => guard!.live!(), /the checks it would run aren't the ones the owner's OK in the chief's chat covered/);
+  assert.equal(spent, 0);
+  // As they were: the last word spends it.
+  e.db().prepare(`UPDATE projects SET data = ? WHERE id = ?`).run(JSON.stringify(project), "web");
+  guard!.live!();
+  assert.equal(spent, 1);
+});
+
 test("in an auto project a ship by hand needs the owner's own command to ship that item, in the turn it started, pinned to the head it saw; nothing else overrides the guards", async (t) => {
   const e = await setup(t);
   await e.enable();
@@ -773,11 +818,10 @@ test("structural: only the owner's words in the orchestrator chat or the chief's
   // No project input takes auto.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /"auto"/, source.path);
-  // A project's own checks: no project input carries them, and only the owner's paths name them in a save (the CLI,
-  // which refuses them from an agent's chat, and a config import); no agent tool or UI handler does.
+  // A project's own checks: no project input carries them, and no import names them in a save.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /checks/, source.path);
-  assert.deepEqual(callers(/\.save\([^;]*\{ checks/), ["src/cli.ts", "src/config.ts"]);
+  assert.deepEqual(callers(/\.save\([^;]*\{ checks/), ["src/cli.ts"]);
 });
 
 const PR_URL = "https://github.com/acme/web/pull/7";
