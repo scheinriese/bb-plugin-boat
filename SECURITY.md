@@ -174,12 +174,14 @@ base hasn't moved), and the checks passed on that head. For pull requests
 the plugin reads GitHub's checks on the head. For projects that ship
 without pull requests, the plugin runs the checks itself in the task's
 sandbox at that exact commit and records each exit code; a review's own
-report of its checks never counts. Unless you gave the project checks of
-its own (below), which checks are required comes from
-the approved commit's own package.json: `test` always (a commit without one
-doesn't ship), `typecheck` and `build` when it defines them. The plugin
-works this out before any check runs, but only after it has confirmed the
-checkout is exactly that commit (below), and from bytes it has verified,
+report of its checks never counts. It decides the checks for each repo of
+the task on its own. Unless you gave the project checks of its own for
+that repo (below), which checks are required comes from the approved
+commit's own package.json: `test` always (a package.json without one
+doesn't ship), `typecheck` and `build` when it defines them; a repo with
+neither runs none (below). The plugin works this out before any check
+runs, but only after it has confirmed the checkout is exactly that commit
+(below), and from bytes it has verified,
 never from a blob in the checkout's object store: git doesn't check a blob
 it reads (`git cat-file blob <commit>:package.json`) against its ID, so a
 forged loose object written into `.git/objects` under the ID the commit's
@@ -187,8 +189,8 @@ tree records could drop `typecheck` and `build`. The plugin takes the
 package.json bytes it just hashed against the commit's tree, writes them to
 the run's temporary folder, checks that `git hash-object --no-filters` of
 that copy equals the tree's entry (`git rev-parse <commit>:package.json`),
-and only then reads the scripts from it. A package.json that's missing,
-isn't a regular file, can't be parsed or doesn't verify refuses the ship.
+and only then reads the scripts from it. A package.json that isn't a
+regular file, can't be parsed or doesn't verify refuses the ship.
 Before each check, and after
 the last, the sandbox must still be exactly at that commit, whatever the
 checkout's git config, index or object store says. The plugin reads the
@@ -238,29 +240,50 @@ checks are only as good as the project's scripts, which
 live in the branch the task's agent wrote. Keep CI and branch rules on the
 base branch.
 
+**A repo with no checks defined.** A repo whose approved commit has no
+package.json, and none of the project's checks for it, runs no checks: it
+ships on the independent review alone, and the run says so ("no checks
+defined for <repo>" in its outcome and in the ship's audit entry). The
+plugin decides that only from the commit's root tree it read raw and hashed
+against its ID (no entry named package.json at all: a folder, link or
+submodule by that name still refuses), and git must agree. That repo is
+still verified like any other, before and after: HEAD is the commit, every
+file is the commit's, and nothing untracked or hidden is there. Each repo
+of the run says once which checks it runs, so a check's output in another
+repo can't add a second answer. A task's agent could delete package.json
+in its commit, just as it could empty its test script; the review reads
+that change. To gate such a repo, give it checks of its own
+(`--check name@owner/repo=command`, below).
+
 **A project's own checks.** Where package.json's scripts aren't the right
 gates (a repo whose real checks need other tooling, or whose full build
-can't run in a sandbox), a project can have checks of its own. Ships the
-plugin checks itself then run exactly those, each with bash in the approved
-checkout (in each repo's, for a task across several), every one of them, in
-order, after the same verification as above and with the same limits and
-output; package.json isn't read. Anyone may propose them, an agent
-included: `bb boat project set <id> --check unit="pnpm test:unit" --check
-lint="pnpm lint"` (in order; `--check none` proposes going back to
-package.json's). Only you apply them:
+can't run in a sandbox), a project can have checks of its own. Each names
+the repo it runs in. Ships the plugin checks itself then run exactly those
+for each repo, each with bash in that repo's approved checkout, every one
+of them, in order, after the same verification as above and with the same
+limits and output; package.json isn't read there. A repo they don't name
+runs package.json's as above (none without one). Anyone may propose them,
+an agent included: `bb boat project set <id> --check unit="pnpm test:unit"
+--check lint="pnpm lint"` (in order, in the project's first repo; `--check
+lint@acme/api="make lint"` for another of its repos; `--check none`
+proposes going back to package.json's). A proposal always stores each
+check's repo, so reordering the project's repos later can't move one.
+Checks you approved before checks named their repo run in every repo, as
+they did. Only you apply them:
 
 - A proposal changes nothing by itself. It gets an id from a hash of its
-  project and exact commands (`c_3f9a2b`), and waits, with that id, its
-  commands and what they replace, in Your move and the tray of the chief's
-  chat (to read; there's nothing to tap); the chief's chat gets a message
-  with them, and your devices get a notice. It applies only when your own
-  message in the chief's chat names that id, "Approve checks c_3f9a2b", and
-  only if you wrote it after the proposal was made. The chief passes your
-  words to `team_owner_approve`, which checks them as for any approval
-  there, and right before applying them, with nothing in between, that the
-  proposal waiting still has that id. "Approve checks for <project>" approves
-  nothing (by then another proposal could be waiting under that name); the
-  chief tells you the id instead.
+  project and exact commands and repos (`c_3f9a2b`), so the same commands
+  in another repo are another proposal with another id. It waits, with that
+  id, its commands, their repos and what they replace, in Your move and the
+  tray of the chief's chat (to read; there's nothing to tap); the chief's
+  chat gets a message with them, and your devices get a notice. It applies
+  only when your own message in the chief's chat names that id, "Approve
+  checks c_3f9a2b", and only if you wrote it after the proposal was made.
+  The chief passes your words to `team_owner_approve`, which checks them as
+  for any approval there, and right before applying them, with nothing in
+  between, that the proposal waiting still has that id. "Approve checks for
+  <project>" approves nothing (by then another proposal could be waiting
+  under that name); the chief tells you the id instead.
 - Each id names one set of commands for good. A new proposal replaces the
   one waiting and gets another id, so words naming the old one never apply
   it. Six hex digits are few enough that an agent could try commands until
@@ -276,16 +299,16 @@ package.json's). Only you apply them:
   them, and one added again under its id is a new project. Anyone may
   withdraw a proposal (`bb boat project set <id> --withdraw-checks`):
   nothing changes.
-- Auto-ship covers exactly the checks it was turned on with ("Auto-ship
-  turned on" says which, with their commands), and your words turn it on
-  only if you wrote them after the project was added and its checks last
-  changed. A change turns it off at once, stops a ship on its way, and
+- Auto-ship covers exactly the checks it was turned on with, each in its
+  repo ("Auto-ship turned on" says which, with their commands), and your
+  words turn it on only if you wrote them after the project was added and
+  its checks last changed. A change turns it off at once, stops a ship on its way, and
   sends "Auto-ship turned off for <project>" with every reason; only your
   new words turn it on again.
 - Your OK in the chief's chat to ship a task is bound to a hash of the
-  checks it runs: those of every project on the base branch the ship lands
-  on (its own project's included), as they were when you wrote. The plugin
-  compares that hash after every step it waits on, the check run included,
+  checks it runs, with their repos: those of every project on the base
+  branch the ship lands on (its own project's included), as they were
+  when you wrote. The plugin compares that hash after every step it waits on, the check run included,
   and last right before the push, in the same step that uses your OK. If
   the checks changed, a project there was added after you wrote or the
   task's project is gone, or projects there have different checks, the

@@ -1557,8 +1557,8 @@ waits 30 seconds with **Cancel** in Delivery, and sends the push notice
 
 **Scope.** A policy covers exactly the repos and base branches it was
 approved for, and exactly the project's own checks it was turned on with
-(`covers` in `contract-consent.ts`: none, or the same names and commands
-in the same order). A save (Project settings, `bb boat project`,
+(`covers` in `contract-consent.ts`: none, or the same names, commands and
+repos in the same order). A save (Project settings, `bb boat project`,
 `saveProject`, a config import) that changes them turns auto off: the
 project goes back to how it landed, `ProjectStore.onAutoRevoked` stops any
 ship on its way, logs "off" by the plugin with the reason ("its repos or
@@ -1585,9 +1585,12 @@ orchestrator chat:
   GitHub reports on that head passed (not only the required ones; none at
   all refuses). Push projects: the plugin runs the checks itself in the
   task's sandbox at the reviewed head (`src/auto-checks.ts`, through its
-  own sandbox exec). Before running anything it confirms `git rev-parse
-  HEAD` is that commit and the checkout is exactly that commit (`VERIFY`,
-  below). A project with checks of its own runs exactly those (below);
+  own sandbox exec). It decides the checks per repo, before anything runs
+  (`checksPerRepo`): each reviewed checkout comes with the repo checked out
+  there (`checkTargets`: the task's repo or one of its extra repos). Before
+  running anything in a repo it confirms `git rev-parse HEAD` is that
+  commit and the checkout is exactly that commit (`VERIFY`, below). A repo
+  the project has checks of its own for runs exactly those (below);
   otherwise, only then does it work out the required checks, from that
   commit's own package.json as the bytes `VERIFY` just hashed against the
   commit's verified tree: `VERIFY` writes those bytes to `manifest` in the
@@ -1599,9 +1602,23 @@ orchestrator chat:
   checkout's object store: git doesn't check a blob it reads (`git cat-file
   blob <sha>:package.json`) against its ID, so a forged loose object
   written into `.git/objects` under the ID the tree records could drop
-  `typecheck` and `build`. A package.json that's missing, isn't a regular
-  file, can't be parsed or doesn't verify refuses; a required check is
-  never downgraded to "none". `GIT_NO_REPLACE_OBJECTS=1` is set for every
+  `typecheck` and `build`. A package.json that isn't a regular file, can't
+  be parsed or doesn't verify refuses; a required check is never
+  downgraded to "none". A commit with no package.json at all runs no
+  checks in that repo: `VERIFY`, given a second file (`ABSENT`), creates it
+  only when the commit's root tree, read raw and hashed against its ID,
+  has no entry named `package.json` (a folder, link or submodule by that
+  name still refuses as unreadable); the script then checks that `git
+  rev-parse <sha>:package.json` finds nothing either (else `unverified`),
+  prints `BOAT_CHECK_NONE_DEFINED <i>`, and runs nothing there but the
+  final `pinned`. npm is needed only in a repo that runs package.json's.
+  `parseChecks` accepts it only for a repo none of the project's checks
+  run in, with no check result for that repo, and requires each repo to
+  say exactly once which checks it runs (one `BOAT_CHECK_REQUIRED` or one
+  `BOAT_CHECK_NONE_DEFINED`; a second line, from a check's output in an
+  earlier repo say, refuses). Its outcome then holds a `nochecks` entry
+  for that repo, which the audit records as "no checks defined for
+  <repo>". `GIT_NO_REPLACE_OBJECTS=1` is set for every
   git call, so a `git replace` in the sandbox can't swap an object.
   Every git call names the checkout's own git dir and work tree
   (`--git-dir=<path>/.git --work-tree=<path>`), after git's local
@@ -1671,7 +1688,7 @@ orchestrator chat:
   for a required one: a test that removes `typecheck` and
   `build` from package.json while it runs, even if it restores them
   later, refuses the ship. A failure, a missing test script, or a run that
-  can't happen (no node, no package.json in the commit, one that can't be
+  can't happen (no node, a package.json in the commit that can't be
   read or verified, a commit or tree whose content doesn't match its ID,
   another HEAD, a dirty tree, a changed or hidden file, a fresh
   index that can't be built, an exec error, no end marker) refuses with an "Auto-ship failed" row and notice. The
@@ -1690,29 +1707,40 @@ orchestrator chat:
   run's output (`/proc/<pid>/fd/1`) before killing it never pass.
 - **A project's own checks.** A project can have checks of its own
   (`projectChecksSchema`: up to 8, each a name of letters, digits, dots,
-  dashes and underscores and a one-line command, in order). The run then
-  executes exactly those instead of package.json's: each one with `bash -c
-  <command>` (shell-quoted) in the checkout (each repo's, for a task across
-  several), after `pinned` like any check and with the same limit and
-  output; the script prints their names as `BOAT_CHECK_REQUIRED`, and
-  `parseChecks`, given the same list, accepts only that list in that order,
-  one result each and never "none"; package.json isn't read and npm isn't
-  needed. Without them the script is what it was.
+  dashes and underscores, a one-line command and the repo it runs in,
+  `owner/name` lowercased, in order). In a repo they name, the run executes
+  exactly those instead of package.json's: each one with `bash -c
+  <command>` (shell-quoted) in that repo's checkout, after `pinned` like any
+  check and with the same limit and output; the script prints their names
+  as `BOAT_CHECK_REQUIRED`, and `parseChecks`, given the same list,
+  accepts only that list in that order, one result each and never "none";
+  package.json isn't read there. A repo they don't name runs package.json's
+  (none without one, above). A checkout whose repo isn't known can't take
+  checks that name one: the run refuses before anything runs. A check with
+  no repo (one approved before checks named theirs) runs in every repo, as
+  it did, and keeps its hash. Without them the script is what it was, per
+  repo.
 
   **Proposed by anyone, applied only by the owner's words**
   (`src/check-proposals.ts`). `bb boat project add|set --check
-  name=command` (`--check none`: back to package.json's), from a terminal
-  or an agent's chat alike, only proposes: `CheckProposals.propose` stores
-  one proposal per project (`auto_ship_state` `checks-proposal:<project>`:
-  the checks, `hash` = sha256 of the project id and the checks, its `id`,
-  and when), replacing the one waiting. Its id is `c_` and the start of the
+  name=command` (the project's first repo), `--check
+  name@owner/repo=command` (another of its repos; one that isn't the
+  project's is refused) or `--check none` (back to package.json's), from a
+  terminal or an agent's chat alike, only proposes: `CheckProposals.propose`
+  stores each check with its repo explicitly (`checksInRepos`), so a later
+  reorder of the project's repos never moves one, and one proposal per
+  project (`auto_ship_state` `checks-proposal:<project>`: the checks,
+  `hash` = sha256 of the project id and the checks' names, commands and
+  repos (`checkEntry`), its `id`, and when), replacing the one waiting. The
+  same commands in another repo hash differently: another id. Its id is `c_` and the start of the
   hash: six hex digits, or more when those were already given to other
   commands. Every id ever given is kept with its hash
   (`checks-proposal-id:<id>`), so an id names one set of commands for good:
   an agent that tries commands until their hash starts like the id the
   owner read gets a longer id, never that one. A stored proposal whose id
   doesn't name its hash, or whose checks don't hash to it, doesn't count.
-  The owner is told, with the id and the exact commands: Your move (`kind:
+  The owner is told, with the id and the exact commands and repos ("unit
+  in acme/web: pnpm test:unit"): Your move (`kind:
   "checks"`, to read; Open goes to the chief's chat), the tray above the
   chief's composer (`TeamState.checkProposals`, to read), a `[boat]` message
   in the chief's current home chat, and a push notice. It applies only with
@@ -1740,8 +1768,9 @@ orchestrator chat:
   change), and its ships run the policy's `checks`; `enableFromChat`
   refuses words written before the project was added or its checks last
   changed (`createdAt`, `checksAt`), from either chat; a ship the owner OKs
-  in the chief's chat (§5.13) is bound to `checksHash` of the checks of
-  every project on the repos and base branches it lands on, its own
+  in the chief's chat (§5.13) is bound to `checksHash` of the checks
+  (names, commands and repos) of every project on the repos and base
+  branches it lands on, its own
   project's included, as they were when the owner wrote (each existed and
   had its checks before, `createdAt` and `checksAt`, and they all agree,
   else it isn't covered), and `approvedShip` compares that hash in
@@ -1976,7 +2005,7 @@ live, the task's latest approving independent review is the one it names,
 the head and fetched base are the ones that review recorded, and the checks
 the plugin runs at that head pass (GitHub's on a pull request's head).
 Those are the own checks of every project on the base branches it lands on
-as they were when the owner wrote (§5.12), and the approval's subject
+as they were when the owner wrote (§5.12), each in its repo, and the approval's subject
 carries their hash (`checks`): if one changed after (`checksAt`), one was
 added after or the task's project is gone, they differ, or they no longer
 hash the same, the ship refuses, at any step up to the last word right

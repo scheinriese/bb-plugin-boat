@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Auto-ship decides checks per repo, so a repo without package.json no
+  longer blocks a ship.** A task across two repos, one of them without a
+  package.json (a Python or docs repo, say), was refused with "the
+  approved commit has no package.json", so no task of such a project
+  could ship automatically. Now each repo runs its own checks. It runs the
+  project's checks for that repo if you set some. Otherwise it runs its
+  package.json's scripts, as before (a package.json without a test script
+  still stops the ship). A repo with neither runs no checks, and the ship's
+  audit says "no checks defined for <repo>". The plugin still verifies
+  that repo before and after, exactly as any other: the approved commit,
+  every file, nothing untracked. The plugin decides "no package.json"
+  only from the commit's tree it hashed itself.
+- **A project's checks name the repo they run in.** `bb boat project set
+  <id> --check unit="pnpm test:unit"` proposes a check for the project's
+  first repo, never every repo. `--check lint@acme/api="make lint"` names
+  another of its repos. The proposal shows each check's repo ("unit in
+  acme/web: pnpm test:unit"), and its id covers them: the same commands
+  in another repo are another proposal with another id, so "Approve
+  checks c_…" approves exactly where each runs. Auto-ship and an OK in
+  the chief's chat are bound to the repos too. Checks you approved before
+  this run in every repo, as they did.
 - **A test suite gets 50 minutes in a ship's checks.** Each check the
   plugin runs before a ship had 20 minutes, so a project whose test suite
   takes 35 had every ship refused with "test exited 124 (timed out)". Each

@@ -583,10 +583,13 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
   - `boat_ship` ships the commits, or merges the pull request, without
     asking you, only when a separate review task approved the exact head,
     the base hasn't moved, and the checks passed on that head: GitHub's
-    checks for pull requests; otherwise Harbormaster runs `npm test` (and
-    `typecheck` and `build` when the approved commit's package.json has
-    them), or the project's own checks if you set them (below), itself in
-    the sandbox at that commit, and stops if the checkout
+    checks for pull requests; otherwise Harbormaster runs, in each repo,
+    the project's own checks for that repo if you set them (below), else
+    `npm test` (and `typecheck` and `build` when the approved commit's
+    package.json has them), itself in the sandbox at that commit. A repo
+    whose approved commit has no package.json and no checks of the
+    project's runs none, and the audit says "no checks defined for
+    <repo>". It stops if the checkout
     isn't exactly that commit before any of them, whatever the
     checkout's git config, index or object store says (against a fresh index built from
     that commit: every file of the commit is compared byte for byte and by
@@ -605,12 +608,16 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     other work was reported since.
   - When package.json's scripts aren't the project's real gates, the
     project can have checks of its own, which ships Harbormaster checks
-    itself run instead, in order, with bash in the approved checkout. Anyone
-    proposes them, an agent included: `bb boat project set web-app --check
-    unit="pnpm test:unit" --check lint="pnpm lint"` (`--check none`: back
-    to package.json's). You see the proposal's id and exact commands in
-    Your move and the chief's tray, and apply them by telling the chief
-    "Approve checks c_3f9a2b" (its id; a project's name alone doesn't).
+    itself run instead, in order, with bash in the approved checkout of the
+    repo each names. Anyone proposes them, an agent included: `bb boat
+    project set web-app --check unit="pnpm test:unit" --check lint="pnpm
+    lint"` runs them in the project's first repo, `--check
+    lint@acme/api="make lint"` in another of its repos (`--check none`:
+    back to package.json's). A repo they don't name runs package.json's
+    (none without one). You see the proposal's id, exact commands and
+    repos in Your move and the chief's tray, and apply them by telling the
+    chief "Approve checks c_3f9a2b" (its id; a project's name alone
+    doesn't; the same commands in another repo have another id).
     Nothing changes before; any change sends "Checks changed for <project>"
     (SECURITY.md has the details).
   - **Pause**, **Turn off** and **Pause all auto-ships** in Delivery stop

@@ -116,7 +116,8 @@ what it approves.
     words.
   - `action: "checks"` with `targets` (the proposal's id) for "Approve
     checks c_3f9a2b": it applies exactly that proposal of a project's checks
-    (`bb boat project set <id> --check name=command`), if it's still the one
+    (`bb boat project set <id> --check name=command`, or
+    `name@owner/repo=command` for another of its repos), if it's still the one
     waiting. You're told of each proposal here, with its id and commands:
     show them to the owner. Their words must name the id: "Approve checks
     for Web app" approves nothing, so tell them the id instead, and never
