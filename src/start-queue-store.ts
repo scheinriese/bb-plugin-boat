@@ -168,9 +168,9 @@ export class StartQueueStore {
     const row = this.db().prepare("SELECT repo,base_branch,sandbox_system FROM tasks WHERE id=?").get(id) as Record<string, unknown> | undefined;
     return row ? { repo: (row.repo ?? null) as string | null, baseBranch: (row.base_branch ?? null) as string | null, ...(row.sandbox_system === "macos" ? { sandboxSystem: "macos" as const } : {}) } : null;
   }
-  /** The first task in the request's chat, created since it was queued, that may do its work. */
+  /** The latest task in the request's chat, created since it was queued, that does (else may do) its work. */
   private startedSince(entry: QueuedStart): { task: StartedWork; match: "same" | "similar" } | null {
-    const rows = this.db().prepare("SELECT id,title,role,brief,repo,branch,base_branch,parent_task_id,orchestrator_thread_id,pr_url,provider,sandbox_system FROM tasks WHERE orchestrator_thread_id IS ? AND created_at>=? AND id<>? ORDER BY created_at,id LIMIT 200")
+    const rows = this.db().prepare("SELECT id,title,role,brief,repo,branch,base_branch,parent_task_id,orchestrator_thread_id,pr_url,provider,sandbox_system FROM tasks WHERE orchestrator_thread_id IS ? AND created_at>=? AND id<>? ORDER BY created_at DESC,id DESC LIMIT 500")
       .all(entry.dto.threadId, entry.dto.createdAt, entry.reservedTaskId) as Record<string, unknown>[];
     const parent = this.parentWork(entry.input.parentTaskId);
     let similar: StartedWork | null = null;
