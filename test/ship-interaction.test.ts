@@ -27,13 +27,14 @@ function fixture() {
   let shipped = 0;
   let snapshotCalls = 0;
   let beforeGuard: (() => void) | null = null;
+  let beforeLast: (() => void) | null = null;
   let snapshotWait: Promise<void> | null = null;
   const controller = createShipInteractions({
     getTask: () => task,
     latestReview: () => review,
     snapshot: async () => { snapshotCalls++; if (snapshotWait) await snapshotWait; return structuredClone(snapshots); },
     requestInput: (request, options) => bb.ui.requestInput(request, options),
-    ship: async (_id, options) => { beforeGuard?.(); await options.beforeShip(task, [{ path: task.repoPath!, baseBranch: task.baseBranch! }]); shipped++; },
+    ship: async (_id, options) => { beforeGuard?.(); const checked = await options.beforeShip(task, [{ path: task.repoPath!, baseBranch: task.baseBranch! }]); beforeLast?.(); checked?.live(); shipped++; },
     record: (_id, kind, text) => { events.push({ kind, text }); },
     report: async (_thread, text) => { reports.push(text); },
     changed: () => {},
@@ -44,6 +45,7 @@ function fixture() {
     get snapshots() { return snapshots; }, set snapshots(value: ShipSnapshot[]) { snapshots = value; },
     set review(value: string | null) { review = value; },
     set beforeGuard(value: (() => void) | null) { beforeGuard = value; },
+    set beforeLast(value: () => void) { beforeLast = value; },
     set snapshotWait(value: Promise<void> | null) { snapshotWait = value; },
     get shipped() { return shipped; }, get snapshotCalls() { return snapshotCalls; },
     async pending() { await new Promise<void>((resolve) => setImmediate(resolve)); return harness.inspection.pendingInteractions[0]!; },
@@ -159,6 +161,20 @@ test("fallback chat, absent chat, closed task and shared sandbox requests are ha
   assert.throws(() => f.controller.request({ id: f.task.id }, approveRequest("ship")), /Open a task chat/);
   f.task = { ...f.task, status: "done" };
   assert.throws(() => f.controller.request({ id: f.task.id }, approveRequest("ship")), /Wait for the task/);
+});
+
+test("the overview Ship rechecks the confirmation after the service's final chat read", async (t) => {
+  for (const change of ["review", "turn", "cancel"] as const) {
+    const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
+    const request = f.controller.request({ id: f.task.id }, approveRequest("ship"));
+    f.beforeLast = () => {
+      if (change === "review") f.review = "Changed since the last review";
+      if (change === "turn") f.task = { ...f.task, turns: f.task.turns + 1 };
+      if (change === "cancel") f.controller.dispose();
+    };
+    await f.answer(request.requestId, "ship");
+    assert.equal(f.shipped, 0, change);
+  }
 });
 
 test("snapshot script is read-only, requires a clean tree, and parses each repository", (t) => {

@@ -4247,16 +4247,16 @@ export class BoatService {
    * ship: its approval wasn't usable while that turn ran. (A task closed on
    * the same turn isn't a turn: the ship's own last word says so.)
    */
-  assertSameTurn(started: Pick<Task, "id" | "status" | "promptId" | "turns">, during: string): void {
+  assertSameTurn(started: Pick<Task, "id" | "status" | "promptId" | "turns">, during: string, action: "push" | "merge" = "push"): void {
     const now = this.store.get(started.id);
     const sending = this.sending.has(started.id) || this.moves.has(started.id);
     const sameTurn = now !== null && now.promptId === started.promptId && now.turns === started.turns;
     if (!sending && sameTurn && (now.status === started.status || now.status === "done" || now.status === "cancelled")) return;
     const running = sending || now === null || now.status === "running" || now.status === "starting";
     throw new TaskError(
-      `Not shipped: ${running ? "a turn started" : "a turn ran"} on task ${started.id} ${during}, and nothing was pushed.`,
+      `Not ${action === "merge" ? "merged" : "shipped"}: ${running ? "a turn started" : "a turn ran"} on task ${started.id} ${during}, and nothing was ${action === "merge" ? "merged" : "pushed"}.`,
       "task_running",
-      "Ship it again once the turn has ended: its approval counts again only if the turn left the approved commits as they were.",
+      `${action === "merge" ? "Merge" : "Ship"} it again once the turn has ended: its approval counts again only if the turn left the approved commits as they were.`,
     );
   }
 
@@ -5802,6 +5802,23 @@ export class BoatService {
     try { return await action(this.mustGet(task.id)); } finally { release(); }
   }
 
+  /**
+   * After the merge guard's last GitHub read, read the chat strictly too.
+   * The returned checks run synchronously before the approval's last word
+   * and the merge submission, so a refused merge spends nothing.
+   */
+  async prepareToMerge(task: Task, signal?: AbortSignal): Promise<() => void> {
+    await this.assertChatIdle(task, signal, "merge");
+    return () => {
+      signal?.throwIfAborted();
+      this.assertSameTurn(task, "right before the merge", "merge");
+      this.assertNotMoving(task.id);
+      const current = this.mustGet(task.id);
+      this.sizes.assertNotResizing(current, "ship");
+      if (current.status !== "idle") throw new TaskError("Not merged: wait for the task's pull request to be ready.", "not_mergeable");
+    };
+  }
+
   /** Open tasks on a sandbox whose unshipped work would be lost with it. */
   async unshippedTasks(sandboxId: string, signal?: AbortSignal): Promise<Task[]> {
     const held: Task[] = [];
@@ -5836,14 +5853,16 @@ export class BoatService {
   }
 
   /**
-   * A task chat's ship, right before its push: a fresh reading of the chat
+   * A task chat's push or merge: a fresh reading of the chat
    * must say it's idle. A reading that fails or says nothing refuses the
    * ship (nothing is spent: the approval's last word comes after this, so a
    * later ship can go). A chat at work is recorded as the turn it is (its
    * approval on hold) and refuses too. Not syncChat: that one counts a failed
    * reading as nothing new.
    */
-  private async assertChatIdle(task: Task, signal?: AbortSignal): Promise<void> {
+  private async assertChatIdle(task: Task, signal?: AbortSignal, action: "push" | "merge" = "push"): Promise<void> {
+    const verb = action === "merge" ? "merged" : "shipped";
+    const past = action === "merge" ? "merged" : "pushed";
     const current = this.store.get(task.id) ?? task;
     if (current.runner !== "chat") return;
     const state = current.threadId === null || this.hooks.chat === undefined ? null : await this.hooks.chat.state(current.threadId).catch(() => null);
@@ -5852,14 +5871,14 @@ export class BoatService {
     if (state !== null && current.threadId !== null) {
       // At work (or archived): record what the chat shows, as the sweep would.
       if (await this.syncChat(current, Date.now()).catch(() => false)) this.hooks.changed([task.id]);
-      this.assertSameTurn(task, "right before the push");
+      this.assertSameTurn(task, `right before the ${action}`, action);
     }
     throw new TaskError(
       state === null
-        ? `Not shipped: Harbormaster couldn't read task ${task.id}'s chat right before the push, so it can't tell that no turn runs there, and nothing was pushed.`
-        : `Not shipped: task ${task.id}'s chat ${state.archived ? "was closed" : "is at work"} right before the push, and nothing was pushed.`,
+        ? `Not ${verb}: Harbormaster couldn't read task ${task.id}'s chat right before the ${action}, so it can't tell that no turn runs there, and nothing was ${past}.`
+        : `Not ${verb}: task ${task.id}'s chat ${state.archived ? "was closed" : "is at work"} right before the ${action}, and nothing was ${past}.`,
       state === null ? "ship_check_failed" : "task_running",
-      state === null ? "Ship it again in a moment: its approval wasn't used." : "Ship it again once the chat's turn has ended: its approval counts again only if the turn left the approved commits as they were.",
+      state === null ? "Try again in a moment: its approval wasn't used." : "Try again once the chat's turn has ended: its approval counts again only if the turn left the approved commits as they were.",
     );
   }
 

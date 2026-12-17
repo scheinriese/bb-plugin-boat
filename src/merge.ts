@@ -25,8 +25,10 @@ export async function mergeTaskPullRequest(runtime: Pick<Runtime, "service" | "c
   let confirmedMerged = false;
   await service.withMergeClaim(id, async (task) => {
     const last = await guard(task);
+    const live = await service.prepareToMerge(task, signal);
     generation = mergeGeneration(task);
     // The guard's last word, then the merge request, with nothing awaited in between.
+    live();
     if (last) last();
     await mergePullRequest(facts, signal);
     service.store.addEvent(id, "merge-submitted", `GitHub accepted the merge request for PR #${facts.number}; ${approval} HEAD ${facts.head}`);

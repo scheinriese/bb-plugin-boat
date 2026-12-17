@@ -2,6 +2,7 @@
 // (GitHub is the source of truth; orchestrators may run anywhere).
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { pullRequestFactsSchema } from "../contract-merge.ts";
 
 const MAX_BYTES = 200 * 1024;
 // What a signed-out gh prints ("Welcome to GitHub CLI! … run `gh auth login`").
@@ -130,7 +131,6 @@ export async function getPullRequest(repo: string, url: string, signal?: AbortSi
   const pr = repository?.pullRequest;
   if (!pr) throw new Error("GitHub couldn't find this task's pull request.");
   const contexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
-  const { pullRequestFactsSchema } = await import("../contract-merge.ts");
   const facts = pullRequestFactsSchema.parse({ repo, number: pr.number, url: pr.url, title: pr.title, head: pr.headRefOid, base: pr.baseRefOid,
     headBranch: pr.headRefName, baseBranch: pr.baseRefName, additions: pr.additions, deletions: pr.deletions, commits: pr.commits.totalCount,
     state: pr.state, draft: pr.isDraft, mergeable: pr.mergeable, mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision ?? "",
@@ -151,7 +151,6 @@ export async function markPullRequestReady(facts: Pick<import("../contract-merge
 
 /** Atomic server-side HEAD guard; no admin bypass, auto-merge or branch deletion. */
 export async function mergePullRequest(facts: import("../contract-merge.ts").PullRequestFacts, signal?: AbortSignal): Promise<void> {
-  const { pullRequestFactsSchema } = await import("../contract-merge.ts");
   const checked = pullRequestFactsSchema.parse(facts);
   const number = pullRequestNumber(checked.repo, checked.url);
   if (checked.mergeMethod === null) throw new Error("This repository has no enabled merge method.");

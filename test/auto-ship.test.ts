@@ -8,7 +8,9 @@
 // ship until it's submitted; a change of repos revokes it; Undo reverts
 // without force.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type Database from "better-sqlite3";
@@ -57,7 +59,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const api: string[][] = [];
   let apiAnswer: (args: string[]) => unknown = () => ({});
   // The pull request GitHub shows now (pr delivery), and what was merged.
-  const pr = { facts: null as PullRequestFacts | null, merges: [] as { id: string; head: string }[], ready: 0, reads: 0, onRead: (_n: number) => {} };
+  const pr = { facts: null as PullRequestFacts | null, merges: [] as { id: string; head: string }[], ready: 0, reads: 0, onRead: (_n: number): void | Promise<void> => {} };
   const autoShip = new AutoShip({
     db: handle,
     projects,
@@ -68,7 +70,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     github: {
       pullRequest: async () => {
         pr.reads += 1;
-        pr.onRead(pr.reads);
+        await pr.onRead(pr.reads);
         if (!pr.facts) throw new Error("no pull requests here");
         return structuredClone(pr.facts);
       },
@@ -78,13 +80,15 @@ async function setup(t: { after(fn: () => unknown): void }) {
       },
       api: async (args) => { api.push(args); return apiAnswer(args); },
     },
-    merge: async (id, facts, _signal, guard) => {
+    merge: (id, facts, signal, guard) => env.service.withMergeClaim(id, async (current) => {
       // As mergeTaskPullRequest does: the guard, then its last word right before the merge.
-      const last = await guard(store.get(id)!);
+      const last = await guard(current);
+      const live = await env.service.prepareToMerge(current, signal);
+      live();
       last?.();
       pr.merges.push({ id, head: facts.head });
-      return "merged";
-    },
+      return "merged" as const;
+    }),
   });
   // The orchestrator chat as chatApproval reads it: has the owner written since the report, and their newest message.
   const chat: { ok: boolean; reason: string; latest?: { id: string; preview: string }; sole?: boolean } = { ok: false, reason: "the user hasn't written here since the work was reported" };
@@ -1170,6 +1174,71 @@ test("a draft with conflicts, requested changes or no merge method stays a draft
     assert.equal(e.pr.ready, 0, "never marked ready");
   }
   assert.equal(e.pr.merges.length, 0);
+});
+
+test("a follow-up during the merge's final GitHub read holds approval and stops the merge; unchanged commits let a later merge proceed", async (t) => {
+  const e = await setup(t);
+  const { record, merge } = await prProject(e);
+  record(HEAD_A);
+  e.pr.facts = facts();
+  const task = e.store.get("t_pr")!;
+  const reads = e.pr.reads;
+  e.pr.onRead = async (n) => {
+    if (n === reads + 3) {
+      assert.equal(e.env.service.holdsSandbox(task.sandboxId!), true);
+      await e.env.service.followup(task.id, "Explain the change without changing any commits.");
+      assert.equal(e.store.get(task.id)!.status, "running");
+      assert.equal(e.autoShip.reviewedPullRequest(e.store.get(task.id)!).ok, false);
+    }
+  };
+  await assert.rejects(merge(), /a turn (started|runs)/);
+  assert.deepEqual(e.pr.merges, []);
+  assert.equal(e.autoShip.log.list({ kinds: ["merged", "failed"] }).length, 0);
+  assert.equal(e.env.service.holdsSandbox(task.sandboxId!), false);
+
+  // The turn's settlement reads GitHub itself: the same head gives the approval back.
+  const dir = mkdtempSync(join(tmpdir(), "boat-pr-turn-"));
+  const fake = join(dir, "gh");
+  const previous = process.env.BOAT_PLUGIN_GH;
+  const answer = { data: { repository: { squashMergeAllowed: true, pullRequest: {
+    number: 7, url: PR_URL, title: "Sticky header", headRefOid: HEAD_A, baseRefOid: BASE_1,
+    headRefName: "boat/sticky", baseRefName: "main", additions: 10, deletions: 2,
+    state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+    commits: { totalCount: 2, nodes: [] },
+  } } } };
+  writeFileSync(fake, `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(JSON.stringify(answer))});`, { mode: 0o700 });
+  process.env.BOAT_PLUGIN_GH = fake;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BOAT_PLUGIN_GH;
+    else process.env.BOAT_PLUGIN_GH = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  e.pr.onRead = () => {};
+  e.env.boat.finish(task.conversationId!, DONE);
+  await e.env.service.sweep();
+  assert.equal(e.store.get(task.id)!.status, "idle");
+  assert.equal(e.autoShip.reviewedPullRequest(e.store.get(task.id)!).ok, true);
+  await merge();
+  assert.deepEqual(e.pr.merges, [{ id: task.id, head: HEAD_A }]);
+});
+
+test("auto merge's last word rechecks the approval and recorded head after the strict chat read", async (t) => {
+  for (const change of ["verdict", "head"] as const) {
+    const e = await setup(t);
+    const { record, merge } = await prProject(e);
+    record(HEAD_A);
+    e.pr.facts = facts();
+    const prepare = e.env.service.prepareToMerge.bind(e.env.service);
+    t.mock.method(e.env.service, "prepareToMerge", async (...args: Parameters<typeof prepare>) => {
+      const live = await prepare(...args);
+      if (change === "head") record(HEAD_B);
+      else e.store.addEvent("t_pr", "review", "Review t_prrev: request-changes");
+      return live;
+    });
+    await assert.rejects(merge(), /Not merged: (the approving review or its head changed|the task's latest independent review hasn't approved it)/);
+    assert.deepEqual(e.pr.merges, []);
+    assert.equal(e.autoShip.log.list({ kinds: ["merged", "failed"] }).length, 0);
+  }
 });
 
 test("a pause during the merge's last GitHub read stops it before it's submitted; so does one in its hold", async (t) => {

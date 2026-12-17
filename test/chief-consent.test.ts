@@ -94,13 +94,15 @@ async function setup(t: { after(fn: () => unknown): void }) {
       markReady: async () => {},
       api: async () => ({}),
     },
-    merge: async (id, facts, _signal, guard) => {
+    merge: (id, facts, signal, guard) => env.service.withMergeClaim(id, async (current) => {
       // As mergeTaskPullRequest does: the guard, then its last word right before the merge.
-      const last = await guard(store.get(id)!);
+      const last = await guard(current);
+      const live = await env.service.prepareToMerge(current, signal);
+      live();
       last?.();
       pr.merges.push(`${id}@${facts.head}`);
       return pr.outcome;
-    },
+    }),
   });
   // Proposed checks: the chief's chat is told of each (as the plugin, never the owner).
   const checkProposals = new CheckProposals({
@@ -1477,6 +1479,29 @@ test("a merge's last word is the final gate, right before the merge request: an 
   assert.match(result!.items[0]!.detail, /the owner's turn changed/);
   assert.deepEqual(e.pr.merges, [], "nothing merged");
   assert.equal(approvals(e)[0]?.status, "void");
+});
+
+test("a chief-approved merge rechecks the review after the final chat read and spends nothing on a changed approval", async (t) => {
+  const e = await setup(t);
+  await e.task("t_pr1", { delivery: "pr", prUrl: PR_URL });
+  const parent = e.store.get("t_pr1")!;
+  e.store.insert({ ...parent, id: "t_pr1rev", role: "review", parentTaskId: "t_pr1", status: "done", title: "Review" });
+  e.store.addEvent("t_pr1", "review-head", JSON.stringify({ reviewId: "t_pr1rev", heads: null, pr: { url: PR_URL, head: HEAD_A, base: BASE, baseBranch: "main" }, reason: null }));
+  e.store.addEvent("t_pr1", "review", "Review t_pr1rev: approve");
+  await sleep(2);
+  e.pr.facts = prFacts();
+  e.says(CHIEF, "Merge t_pr1");
+  const prepare = e.env.service.prepareToMerge.bind(e.env.service);
+  t.mock.method(e.env.service, "prepareToMerge", async (...args: Parameters<typeof prepare>) => {
+    const live = await prepare(...args);
+    e.store.addEvent("t_pr1", "review", "Review t_pr1rev: request-changes");
+    return live;
+  });
+  const { result } = await e.approve({ action: "ship", targets: ["t_pr1"], quote: "Merge t_pr1" });
+  assert.deepEqual(result?.items.map((item) => item.outcome), ["not done"]);
+  assert.match(result!.items[0]!.detail, /latest independent review hasn't approved it/);
+  assert.deepEqual(e.pr.merges, []);
+  assert.equal(approvals(e)[0]?.status, "active", "approval was not spent");
 });
 
 // ---------------------------------------------------------------- fresh words decide

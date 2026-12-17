@@ -76,7 +76,7 @@ export interface ShipInteractionDeps {
   presentation?(task: Task): Promise<{ projectName?: string | null; closesSandbox?: boolean; reviewText?: string; checks?: ShipForm["checks"] }>;
   snapshot(task: Task, targets: ShipTarget[], signal: AbortSignal): Promise<ShipSnapshot[]>;
   requestInput(request: PluginInteractionRequest, options: { signal: AbortSignal }): Promise<PluginInteractionResult>;
-  ship(id: string, options: { keepOpen: boolean; approval: string; signal: AbortSignal; beforeShip(task: Task, targets: ShipTarget[]): Promise<void> }): Promise<void>;
+  ship(id: string, options: { keepOpen: boolean; approval: string; signal: AbortSignal; beforeShip(task: Task, targets: ShipTarget[]): Promise<void | { live: () => void }> }): Promise<void>;
   record(taskId: string, kind: string, text: string): void;
   changed(): void;
   report(threadId: string, text: string): Promise<void>;
@@ -166,6 +166,10 @@ export function createShipInteractions(deps: ShipInteractionDeps) {
         if (shipGeneration(current) !== generation || deps.latestReview(task.id) !== review || JSON.stringify(actualTargets) !== JSON.stringify(targets)) stale();
         const now = await deps.snapshot(current, actualTargets, signal);
         if (JSON.stringify(now) !== JSON.stringify(snapshot) || shipGeneration(deps.getTask(task.id)) !== generation) stale();
+        return { live: () => {
+          if (signal.aborted) throw new TaskError("Shipping confirmation was cancelled.", "ship_cancelled");
+          if (shipGeneration(deps.getTask(task.id)) !== generation || deps.latestReview(task.id) !== review) stale();
+        } };
       },
     });
     if (note) deps.record(task.id, "ship-note", note);

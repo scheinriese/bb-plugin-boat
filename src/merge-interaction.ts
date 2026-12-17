@@ -26,7 +26,7 @@ export interface MergeInteractionDeps {
   latestReview(id: string): string | null;
   facts(task: Task, signal: AbortSignal): Promise<PullRequestFacts>;
   requestInput(request: PluginInteractionRequest, options: { signal: AbortSignal }): Promise<PluginInteractionResult>;
-  merge(id: string, facts: PullRequestFacts, signal: AbortSignal, guard: (task: Task) => Promise<void>): Promise<void>;
+  merge(id: string, facts: PullRequestFacts, signal: AbortSignal, guard: (task: Task) => Promise<void | (() => void)>): Promise<void>;
   record(id: string, kind: string, text: string): void;
   changed(): void;
   report(threadId: string, text: string): Promise<void>;
@@ -84,10 +84,15 @@ export function createMergeInteractions(deps: MergeInteractionDeps) {
       assertMergeable(now);
       // Base movement, checks, branch rules and review changes also require a fresh confirmation.
       if (JSON.stringify(now) !== JSON.stringify(facts) || mergeGeneration(deps.getTask(task.id)) !== generation || deps.latestReview(task.id) !== review) stale();
-      if (signal.aborted) throw new TaskError("Merge confirmation was cancelled.", "merge_cancelled");
-      guardRequest();
-      observer?.guard();
-      observer?.approved(requestId, consent);
+      // Repeated after the service's strict chat read, with nothing awaited
+      // between the consent check (and Team's spend) and submission.
+      return () => {
+        if (signal.aborted) throw new TaskError("Merge confirmation was cancelled.", "merge_cancelled");
+        if (mergeGeneration(deps.getTask(task.id)) !== generation || deps.latestReview(task.id) !== review) stale();
+        guardRequest();
+        observer?.guard();
+        observer?.approved(requestId, consent);
+      };
     });
     if (parsed.data.note) deps.record(task.id, "merge-note", parsed.data.note);
   }

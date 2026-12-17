@@ -654,6 +654,8 @@ export class AutoShip {
               const last = this.reviewedPush(this.deps.service.store.get(current.id) ?? current);
               if (!last.ok || last.review.reviewId !== review.reviewId)
                 throw new TaskError(`Not shipped: ${last.ok ? `a newer review (${last.review.reviewId}) replaced ${review.reviewId}` : last.reason}, and nothing was pushed.`, "approval_stale", REREVIEW);
+              if (!sameHeads(last.review.heads, review.heads))
+                throw new TaskError("Not shipped: the approving review's head changed, and nothing was pushed.", "approval_stale", REREVIEW);
               submitted = true;
               this.endFlight(own);
             },
@@ -764,7 +766,10 @@ export class AutoShip {
     const review = first.review;
     // Its "checks" phase: reading the pull request and GitHub's checks on it.
     const flight = this.startFlight(project, task, signal);
-    const live = () => this.live(flight, project, policy, task, threadId, "merge");
+    const live = () => {
+      this.live(flight, project, policy, task, threadId, "merge");
+      this.deps.service.assertSameTurn(task, "while the merge was checked", "merge");
+    };
     const verify = async (current: Task): Promise<PullRequestFacts> => {
       live();
       const now = this.reviewedPullRequest(current);
@@ -799,6 +804,9 @@ export class AutoShip {
         // The last word, called right before the merge request with nothing awaited in between.
         return () => {
           live();
+          const last = this.reviewedPullRequest(this.deps.service.store.get(task.id) ?? task);
+          if (!last.ok || last.review.reviewId !== review.reviewId || last.review.pr.head !== pinned.head || last.review.pr.base !== pinned.base)
+            throw new TaskError(`Not merged: ${last.ok ? "the approving review or its head changed" : last.reason}, and nothing was merged.`, "approval_stale", REREVIEW);
           started = true;
           this.endFlight(flight);
         };
@@ -859,6 +867,8 @@ export class AutoShip {
       if (!reviewed.ok) throw new TaskError(`Not shipped: ${reviewed.reason}.`, "approval_stale", ASK_AGAIN);
       if (reviewed.review.reviewId !== bound.reviewId)
         throw new TaskError(`Not shipped: a newer review (${reviewed.review.reviewId}) replaced ${bound.reviewId}, the one the owner's OK covered.`, "approval_stale", ASK_AGAIN);
+      if (!sameHeads(reviewed.review.heads, bound.heads))
+        throw new TaskError("Not shipped: the approving review's head changed since the owner's OK.", "approval_stale", ASK_AGAIN);
       checksNow(now);
     };
     try {
@@ -908,7 +918,7 @@ export class AutoShip {
           // The last word, with nothing awaited before the push: the checks are still the bound ones, and the
           // approval is spent, in one step.
           live: () => {
-            checksNow(current);
+            still(this.deps.service.store.get(task.id) ?? current);
             work.spend();
             spent = true;
           },
@@ -971,6 +981,7 @@ export class AutoShip {
     if (task.status !== "idle" || !task.prUrl || !task.repo) throw new TaskError("Not merged: wait for the task's pull request to be ready.", "not_mergeable");
     const base = task.baseBranch;
     const still = (now: Task) => {
+      this.deps.service.assertSameTurn(task, "while the merge was checked", "merge");
       const problem = work.problem();
       if (problem) throw new TaskError(`Not merged: ${problem}.`, "approval_stale", ASK_AGAIN);
       const reviewed = this.reviewedPullRequest(now);
@@ -1006,6 +1017,7 @@ export class AutoShip {
         // The last word, called right before the merge request with nothing awaited in between:
         // the final consent gate and the spend (ApprovedWork.spend).
         return () => {
+          still(this.deps.service.store.get(task.id) ?? task);
           work.spend();
           started = true;
         };

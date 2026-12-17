@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { createMergeInteractions } from "../src/merge-interaction.ts";
+import { mergeTaskPullRequest } from "../src/merge.ts";
 import type { Task } from "../src/store.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { makeService } from "./fakes.ts";
@@ -19,16 +23,18 @@ function fixture() {
   let merged = 0;
   let wait: Promise<void> | null = null;
   let before: (() => void) | null = null;
+  let beforeLast: (() => void) | null = null;
   const events: { kind: string; text: string }[] = [];
   const controller = createMergeInteractions({ getTask: () => task, latestReview: () => review,
     facts: async () => { if (wait) await wait; return structuredClone(facts); },
     requestInput: (request, options) => bb.ui.requestInput(request, options),
-    merge: async (_id, _facts, _signal, guard) => { before?.(); await guard(task); merged++; },
+    merge: async (_id, _facts, _signal, guard) => { before?.(); const last = await guard(task); beforeLast?.(); last?.(); merged++; },
     record: (_id, kind, text) => { events.push({ kind, text }); }, report: async () => {}, changed: () => {},
   });
   return { controller, harness, events, get merged() { return merged; },
     get task() { return task; }, set task(t: Task) { task = t; }, get facts() { return facts; }, set facts(f: PullRequestFacts) { facts = f; },
     set review(value: string) { review = value; }, set wait(value: Promise<void>) { wait = value; }, set before(value: () => void) { before = value; },
+    set beforeLast(value: () => void) { beforeLast = value; },
     async pending() { await new Promise<void>((resolve) => setImmediate(resolve)); return harness.inspection.pendingInteractions[0]!; },
     async answer(value: unknown) { const pending = await this.pending(); harness.behavior.submitInteraction(pending.id, value as never); await controller.settled(); },
   };
@@ -43,6 +49,68 @@ test("merge RPC controller returns promptly, deduplicates and cancels without me
   const pending = await f.pending(); assert.equal(pending.rendererId, "merge-pull-request");
   f.harness.behavior.cancelInteraction(pending.id); await f.controller.settled();
   assert.equal(f.merged, 0); assert.equal(f.events.at(-1)?.kind, "merge-cancelled");
+});
+
+test("the shared merge path strictly reads the chat after its guard, then checks the turn before spending or submitting", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "boat-merge-guard-"));
+  const fake = join(dir, "gh");
+  const log = join(dir, "merges");
+  const previous = process.env.BOAT_PLUGIN_GH;
+  const facts = factsFixture();
+  const answer = { data: { repository: { mergeCommitAllowed: true, pullRequest: {
+    number: facts.number, url: facts.url, title: facts.title, headRefOid: facts.head, baseRefOid: facts.base,
+    headRefName: facts.headBranch, baseRefName: facts.baseBranch, additions: 1, deletions: 0,
+    state: "MERGED", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+    commits: { totalCount: 1, nodes: [] },
+  } } } };
+  writeFileSync(log, "");
+  writeFileSync(fake, `#!${process.execPath}\nconst fs=require('node:fs');if(process.argv[2]==='pr')fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');else process.stdout.write(${JSON.stringify(JSON.stringify(answer))});`, { mode: 0o700 });
+  process.env.BOAT_PLUGIN_GH = fake;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BOAT_PLUGIN_GH;
+    else process.env.BOAT_PLUGIN_GH = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const change of ["unreadable", "missing", "active", "archived", "queued", "background", "turn-ended"] as const) {
+    const env = makeService({ chat: true });
+    const { task } = await env.service.launchTask({ title: "Cart", role: "implement", brief: "Do it." }, 5_000);
+    await env.service.sweep();
+    const threadId = env.store.get(task.id)!.threadId!;
+    env.chat.finish(threadId, "Done.");
+    await env.service.sweep();
+    env.store.update(task.id, { delivery: "pr", repo: facts.repo, prUrl: facts.url, branch: facts.headBranch, baseBranch: facts.baseBranch });
+    const state = env.chat.state.bind(env.chat);
+    const before = readFileSync(log, "utf8");
+    let spent = 0;
+    const runtime = { service: env.service, changed() {} };
+    await assert.rejects(mergeTaskPullRequest(runtime, task.id, facts, undefined, async (current) => {
+      // The final GitHub read has finished: a chat read must still happen after this guard.
+      env.chat.state = async () => {
+        if (change === "unreadable") throw new Error("bb unavailable");
+        if (change === "missing") return null;
+        const idle = (await state(threadId))!;
+        if (change === "turn-ended") {
+          env.store.update(task.id, { turns: current.turns + 1, promptId: "next-turn", status: "idle" });
+          return idle;
+        }
+        return { ...idle, ...(change === "active" ? { status: "active" as const } : {}), archived: change === "archived", queued: change === "queued" ? 1 : 0, backgroundAgents: change === "background" ? 1 : 0 };
+      };
+      return () => { spent++; };
+    }), /Not merged:/, change);
+    assert.equal(spent, 0, `${change}: approval unspent`);
+    assert.equal(readFileSync(log, "utf8"), before, `${change}: no merge request`);
+    assert.equal(env.service.holdsSandbox(task.sandboxId!), false, `${change}: claim released`);
+    env.chat.state = state;
+    env.chat.finish(threadId, "Done.");
+    await env.service.sweep();
+    // A closed chat may have closed its task; a new request is allowed once reopened.
+    env.store.update(task.id, { status: "idle" });
+    const outcome = await mergeTaskPullRequest(runtime, task.id, facts, undefined, async () => () => { spent++; });
+    assert.equal(outcome, "merged", `${change}: later idle reading can merge`);
+    assert.equal(spent, 1);
+    const submitted = JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)!);
+    assert.deepEqual(submitted, ["pr", "merge", String(facts.number), "--repo", facts.repo, "--merge", "--match-head-commit", facts.head]);
+  }
 });
 test("duplicates only reuse the same Team approval binding; incompatible requests invalidate the old form", async (t) => {
   for (const [originalKey, nextKey] of [[null, "ask-a:1"], ["ask-a:1", null], ["ask-a:1", "ask-b:1"], ["ask-a:1", "ask-a:2"]]) {
@@ -87,6 +155,24 @@ test("an incompatible request during the final GitHub read invalidates approval 
   assert.equal(f.merged, 0);
   assert.equal(f.events.at(-1)?.kind, "merge-request-failed");
 });
+test("the overview merge rechecks approval after the service's final chat read, before Team spends it", async (t) => {
+  for (const change of ["review", "turn", "cancel"] as const) {
+    const f = fixture(); t.after(() => f.harness.lifecycle.dispose());
+    let spent = 0;
+    const request = f.controller.request({ id: "t_cart" }, approveRequest("merge"), {
+      approvalKey: "ask-a:1", guard() {}, approved() { spent++; }, finished() {},
+    });
+    f.beforeLast = () => {
+      if (change === "review") f.review = "Changed since the last review";
+      if (change === "turn") f.task = { ...f.task, turns: f.task.turns + 1 };
+      if (change === "cancel") f.controller.dispose();
+    };
+    await f.answer({ requestId: request.requestId, choice: "merge", note: "" });
+    assert.equal(f.merged, 0, change);
+    assert.equal(spent, 0, change);
+  }
+});
+
 test("only matching explicit merge choice grants approval, notes never do", async (t) => {
   for (const kind of ["merge", "not-yet", "note-only", "stale-id"]) {
     const f = fixture(); t.after(() => f.harness.lifecycle.dispose()); const request = f.controller.request({ id: "t_cart" }, approveRequest("merge"));
