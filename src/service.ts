@@ -2023,35 +2023,42 @@ export class BoatService {
     const sandboxId = task.sandboxId!;
     const provider = this.sandboxProvider(task);
     const refused = (why: string) => ({ why, stopped: false });
-    const hostId = this.hooks.chat === undefined ? null : this.store.hostForSandbox(sandboxId);
-    // The resume is a boat start: only an included one, never a paid extra start.
-    const { limits } = await this.capacity(signal, sandboxId).catch(() => ({ limits: null }));
-    const start = startCheck(limits, false);
-    if (!start.ok) {
-      return refused(
-        start.code === "start_blocked" ? "boat won't start a sandbox right now"
-          : start.code === "no_start" ? "no included boat start is left for the resume"
-          : "the resume could be a paid extra start, and Harbormaster never starts one on its own",
-      );
+    // A task chat's machine stops only through bb, whose stop trims the disk after any check made here:
+    // nothing could make sure a build that starts meanwhile isn't cut off.
+    if (this.hooks.chat !== undefined && this.store.hostForSandbox(sandboxId) !== null) {
+      return refused("it runs a task chat, and bb stops those with its own steps after Harbormaster's last check, so Harbormaster can't make sure nothing would be cut off");
     }
-    // Last before the stop: what works in the sandbox, read now.
-    const busy = await this.busyForRenewal(task, signal);
-    if (busy !== null) return refused(busy);
-    this.store.addEvent(task.id, "sandbox", `Stopping and resuming sandbox ${sandboxId} to renew its expired GitHub login (boat.dev puts a fresh one in at a resume)`);
+    const early = this.workingForRenewal(task);
+    if (early !== null) return refused(early);
     try {
-      if (hostId !== null && this.hooks.chat !== undefined) {
-        await this.hooks.chat.suspendMachine(hostId);
-        this.suspendedHosts.add(hostId);
-        this.hooks.machineSuspended?.(hostId, false);
-      } else {
-        await this.trimBeforeStop(sandboxId, signal);
-        // The trim took a while: a task that started meanwhile keeps the sandbox up.
-        const late = this.workingForRenewal(task);
-        if (late !== null) return refused(late);
-        const report = await provider.stop(sandboxId, signal);
-        if (report.error) return refused(`boat didn't stop it (${clip(report.error, 200)})`);
-        this.hooks.sandboxStopped?.(sandboxId);
+      // The trim first (up to a minute): the checks that decide the stop come after it.
+      await this.trimBeforeStop(sandboxId, signal);
+      // Last before the stop, read now and together: boat's start limits (the resume is a boat start:
+      // only an included one, never a paid extra start), a move, and what runs in the sandbox.
+      const [{ limits }, moving, sample] = await Promise.all([
+        this.capacity(signal, sandboxId).catch(() => ({ limits: null })),
+        this.hooks.wakes?.moving?.(sandboxId).catch(() => true) ?? false,
+        provider.processes(sandboxId, signal).catch(() => null),
+      ]);
+      // Nothing awaited from here to the stop.
+      const start = startCheck(limits, false);
+      if (!start.ok) {
+        return refused(
+          start.code === "start_blocked" ? "boat won't start a sandbox right now"
+            : start.code === "no_start" ? "no included boat start is left for the resume"
+            : "the resume could be a paid extra start, and Harbormaster never starts one on its own",
+        );
       }
+      if (moving) return refused("it's being moved");
+      // A reading that fails or isn't live (a stored sample) counts as busy (processesBusy's cached reading isn't used).
+      if (sample === null || sample.live !== true) return refused("Harbormaster couldn't read what runs in it, so it can't tell that nothing would be cut off");
+      if (busyProcesses(sample).length > 0) return refused("processes are still working in it");
+      const late = this.workingForRenewal(task);
+      if (late !== null) return refused(late);
+      this.store.addEvent(task.id, "sandbox", `Stopping and resuming sandbox ${sandboxId} to renew its expired GitHub login (boat.dev puts a fresh one in at a resume)`);
+      const report = await provider.stop(sandboxId, signal);
+      if (report.error) return refused(`boat didn't stop it (${clip(report.error, 200)})`);
+      this.hooks.sandboxStopped?.(sandboxId);
     } catch (error) {
       return refused(`the stop failed (${clip(errorText(error), 200)})`);
     }
@@ -2077,28 +2084,7 @@ export class BoatService {
     return null;
   }
 
-  /**
-   * Why a renewal mustn't stop the task's sandbox now, or null: a task on it
-   * at work or about to be (this one too: a follow-up), a move, a chat or
-   * background work on its machine, or processes computing there. The
-   * processes are read fresh (not processesBusy's cached reading), and a
-   * reading that fails or isn't live counts as busy. Nothing is awaited
-   * between the last of these checks and the stop.
-   */
-  private async busyForRenewal(task: Task, signal?: AbortSignal): Promise<string | null> {
-    const sandboxId = task.sandboxId!;
-    const before = this.workingForRenewal(task);
-    if (before !== null) return before;
-    if (await this.hooks.wakes?.moving?.(sandboxId)) return "it's being moved";
-    const tasks = [task, ...this.store.liveSandboxTasks(sandboxId).filter((other) => other.id !== task.id)];
-    if (await this.machineBusy(tasks)) return "a chat or background work runs on its machine";
-    const sample = await this.sandboxProvider(task).processes(sandboxId, signal).catch(() => null);
-    if (sample === null || sample.live !== true) return "Harbormaster couldn't read what runs in it, so it can't tell that nothing would be cut off";
-    if (busyProcesses(sample).length > 0) return "processes are still working in it";
-    return this.workingForRenewal(task);
-  }
-
-  /** busyForRenewal's part from the plugin's own records: a task on the sandbox at work or about to be, or a move. */
+  /** Why a renewal mustn't stop the task's sandbox, from the plugin's own records: a task on it at work or about to be (this one too: a follow-up), or a move. */
   private workingForRenewal(task: Task): string | null {
     const sandboxId = task.sandboxId!;
     const tasks = this.store.liveSandboxTasks(sandboxId);

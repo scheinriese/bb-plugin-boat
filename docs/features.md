@@ -922,10 +922,11 @@ own.
   checks, it renews a login that ran out, or runs out within 45 minutes,
   with one stop and resume of the sandbox. A stop keeps the disk, so the
   approved commits come back as they were, and the ship still pushes
-  exactly the approved head. It doesn't do this when another task or a
-  chat is working there, when processes are still running in the sandbox
-  (read again right before the stop; a reading that fails counts as
-  busy), or when the resume could be a paid extra start. In those cases, or when
+  exactly the approved head. It doesn't do this when another task is
+  working there, when processes are still running in the sandbox (read
+  after the disk trim, right before the stop; a reading that fails counts
+  as busy), when the resume could be a paid extra start, or on a task
+  chat's machine (bb stops those with its own steps after any check). In those cases, or when
   the login is still expired afterwards, the ship stops and names the
   sandbox and the fix: `bb boat sandbox stop <id>`, then
   `bb boat sandbox wake <id>`, then ship again. A push GitHub refuses

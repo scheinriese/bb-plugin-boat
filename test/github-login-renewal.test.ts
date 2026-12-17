@@ -311,3 +311,61 @@ test("a chat follow-up that never reached the agent gives the approval back; one
   assert.equal(env.store.get(task.id)!.status, "running");
   assert.equal(reviewedHeads(env.store, task.id).ok, false, "held while the turn runs");
 });
+
+/** A finished task chat's task (push delivery), and its thread. */
+async function finishedChatTask() {
+  const env = makeService({ chat: true });
+  env.boat.limitsValue.maxActiveSandboxes = 10;
+  const { task } = await env.service.launchTask({ title: "x", role: "implement", brief: "Do it.", repo: "acme/web", orchestratorThreadId: "thr_orch", project: { ...PROJECT, workerMode: "chat" } }, 5_000);
+  await env.service.sweep();
+  const threadId = env.store.get(task.id)!.threadId!;
+  env.chat.finish(threadId, REPORT);
+  await env.service.sweep();
+  assert.equal(env.store.get(task.id)!.status, "idle");
+  return { env, task, threadId };
+}
+
+test("a build that starts during the disk trim keeps the sandbox up: the processes are read after the trim, right before the stop", async () => {
+  const { env, task, sandboxId, lifecycle } = await finishedTask();
+  const order: string[] = [];
+  const exec = env.boat.execResult;
+  env.boat.execResult = (script) => {
+    if (script.includes("fstrim")) {
+      order.push("trim");
+      // The build starts while the disk is trimmed.
+      env.boat.processSamples.set(sandboxId, BUSY_BUILD);
+      return { exitCode: 0, stdout: "/: 0 B (0 bytes) trimmed on /dev/vda1\n", stderr: "" };
+    }
+    return exec(script);
+  };
+  const processes = env.boat.processes.bind(env.boat);
+  env.boat.processes = async (id: string) => {
+    order.push("ps");
+    return processes(id);
+  };
+  let caught: TaskError | undefined;
+  await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => {
+    caught = error as TaskError;
+    return error instanceof TaskError && error.code === "github_token_expired";
+  });
+  assert.match(caught!.message, /Harbormaster didn't renew it with a stop and resume of the sandbox: processes are still working in it\./);
+  assert.match(caught!.hint ?? "", new RegExp(`\`bb boat sandbox stop ${sandboxId}\`, then \`bb boat sandbox wake ${sandboxId}\``));
+  assert.deepEqual(order, ["trim", "ps"], "the process read comes after the trim");
+  assert.deepEqual(lifecycle(), [], "nothing stopped");
+  assert.equal(env.boat.ships.length, 0);
+});
+
+test("a task chat's machine isn't stopped to renew a login: bb's stop runs its own steps after any check", async () => {
+  const { env, task } = await finishedChatTask();
+  const sandboxId = env.store.get(task.id)!.sandboxId!;
+  env.boat.login = EXPIRED;
+  let caught: TaskError | undefined;
+  await assert.rejects(env.service.shipTask(task.id, { approval: "test" }), (error: unknown) => {
+    caught = error as TaskError;
+    return error instanceof TaskError && error.code === "github_token_expired";
+  });
+  assert.match(caught!.message, /Harbormaster didn't renew it with a stop and resume of the sandbox: it runs a task chat, and bb stops those with its own steps after Harbormaster's last check/);
+  assert.match(caught!.hint ?? "", new RegExp(`\`bb boat sandbox stop ${sandboxId}\`, then \`bb boat sandbox wake ${sandboxId}\``));
+  assert.deepEqual(env.chat.suspended, []);
+  assert.equal(env.boat.ships.length, 0);
+});
