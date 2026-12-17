@@ -3,9 +3,10 @@ import type Database from "better-sqlite3";
 import { z } from "zod";
 import { startQuotaSchema, type QueuedStartDto } from "../contract-start-queue.ts";
 import { MACHINE_TYPES } from "./providers/types.ts";
-import { newTaskId, type Task } from "./store.ts";
-import type { StartTaskInput } from "./service.ts";
+import { newTaskId, type Provider, type Task } from "./store.ts";
+import { TaskError, type StartTaskInput } from "./service.ts";
 import { TIERS } from "./tiers.ts";
+import { workMatch, type ParentWork, type StartedWork } from "./start-queue-match.ts";
 
 const text = (max = 200) => z.string().max(max).nullable().optional();
 const projectSchema = z.object({
@@ -27,8 +28,8 @@ export const queuedInputSchema = z.object({
 }).strict();
 export type QueuedInput = z.infer<typeof queuedInputSchema>;
 export function durableStartInput(input: StartTaskInput): QueuedInput {
-  const { signal: _signal, nativeReview: _review, queuedStart: _queued, subscriptionGuard: _guard, ...plain } = input;
-  if (_review || _queued || _guard) throw new Error("Internal launch capabilities cannot be enqueued again.");
+  const { signal: _signal, nativeReview: _review, queuedStart: _queued, subscriptionGuard: _guard, sameWork: _same, ...plain } = input;
+  if (_review || _queued || _guard || _same) throw new Error("Internal launch capabilities cannot be enqueued again.");
   return queuedInputSchema.parse(plain);
 }
 export function queueDigest(value: unknown): string {
@@ -40,7 +41,17 @@ export const claudeStartConsentSchema = z.object({
   quotas: z.array(startQuotaSchema).max(2), quotedAt: z.string(), expiresAt: z.string(), confirmedAt: z.string(),
 }).strict();
 export type ClaudeStartConsent = z.infer<typeof claudeStartConsentSchema>;
-export interface QueuedStart { claudeConsent: ClaudeStartConsent | null; dto: QueuedStartDto; input: QueuedInput; digest: string; parentGeneration: string | null; reservedTaskId: string }
+export interface QueuedStart { claudeConsent: ClaudeStartConsent | null; dto: QueuedStartDto; input: QueuedInput; digest: string; parentGeneration: string | null; reservedTaskId: string; linkedTaskId: string | null; keptTaskIds: string[] }
+/** What a start did to waiting requests for its work (src/start-queue-match.ts). */
+export interface SameWork { started: string[]; held: string[] }
+const agentName = (provider: Provider) => provider === "codex" ? "Codex" : "Claude";
+const startedAs = (task: StartedWork) => `Started as ${task.id} on ${agentName(task.provider)}.`;
+const maybeStartedAs = (task: StartedWork) => `Maybe the same work as ${task.id} on ${agentName(task.provider)}. It won't start until you choose.`;
+function keptIds(value: unknown): string[] {
+  if (value == null) return [];
+  const parsed = z.array(z.string().max(100)).max(20).safeParse(JSON.parse(String(value)));
+  return parsed.success ? parsed.data : [];
+}
 export class StartQueueStore {
   private readonly db: () => Database.Database;
   constructor(db: () => Database.Database) { this.db = db; }
@@ -49,10 +60,12 @@ export class StartQueueStore {
     if (queueDigest({ input, parentGeneration: row.parent_generation }) !== row.digest) throw new Error("Queued request data changed. Cancel it and request the work again.");
     const claudeConsent = row.claude_paid_consent == null ? null : claudeStartConsentSchema.parse(JSON.parse(String(row.claude_paid_consent)));
     if (claudeConsent && (claudeConsent.digest !== row.digest || claudeConsent.reservedTaskId !== row.reserved_task_id || input.role === "review" || input.parentTaskId)) throw new Error("Queued Claude consent does not match its original request.");
-    return { claudeConsent, input, digest: String(row.digest), parentGeneration: row.parent_generation as string | null, reservedTaskId: String(row.reserved_task_id), dto: {
+    const taskId = row.task_id as string | null, linkedTaskId = (row.linked_task_id ?? null) as string | null;
+    return { claudeConsent, input, digest: String(row.digest), parentGeneration: row.parent_generation as string | null, reservedTaskId: String(row.reserved_task_id), linkedTaskId, keptTaskIds: keptIds(row.kept_task_ids), dto: {
       claudePaidContinuation: claudeConsent !== null, id: String(row.id), revision: Number(row.revision), state: row.state as QueuedStartDto["state"], title: input.title,
-      threadId: input.orchestratorThreadId ?? null, parentTaskId: input.parentTaskId ?? null, taskId: row.task_id as string | null,
+      threadId: input.orchestratorThreadId ?? null, parentTaskId: input.parentTaskId ?? null, taskId,
       createdAt: String(row.created_at), updatedAt: String(row.updated_at), message: String(row.message), resetsAt: row.resets_at as string | null, requestedProvider: input.provider ?? null,
+      startedElsewhere: taskId !== null && taskId !== String(row.reserved_task_id), linkedTaskId,
     } };
   }
   get(id: string): QueuedStart | null { const row = this.db().prepare("SELECT * FROM start_queue WHERE id=?").get(id) as Record<string, unknown> | undefined; return row ? this.decode(row) : null; }
@@ -83,15 +96,109 @@ export class StartQueueStore {
     const result = this.db().prepare("UPDATE start_queue SET claude_paid_consent=?,revision=revision+1,updated_at=?,message=? WHERE id=? AND revision=? AND digest=? AND reserved_task_id=? AND state='waiting'").run(JSON.stringify(parsed), new Date().toISOString(), "Claude continuation approved for this request only. Checking before starting.", entry.dto.id, entry.dto.revision, entry.digest, entry.reservedTaskId);
     return result.changes ? this.get(entry.dto.id) : null;
   }
-  /** The queue receipt and actual registry insertion share one synchronous DB transaction. */
+  /**
+   * The queue receipt and actual registry insertion share one synchronous DB
+   * transaction. It is also the drain's last check, with nothing awaited
+   * after it: a request consumed, held or cancelled meanwhile, or whose work
+   * a task already does, starts nothing.
+   */
   attach(entry: QueuedStart, task: Task, insert: () => Task): Task {
     const db = this.db(); db.exec("BEGIN IMMEDIATE");
+    let open = true;
     try {
       const current = this.get(entry.dto.id);
-      if (!current || current.dto.state !== "dispatching" || current.dto.revision !== entry.dto.revision || current.digest !== entry.digest || task.id !== current.reservedTaskId) throw new Error("Queued start changed before task creation.");
+      if (!current || current.dto.state !== "dispatching" || current.dto.revision !== entry.dto.revision || current.digest !== entry.digest || task.id !== current.reservedTaskId || current.dto.taskId !== null || current.linkedTaskId !== null) throw new Error("Queued start changed before task creation.");
+      if (db.prepare("SELECT 1 FROM tasks WHERE id=?").get(task.id)) throw new Error("This queued request's task already exists.");
+      // A start outside the queue (a review, an older path) may already do this work.
+      const existing = this.startedSince(current);
+      if (existing) {
+        const same = existing.match === "same";
+        if (same) this.consume(current, existing.task); else this.hold(current, existing.task);
+        db.exec("COMMIT"); open = false;
+        throw new TaskError(same ? `This request already started as ${existing.task.id}. No second task was started.` : maybeStartedAs(existing.task), same ? "queued_start_started" : "queued_start_held");
+      }
       const saved = insert();
       db.prepare("UPDATE start_queue SET state='started',task_id=?,revision=revision+1,updated_at=?,message=? WHERE id=?").run(task.id, new Date().toISOString(), `Started task ${task.id}.`, entry.dto.id);
-      db.exec("COMMIT"); return saved;
+      // Another waiting request for the same work never starts a second task.
+      this.settle(saved, { except: entry.dto.id });
+      db.exec("COMMIT"); open = false; return saved;
+    } catch (error) { if (open) db.exec("ROLLBACK"); throw error; }
+  }
+  /**
+   * A start that isn't a waiting request's own (the owner's switch, a lead
+   * dispatching the same work again, a manual start): one transaction with
+   * its registry insertion. A named or same-work request that was waiting
+   * when it began and started meanwhile refuses this second task.
+   */
+  startElsewhere(task: Task, insert: () => Task, scope: { named: string | null; watched: readonly string[]; anyChat: boolean }): { task: Task; sameWork: SameWork } {
+    const db = this.db(); db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of scope.watched) {
+        const entry = this.read(id);
+        if (entry?.dto.state !== "started" || !entry.dto.taskId || entry.dto.taskId === task.id) continue;
+        if (id === scope.named || workMatch(entry.input, this.parentWork(entry.input.parentTaskId), task) === "same") throw new TaskError(`Waiting request ${id} already started as ${entry.dto.taskId}. No second task was started.`, "queued_start_started");
+      }
+      const saved = insert();
+      const sameWork = this.settle(saved, { named: scope.named, anyChat: scope.anyChat, briefAlone: true });
+      db.exec("COMMIT"); return { task: saved, sameWork };
     } catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
+  /** Live requests a start may concern: its chat's, or every chat's for the owner's own start. */
+  live(threadId: string | null, anyChat = false): QueuedStart[] {
+    const rows = this.db().prepare("SELECT * FROM start_queue WHERE state IN ('waiting','dispatching') ORDER BY created_at,id LIMIT 200").all() as Record<string, unknown>[];
+    return rows.flatMap(row => { try { const entry = this.decode(row); return anyChat || entry.dto.threadId === threadId ? [entry] : []; } catch { return []; } });
+  }
+  /** The owner says the tied start is other work: it starts on its own again, never tied to that task twice. */
+  keep(id: string, revision: number): QueuedStart | null {
+    const entry = this.get(id);
+    if (!entry?.linkedTaskId || entry.dto.revision !== revision || entry.dto.state !== "waiting") return null;
+    const kept = [...new Set([...entry.keptTaskIds, entry.linkedTaskId])].slice(-20);
+    const result = this.db().prepare("UPDATE start_queue SET linked_task_id=NULL,kept_task_ids=?,revision=revision+1,updated_at=?,message=? WHERE id=? AND revision=? AND state='waiting' AND linked_task_id=?")
+      .run(JSON.stringify(kept), new Date().toISOString(), `Kept queued as other work than ${entry.linkedTaskId}. It starts when an agent has room.`, id, revision, entry.linkedTaskId);
+    return result.changes ? this.get(id) : null;
+  }
+  /** A start that names a waiting request was queued itself: the named one is replaced, never run too. */
+  replace(id: string, by: string): QueuedStart | null {
+    const result = this.db().prepare("UPDATE start_queue SET state='cancelled',linked_task_id=NULL,revision=revision+1,updated_at=?,message=? WHERE id=? AND id<>? AND state IN ('waiting','dispatching')").run(new Date().toISOString(), `Replaced by request ${by}. This one won't start.`, id, by);
+    return result.changes ? this.get(id) : null;
+  }
+  private read(id: string): QueuedStart | null { try { return this.get(id); } catch { return null; } }
+  private parentWork(id: string | null | undefined): ParentWork {
+    if (!id) return null;
+    const row = this.db().prepare("SELECT repo,base_branch,sandbox_system FROM tasks WHERE id=?").get(id) as Record<string, unknown> | undefined;
+    return row ? { repo: (row.repo ?? null) as string | null, baseBranch: (row.base_branch ?? null) as string | null, ...(row.sandbox_system === "macos" ? { sandboxSystem: "macos" as const } : {}) } : null;
+  }
+  /** The first task in the request's chat, created since it was queued, that may do its work. */
+  private startedSince(entry: QueuedStart): { task: StartedWork; match: "same" | "similar" } | null {
+    const rows = this.db().prepare("SELECT id,title,role,brief,repo,branch,base_branch,parent_task_id,orchestrator_thread_id,pr_url,provider,sandbox_system FROM tasks WHERE orchestrator_thread_id IS ? AND created_at>=? AND id<>? ORDER BY created_at,id LIMIT 200")
+      .all(entry.dto.threadId, entry.dto.createdAt, entry.reservedTaskId) as Record<string, unknown>[];
+    const parent = this.parentWork(entry.input.parentTaskId);
+    let similar: StartedWork | null = null;
+    for (const row of rows) {
+      const task: StartedWork = { id: String(row.id), title: String(row.title), role: row.role as Task["role"], brief: String(row.brief ?? ""), repo: (row.repo ?? null) as string | null, branch: (row.branch ?? null) as string | null, baseBranch: (row.base_branch ?? null) as string | null,
+        parentTaskId: (row.parent_task_id ?? null) as string | null, orchestratorThreadId: (row.orchestrator_thread_id ?? null) as string | null, prUrl: (row.pr_url ?? null) as string | null, provider: row.provider as Provider, ...(row.sandbox_system === "macos" ? { sandboxSystem: "macos" as const } : {}) };
+      if (entry.keptTaskIds.includes(task.id)) continue;
+      const match = workMatch(entry.input, parent, task);
+      if (match === "same") return { task, match };
+      if (match === "similar") similar ??= task;
+    }
+    return similar ? { task: similar, match: "similar" } : null;
+  }
+  /** Inside a start's insertion transaction: same work is marked started with it; maybe-same work holds for the owner. */
+  private settle(task: StartedWork, options: { except?: string; named?: string | null; anyChat?: boolean; briefAlone?: boolean }): SameWork {
+    const result: SameWork = { started: [], held: [] };
+    for (const entry of this.live(task.orchestratorThreadId ?? null, options.anyChat === true)) {
+      if (entry.dto.id === options.except || entry.keptTaskIds.includes(task.id)) continue;
+      const match = entry.dto.id === options.named ? "same" : workMatch(entry.input, this.parentWork(entry.input.parentTaskId), task, options.briefAlone === true);
+      if (match === "same" && this.consume(entry, task)) result.started.push(entry.dto.id);
+      else if (match === "similar" && !entry.linkedTaskId && this.hold(entry, task)) result.held.push(entry.dto.id);
+    }
+    return result;
+  }
+  private consume(entry: QueuedStart, task: StartedWork): boolean {
+    return this.db().prepare("UPDATE start_queue SET state='started',task_id=?,linked_task_id=NULL,revision=revision+1,updated_at=?,message=? WHERE id=? AND state IN ('waiting','dispatching')").run(task.id, new Date().toISOString(), startedAs(task), entry.dto.id).changes > 0;
+  }
+  private hold(entry: QueuedStart, task: StartedWork): boolean {
+    return this.db().prepare("UPDATE start_queue SET state='waiting',linked_task_id=?,revision=revision+1,updated_at=?,message=? WHERE id=? AND state IN ('waiting','dispatching') AND linked_task_id IS NULL").run(task.id, new Date().toISOString(), maybeStartedAs(task), entry.dto.id).changes > 0;
   }
 }

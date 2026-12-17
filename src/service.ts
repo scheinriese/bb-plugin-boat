@@ -367,6 +367,8 @@ export interface StartTaskInput {
   queuedStart?: { taskId: string; paidApproved?: boolean; claudePaidContinuation?: boolean; beforeInsert(): Promise<void>; insert(task: Task, save: () => Task, preparedSettings: BoatSettings): Task };
   /** Internal public-new-work quota guard, resolved against the actual chosen agent. */
   subscriptionGuard?: { check(provider: Provider, settings: BoatSettings, runner: Runner): Promise<void>; assertCurrent(): void };
+  /** Internal: waiting requests for this same work are settled in its insertion (src/start-queue.ts); never accepted from RPC/tool input. */
+  sameWork?: { insert(task: Task, save: () => Task): Task };
   signal?: AbortSignal;
 }
 
@@ -1714,7 +1716,7 @@ export class BoatService {
     input.subscriptionGuard?.assertCurrent();
     input.signal?.throwIfAborted();
     input.macRentalStart?.assertCurrent();
-    const task = input.queuedStart ? input.queuedStart.insert(record, () => this.store.insert(record), settings) : this.store.insert(record);
+    const task = input.queuedStart ? input.queuedStart.insert(record, () => this.store.insert(record), settings) : input.sameWork ? input.sameWork.insert(record, () => this.store.insert(record)) : this.store.insert(record);
     input.macRentalStart?.inserted(task.id);
     if(input.macRentalSelected && input.macRentalApproval)ownMacEvent(this.store,task.id,"ownmac-rental-selection",{provider:input.macRentalApproval.provider,model:input.macRentalApproval.model},"The owner selected this rental route for this task only. Nothing was rented.");
     if (paidFallback) this.store.addEvent(task.id, "paid-fallback-authorized", "Automatic Claude extra usage authorized by the saved fallback policy after included allowances reached the cutoff. Claude's billing controls apply; no euro balance is available to Harbormaster.");

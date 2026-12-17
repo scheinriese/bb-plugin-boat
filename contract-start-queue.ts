@@ -10,6 +10,10 @@ export const queuedStartSchema = z.object({
   createdAt: z.string(), updatedAt: z.string(), message: z.string(),
   claudePaidContinuation: z.boolean().optional(),
   resetsAt: z.string().nullable(), requestedProvider: z.enum(["claude", "codex"]).nullable(),
+  /** Started as another task (taskId): the owner's switch or a start of the same work. */
+  startedElsewhere: z.boolean().optional(),
+  /** A start that may be this same work: the request holds until the owner chooses. */
+  linkedTaskId: z.string().nullable().optional(),
 });
 export type QueuedStartDto = z.infer<typeof queuedStartSchema>;
 export const startQuotaSchema = z.object({ provider: z.enum(["claude", "codex"]), usedPercent: z.number().finite().nonnegative().max(1_000_000), resetsAt: z.string().max(100).nullable(), window: z.string().max(200) });
@@ -26,6 +30,8 @@ export const startQueueRpcContract = defineRpcContract({
   queuedStarts: { input: z.object({ threadId: z.string().max(200).optional(), includeFinished: z.boolean().optional() }), output: z.object({ requests: z.array(queuedStartSchema).max(200) }), tags: () => [START_QUEUE_TAG] },
   queuedStart: { input: z.object({ id: z.string().min(1).max(100) }), output: queuedStartSchema.nullable(), tags: () => [START_QUEUE_TAG] },
   cancelQueuedStart: { input: key, output: queuedStartSchema },
+  /** The owner says the tied start is other work: the request starts on its own again. */
+  keepQueuedStart: { input: key, output: queuedStartSchema },
   clearDesignClaudePreference: { input: z.object({ id: z.string().min(1).max(100) }), output: z.object({ ok: z.literal(true) }) },
   revokeClaudePaidContinuation: { input: z.object({ id: z.string().min(1).max(100) }), output: z.object({ ok: z.literal(true) }) },
   requestPaidStart: { input: key.extend({ provider: z.enum(["claude", "codex"]) }), output: z.object({ pending: z.literal(true), requestId: z.string(), threadId: z.string(), duplicate: z.boolean() }) },

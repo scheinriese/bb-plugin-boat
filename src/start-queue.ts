@@ -1,14 +1,21 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { startQuotaSchema, type QueuedStartDto } from "../contract-start-queue.ts";
 import { TaskError, type BoatService, type BoatSettings, type StartTaskInput } from "./service.ts";
-import { StartQueueStore, durableStartInput, queueDigest, type QueuedStart } from "./start-queue-store.ts";
+import { StartQueueStore, durableStartInput, queueDigest, type QueuedStart, type SameWork } from "./start-queue-store.ts";
 import { effortAgent, modelAgent } from "./tiers.ts";
 import { reviewGeneration } from "./review-policy.ts";
 import { agentForWork, automaticRoom, onlyAgent, otherAgent } from "./relay.ts";
 import type { Provider, Task } from "./store.ts";
 import { quotaStatus, type QuotaReader, type Quotas } from "./quota.ts";
 
-export type StartLaunch = { kind: "started"; task: Task; pending: boolean } | { kind: "queued"; request: QueuedStartDto; pending: true };
+/** sameWork: the waiting requests this start marked started, or holds for the owner's choice. */
+export type StartLaunch = { kind: "started"; task: Task; pending: boolean; sameWork?: SameWork } | { kind: "queued"; request: QueuedStartDto; pending: true };
+/**
+ * replaces: a waiting request this start does (the owner chose another agent
+ * for it); it is marked started, or replaced when this start waits too.
+ * anyChat: the owner's own start, so every chat's waiting requests count.
+ */
+export interface LaunchOptions { replaces?: string | null; anyChat?: boolean }
 export interface PaidStartQuote { entry: QueuedStart; provider: Provider; quotas: ReturnType<typeof quotaRows>; quotedAt: string; expiresAt: string; policyDigest: string; policyRevision: number; claudePaidContinuation?: boolean }
 export function quotaRows(quotas: Quotas) { return [...quotas.values()].sort((a,b) => a.provider.localeCompare(b.provider)).slice(0,2).map(q => startQuotaSchema.parse(q)); }
 const waitingMessage = "Waiting for a usage reset. No sandbox has been created.";
@@ -69,8 +76,9 @@ export function createStartQueue(deps: StartQueueDeps) {
   function paidFailure(id: string, error: unknown, expected?: QueuedStart) {
     const entry = store.get(id);
     // Feedback follows the original receipt despite metadata revisions; it can
-    // never overwrite cancellation, dispatch, insertion or different content.
-    if (!entry || entry.dto.state !== "waiting") return;
+    // never overwrite cancellation, dispatch, insertion, a same-work question
+    // or different content.
+    if (!entry || entry.dto.state !== "waiting" || entry.linkedTaskId) return;
     if (expected) { try { sameRequest(entry, expected); } catch { return; } }
     const closed = error instanceof TaskError && error.code === "queued_source_changed";
     const message = `Paid start stopped. ${error instanceof Error ? error.message : "Request a fresh paid-start confirmation."}`;
@@ -125,6 +133,7 @@ export function createStartQueue(deps: StartQueueDeps) {
       // Async reads above may overlap a monitor update of presentation fields.
       // Claim the current row only when its immutable request still matches.
       entry = currentRequest(entry);
+      if (entry.linkedTaskId) throw new TaskError(heldMessage(entry), "queued_start_held");
       const claimed = store.transition(entry.dto.id, entry.dto.revision, ["waiting"], "dispatching", "Checking this request before starting.");
       if (!claimed) throw new TaskError("This queued request changed before it could start.", "queued_start_stale");
       entry = claimed; deps.changed();
@@ -169,6 +178,8 @@ export function createStartQueue(deps: StartQueueDeps) {
         const current = must(entry.dto.id);
         if (current.dto.taskId) { deps.changed(); throw error; }
         const code = error instanceof TaskError ? error.code : "";
+        // The registry check found a start that may be this work: it waits for the owner.
+        if (code === "queued_start_held") { deps.changed(); return { kind: "queued", request: current.dto, pending: true }; }
         const to = lifecycle.signal.aborted || signal.aborted || code === "agents_at_limit" || code === "paid_start_stale" || code === "queued_policy_changed" || code === "queued_usage_unknown" ? "waiting" : code === "queued_source_changed" ? "cancelled" : "failed";
         const hold = queueHold(quotas, entry.input, settings, error instanceof Error ? error.message : undefined);
         store.transition(entry.dto.id, entry.dto.revision, ["dispatching"], to, to === "waiting" && !paid ? hold.message : error instanceof Error ? error.message : "This request could not start.", hold.resetsAt); deps.changed();
@@ -177,27 +188,48 @@ export function createStartQueue(deps: StartQueueDeps) {
       }
     } finally { active.delete(entry.dto.id); }
   }
+  function heldMessage(entry: QueuedStart) { return `This request may already have started as ${entry.linkedTaskId}. Choose on its card first: cancel it, or keep it queued.`; }
+  /** A start that names a waiting request: it must be this chat's and not started yet. */
+  function named(id: string, input: StartTaskInput, options: LaunchOptions): QueuedStart | null {
+    const entry = must(id);
+    if (!options.anyChat && entry.dto.threadId !== (input.orchestratorThreadId ?? null)) throw new TaskError("That waiting request belongs to another chat.", "queued_start_other_chat");
+    if (entry.dto.state === "started") throw new TaskError(`Waiting request ${id} already started as ${entry.dto.taskId}. No second task was started.`, "queued_start_started");
+    return entry.dto.state === "waiting" || entry.dto.state === "dispatching" ? entry : null;
+  }
   return {
-    async launch(input: StartTaskInput, waitMs: number): Promise<StartLaunch> {
+    async launch(input: StartTaskInput, waitMs: number, options: LaunchOptions = {}): Promise<StartLaunch> {
       const parent = input.parentTaskId ? service.mustGet(input.parentTaskId) : null;
       const parentGeneration = parent ? reviewGeneration(parent) : null;
       let plain: ReturnType<typeof durableStartInput>;
       try { plain = durableStartInput(input); } catch { throw new TaskError("The task request is invalid or exceeds the queue's supported bounds.", "invalid_task"); }
+      const replaces = options.replaces?.trim() ? named(options.replaces.trim(), input, options) : null;
       const existing = store.pending(plain, parentGeneration);
       if (existing) { deps.wake(); return { kind: "queued", request: existing.dto, pending: true }; }
+      // Requests waiting now: one that starts meanwhile as this same work refuses this start.
+      const watched = store.live(input.orchestratorThreadId ?? null, options.anyChat === true).map(entry => entry.dto.id);
       const revision = deps.policyRevision?.() ?? 0;
       const assertCurrent = () => {
         lifecycle.signal.throwIfAborted();
         if ((deps.policyRevision?.() ?? 0) !== revision) throw new TaskError("The start policy changed. Check the current settings and request this work again.", "start_policy_changed");
       };
-      try { return { kind: "started", ...await service.launchTask({ ...input, subscriptionGuard: {
-        async check(provider, settings, runner) {
-          assertCurrent();
-          await service.assertSubscriptionRoom(provider, { settings, signal: lifecycle.signal, runner });
-          if (queueDigest(await service.settings()) !== queueDigest(settings)) throw new TaskError("The start policy changed. Request this work again.", "start_policy_changed");
-          assertCurrent();
-        }, assertCurrent,
-      } }, waitMs) }; }
+      let sameWork: SameWork | undefined;
+      try {
+        const launched = await service.launchTask({ ...input, subscriptionGuard: {
+          async check(provider, settings, runner) {
+            assertCurrent();
+            await service.assertSubscriptionRoom(provider, { settings, signal: lifecycle.signal, runner });
+            if (queueDigest(await service.settings()) !== queueDigest(settings)) throw new TaskError("The start policy changed. Request this work again.", "start_policy_changed");
+            assertCurrent();
+          }, assertCurrent,
+        }, sameWork: {
+          insert(task, save) {
+            const result = store.startElsewhere(task, save, { named: replaces?.dto.id ?? null, watched, anyChat: options.anyChat === true });
+            sameWork = result.sameWork; return result.task;
+          },
+        } }, waitMs);
+        if (sameWork && (sameWork.started.length || sameWork.held.length)) deps.changed();
+        return { kind: "started", ...launched, ...(sameWork ? { sameWork } : {}) };
+      }
       catch (error) {
         if (!(error instanceof TaskError) || error.code !== "agents_at_limit") throw error;
         input.signal?.throwIfAborted(); lifecycle.signal.throwIfAborted();
@@ -207,6 +239,7 @@ export function createStartQueue(deps: StartQueueDeps) {
         catch { input.signal?.throwIfAborted(); lifecycle.signal.throwIfAborted(); }
         const hold = queueHold(quotas, plain, await service.settings(), error.message);
         const queued = store.enqueue(plain, parentGeneration, hold.message, hold.resetsAt);
+        if (replaces) store.replace(replaces.dto.id, queued.dto.id);
         deps.changed(); deps.wake(); return { kind: "queued", request: queued.dto, pending: true };
       }
     },
@@ -220,9 +253,18 @@ export function createStartQueue(deps: StartQueueDeps) {
       const cancelled = store.transition(id, revision, ["waiting", "dispatching", "failed"], "cancelled", "Cancelled. No queued work will start.");
       deps.changed(); return cancelled?.dto ?? entry.dto;
     },
+    /** The owner says the start it's tied to is other work: it starts on its own again. */
+    keep(id: string, revision: number) {
+      const entry = must(id, revision);
+      if (!entry.linkedTaskId || entry.dto.state !== "waiting") return entry.dto;
+      const kept = store.keep(id, revision);
+      if (!kept) throw new TaskError("This queued request changed. Check its current state and try again.", "queued_start_stale");
+      deps.changed(); deps.wake(); return kept.dto;
+    },
     async quotePaid(id: string, revision: number, provider: Provider): Promise<PaidStartQuote> {
       const entry = must(id, revision);
       if (entry.dto.state !== "waiting") throw new TaskError("Only waiting work can request paid start.", "queued_start_not_waiting");
+      if (entry.linkedTaskId) throw new TaskError(heldMessage(entry), "queued_start_held");
       if (!entry.dto.threadId) throw new TaskError("A paid start needs the original request's chat for confirmation.", "paid_start_thread_required");
       await sourceCurrent(entry); const policyRevision = deps.policyRevision?.() ?? 0; const settings = await allowed(provider);
       const quotas = await fresh();
@@ -272,6 +314,9 @@ export function createStartQueue(deps: StartQueueDeps) {
           if (active.has(entry.dto.id)) continue;
           try {
             await sourceCurrent(entry);
+            // Started, cancelled or held meanwhile (another start of the same work): nothing to do.
+            const latest = store.get(entry.dto.id);
+            if (!latest || (latest.dto.state !== "waiting" && latest.dto.state !== "dispatching") || latest.linkedTaskId || active.has(entry.dto.id)) continue;
             if (entry.dto.state === "dispatching") {
               entry = store.transition(entry.dto.id, entry.dto.revision, ["dispatching"], "waiting", "Retrying the queued request after reload.", queueHold(quotas, entry.input, settings).resetsAt) ?? entry;
             }

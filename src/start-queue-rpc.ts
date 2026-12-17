@@ -14,6 +14,7 @@ export function registerStartQueueRpc(runtime: Runtime): void {
     queuedStarts: input => refuse(async () => ({ requests: startQueue.list(input.includeFinished).filter(q=>!input.threadId || q.threadId === input.threadId) })),
     queuedStart: input => refuse(async () => startQueue.get(input.id)),
     cancelQueuedStart: input => refuse(async () => { const result = startQueue.cancel(input.id,input.revision); interactions.cancel(input.id); return result; }),
+    keepQueuedStart: input => refuse(async () => startQueue.keep(input.id,input.revision)),
     requestPaidStart: input => refuse(async () => interactions.request(input)),
     clearDesignClaudePreference: input => refuse(async () => {
       const task = runtime.service.mustGet(input.id);

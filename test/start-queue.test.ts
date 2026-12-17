@@ -347,3 +347,101 @@ test("an unknown fixed agent's card names the stale reading and has no other age
  assert.doesNotMatch(receipt.message,/Waiting for a usage reset/);
  await e.queue.tick();assert.equal(e.queue.get(receipt.id)!.resetsAt,null);assert.equal(e.registry.list().length,0);
 });
+
+// A waiting request that started another way never starts a second task
+// (the owner OK'd another agent; the lead dispatched it again). Each test
+// counts tasks right after the drain: on the old queue that count was 2.
+const creates=(e:ReturnType<typeof setup>)=>e.boat.calls.filter(c=>c.startsWith("create ")).length;
+async function drain(e:ReturnType<typeof setup>){e.setUsage(quotas(10,10));e.advance(30001);await e.queue.tick();await e.settle();e.advance(30001);await e.queue.tick();await e.settle();}
+const started=(r:Awaited<ReturnType<ReturnType<typeof setup>["queue"]["launch"]>>)=>{assert.equal(r.kind,"started");if(r.kind!=="started")throw Error("Not started");return r;};
+test("the owner's agent switch consumes the waiting request; a later drain starts no second task",async t=>{
+ for(const via of ["named","card"] as const){const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(95,10));
+  // The owner chose Codex: the lead names the request (decision path), or the owner confirms it on the queue card.
+  const codex=started(via==="named"?await e.queue.launch({...input,title:"Cart drawer on Codex",brief:"Implement the quantity controls. Use Codex.",provider:"codex"},5000,{replaces:q.id}):await e.queue.confirmPaid(await e.queue.quotePaid(q.id,q.revision,"codex"),5000));
+  assert.equal(codex.task.provider,"codex");
+  await drain(e);await e.start().tick();await e.settle();
+  assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+  const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.equal(receipt.taskId,codex.task.id);
+  if(via==="named"){assert.equal(receipt.startedElsewhere,true);assert.equal(receipt.message,`Started as ${codex.task.id} on Codex.`);assert.deepEqual(codex.sameWork,{started:[q.id],held:[]});}}
+});
+test("a separate dispatch of the same work marks the waiting request started; the drain starts nothing",async t=>{
+ const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(95,10));
+ const again=started(await e.queue.launch({...input,title:"  cart DRAWER ",brief:"Implement the quantity\n controls.",provider:"codex",tier:"build"},5000));
+ await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+ assert.deepEqual(again.sameWork,{started:[q.id],held:[]});
+ const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.equal(receipt.taskId,again.task.id);assert.match(receipt.message,/^Started as t_\w+ on Codex\.$/);
+});
+test("a dispatch that may be the same work holds the waiting request, visibly, until the owner chooses",async t=>{
+ for(const choice of ["cancel","keep"] as const)for(const change of [{brief:"Implement the quantity controls with a stepper."},{title:"Cart drawer (Codex)"}]){
+  const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(95,10));
+  const other=started(await e.queue.launch({...input,...change,provider:"codex"},5000));
+  await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+  assert.deepEqual(other.sameWork,{started:[],held:[q.id]});
+  const held=e.queue.get(q.id)!;assert.equal(held.state,"waiting");assert.equal(held.linkedTaskId,other.task.id);assert.equal(held.taskId,null);assert.equal(held.message,`Maybe the same work as ${other.task.id} on Codex. It won't start until you choose.`);
+  await assert.rejects(e.queue.quotePaid(q.id,held.revision,"claude"),/may already have started as/);
+  if(choice==="cancel"){assert.equal(e.queue.cancel(q.id,held.revision).state,"cancelled");await drain(e);assert.equal(e.registry.list().length,1);}
+  else {const kept=e.queue.keep(q.id,held.revision);assert.equal(kept.linkedTaskId,null);assert.equal(kept.state,"waiting");await drain(e);
+   const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.equal(receipt.startedElsewhere,false);assert.equal(e.registry.list().length,2);assert.equal(creates(e),2);}}
+});
+test("two concurrent drains of one request, or of two requests for the same work, start one task",async t=>{
+ for(const twice of [false,true]){const e=setup();t.after(()=>e.dispose());const q=await e.queued();const sibling=twice?await e.queued({tier:"build"}):null;if(sibling)assert.notEqual(sibling.id,q.id);
+  e.setUsage(quotas(10,20));const hold=gate();let entered=0;e.setPreflight(async()=>{entered++;await hold.promise;});
+  const ticks=[e.queue.tick(),e.start().tick()];await until(()=>entered>=1);await new Promise(r=>setTimeout(r,20));hold.release();await Promise.all(ticks);await e.settle();
+  await e.start().tick();await e.settle();
+  assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+  const rows=[q,...(sibling?[sibling]:[])].map(r=>e.queue.get(r.id)!);assert.ok(rows.every(r=>r.state==="started"&&r.taskId===e.registry.list()[0]!.id));}
+});
+test("a drain and a separate start of the same work racing start one task, whichever inserts first",async t=>{
+ for(const first of ["dispatch","drain"] as const){const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(10,10));const hold=gate();let held=false;
+  e.setPreflight(async()=>{if(held)return;held=true;await hold.promise;});
+  if(first==="dispatch"){// The drain waits in preflight while the lead's dispatch starts the same work on Codex.
+   const tick=e.queue.tick();await until(()=>held&&e.queue.get(q.id)!.state==="dispatching");
+   const other=started(await e.queue.launch({...input,provider:"codex"},5000));hold.release();await tick;await e.settle();await drain(e);
+   assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+   assert.equal(e.queue.get(q.id)!.state,"started");assert.equal(e.queue.get(q.id)!.taskId,other.task.id);}
+  else {// The dispatch waits in preflight while the drain starts the request.
+   const other=e.queue.launch({...input,provider:"codex"},5000);other.catch(()=>{});await until(()=>held);await e.queue.tick();await e.settle();assert.equal(e.queue.get(q.id)!.state,"started");hold.release();
+   await other.then(()=>undefined,()=>undefined);await drain(e);
+   assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+   await assert.rejects(other,(x:unknown)=>x instanceof TaskError&&x.code==="queued_start_started"&&/No second task was started/.test(x.message));}}
+});
+test("an unrelated waiting request still starts normally beside other starts in its chat",async t=>{
+ const e=setup();t.after(()=>e.dispose());e.boat.limitsValue.maxActiveSandboxes=10;const q=await e.queued({title:"Header spacing",brief:"Tighten the header spacing."});e.setUsage(quotas(95,10));
+ const others=[
+  await e.queue.launch({...input,orchestratorThreadId:"thr_other",title:"Header spacing",brief:"Tighten the header spacing.",provider:"codex"},5000),
+  await e.queue.launch({...input,repo:"demo/admin",title:"Header spacing",brief:"Tighten the header spacing.",provider:"codex"},5000),
+  await e.queue.launch({...input,baseBranch:"release",title:"Header spacing",brief:"Tighten the header spacing.",provider:"codex"},5000),
+  await e.queue.launch({...input,provider:"codex"},5000),
+ ].map(started);
+ for(const r of others)assert.ok(!r.sameWork?.started.length&&!r.sameWork?.held.length);
+ const before=e.queue.get(q.id)!;assert.equal(before.state,"waiting");assert.ok(!before.linkedTaskId);
+ await drain(e);const receipt=e.queue.get(q.id)!;assert.equal(receipt.state,"started");assert.ok(!receipt.startedElsewhere);
+ assert.equal(e.registry.list().length,5);assert.equal(e.registry.get(receipt.taskId!)!.title,"Header spacing");assert.equal(creates(e),5);
+});
+test("the drain's last check finds the same work started outside the queue and starts nothing",async t=>{
+ for(const kind of ["same","similar"] as const){const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(10,10));
+  // Like boat_review: BoatService.launchTask directly, past the queue's own start.
+  const direct=(await e.service.launchTask({...input,provider:"codex",...(kind==="similar"?{brief:"Implement the quantity controls differently."}:{})},5000)).task;
+  e.advance(30001);await e.queue.tick();await e.settle();
+  assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+  const receipt=e.queue.get(q.id)!;
+  if(kind==="same"){assert.equal(receipt.state,"started");assert.equal(receipt.taskId,direct.id);}else{assert.equal(receipt.state,"waiting");assert.equal(receipt.linkedTaskId,direct.id);
+   e.queue.keep(q.id,receipt.revision);await drain(e);assert.equal(e.registry.list().length,2);assert.equal(e.queue.get(q.id)!.state,"started");}}
+});
+test("a named replacement that has to wait replaces the request; naming another chat's or a started request is refused",async t=>{
+ const e=setup();t.after(()=>e.dispose());const q=await e.queued();
+ const replacement=await e.queue.launch({...input,provider:"codex"},5000,{replaces:q.id});assert.equal(replacement.kind,"queued");if(replacement.kind!=="queued")throw Error("Not queued");
+ await drain(e);assert.equal(e.registry.list().length,1);assert.equal(creates(e),1);
+ assert.notEqual(replacement.request.id,q.id);assert.equal(e.queue.get(q.id)!.state,"cancelled");assert.match(e.queue.get(q.id)!.message,new RegExp(`Replaced by request ${replacement.request.id}`));assert.equal(e.queue.get(replacement.request.id)!.state,"started");
+ await assert.rejects(e.queue.launch({...input,provider:"codex"},5000,{replaces:replacement.request.id}),(x:unknown)=>x instanceof TaskError&&x.code==="queued_start_started");
+ e.setUsage(quotas());const other=await e.queued({title:"Other chat's work",orchestratorThreadId:"thr_else"});
+ await assert.rejects(e.queue.launch({...input,provider:"codex"},5000,{replaces:other.id}),(x:unknown)=>x instanceof TaskError&&x.code==="queued_start_other_chat");
+ assert.equal(e.registry.list().length,1);assert.equal(e.queue.get(other.id)!.state,"waiting");
+});
+test("the owner's own start counts a waiting request in any chat; a lead's start counts only its own chat",async t=>{
+ const e=setup();t.after(()=>e.dispose());const q=await e.queued();e.setUsage(quotas(95,10));
+ const lead=started(await e.queue.launch({...input,orchestratorThreadId:"thr_other",provider:"codex"},5000));assert.equal(e.queue.get(q.id)!.state,"waiting");
+ const owner=started(await e.queue.launch({...input,orchestratorThreadId:null,provider:"codex"},5000,{anyChat:true}));
+ await drain(e);assert.equal(e.registry.list().length,2);assert.equal(creates(e),2);
+ assert.ok(!lead.sameWork?.started.length);assert.deepEqual(owner.sameWork,{started:[q.id],held:[]});assert.equal(e.queue.get(q.id)!.taskId,owner.task.id);
+});

@@ -20,6 +20,7 @@ export function createPaidStartInteractions(deps: {
       const queued = deps.queue.get(input.id);
       if (!queued || queued.state !== "waiting" || queued.revision !== input.revision) throw new TaskError("This queued request changed. Check its current state before requesting paid start.", "queued_start_stale");
       if (!queued.threadId) throw new TaskError("Paid start needs the original request's chat for confirmation.", "paid_start_thread_required");
+      if (queued.linkedTaskId) throw new TaskError(`This request may already have started as ${queued.linkedTaskId}. Choose on its card first: cancel it, or keep it queued.`, "queued_start_held");
       const requestId = randomUUID(), abort = new AbortController(), threadId = queued.threadId;
       const entry = { requestId, threadId, abort, done: Promise.resolve() };
       active.set(input.id, entry);

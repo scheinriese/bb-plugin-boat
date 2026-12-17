@@ -8,3 +8,11 @@ export const START_QUEUE_MIGRATIONS = [
 export const SCOPED_START_QUEUE_MIGRATIONS = [
   `ALTER TABLE start_queue ADD COLUMN claude_paid_consent TEXT`,
 ];
+
+// Appended after every other migration (src/store.ts); never insert into it.
+// A start that may be a waiting request's work ties it here until the owner
+// chooses; the tasks they kept it queued despite are remembered.
+export const SAME_WORK_START_QUEUE_MIGRATIONS = [
+  `ALTER TABLE start_queue ADD COLUMN linked_task_id TEXT`,
+  `ALTER TABLE start_queue ADD COLUMN kept_task_ids TEXT`,
+];
