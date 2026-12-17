@@ -327,6 +327,13 @@ export type ShipConsent =
       ran?: (evidence: string, shipped?: readonly ShippedRepo[]) => void;
       /** The ship failed; `shipped`: repos that landed before it stopped (shippedBefore). */
       failed?: (reason: string, shipped?: readonly ShippedRepo[]) => void;
+      /**
+       * The plugin runs the checks before the push (auto-ship, or the owner's
+       * OK in the chief's chat), which can take half an hour: boat_ship runs it
+       * in the background (src/ship-jobs.ts). `by`: whose ship it is in the
+       * audit, as its own failures are logged (plugin: the auto-ship policy).
+       */
+      runsChecks?: { by: "plugin" | "chief" };
     }
   | { ok: false; reason: string; hint: string | null };
 

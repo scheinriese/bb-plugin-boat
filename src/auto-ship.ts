@@ -624,6 +624,7 @@ export class AutoShip {
     return {
       ok: true,
       approval: `automatically under the owner's auto-ship policy ${policy.id} for ${project.name} (independent review ${review.reviewId}; checks Harbormaster ran at the reviewed head)`,
+      runsChecks: { by: "plugin" },
       beforeShip: async (current) => {
         const own = this.startFlight(project, current, signal);
         flight = own;
@@ -676,6 +677,24 @@ export class AutoShip {
     void this.deps
       .notify({ title: `Auto-ship failed: ${task.title}`, body: reason.slice(0, 300), ...(task.orchestratorThreadId ? { threadId: task.orchestratorThreadId } : {}) })
       .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
+    this.deps.changed();
+  }
+
+  /**
+   * A ship that ran in the background (src/ship-jobs.ts) and didn't ship, or
+   * that a plugin restart cut off: in Your move, with the same push notice a
+   * failure here sends, unless its guard already logged this one (since
+   * `since`, when the ship started). `by`: whose ship it was (plugin: the
+   * auto-ship policy; chief: the owner's OK in the chief's chat; chat: the
+   * owner's own OK in the task's chat, their tray or their Ship click).
+   */
+  shipFailed(task: Task, reason: string, by: "plugin" | "chief" | "chat", since: string): void {
+    const logged = this.log.list({ kinds: ["failed"], limit: 50 }).some((entry) => entry.taskId === task.id && entry.at >= since);
+    if (logged) return;
+    this.log.add({ projectId: task.boatProject ?? "", kind: "failed", by, taskId: task.id, title: task.title, repo: task.repo, baseBranch: task.baseBranch, prUrl: task.prUrl, detail: reason.slice(0, 600) });
+    void this.deps
+      .notify({ title: `${by === "plugin" ? "Auto-ship failed" : "Ship failed"}: ${task.title}`, body: reason.slice(0, 300), ...(task.orchestratorThreadId ? { threadId: task.orchestratorThreadId } : {}) })
+      .catch((error: unknown) => this.deps.warn(`ship notice: ${error instanceof Error ? error.message : String(error)}`));
     this.deps.changed();
   }
 
@@ -836,6 +855,7 @@ export class AutoShip {
     return {
       ok: true,
       approval: `by the owner in the chief's chat (${work.id}; independent review ${bound.reviewId}; checks Harbormaster ran at the reviewed head)`,
+      runsChecks: { by: "chief" },
       beforeShip: async (current) => {
         const verify = async () => {
           still(current);

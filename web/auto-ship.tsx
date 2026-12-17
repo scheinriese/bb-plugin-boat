@@ -66,7 +66,7 @@ export function entryText(entry: AutoShipEntry): string {
     case "stopped":
       return `Stopped on its way: ${title}`;
     case "failed":
-      return `${chief ? "Ship failed" : "Auto-ship failed"}: ${title}`;
+      return `${chief || entry.by === "chat" ? "Ship failed" : "Auto-ship failed"}: ${title}`;
     case "undone":
       return `Undone: ${title}`;
     case "undo-failed":

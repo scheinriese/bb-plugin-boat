@@ -411,7 +411,9 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     // Approved by the owner in the chief's chat, rather than by a policy.
     const chief = entry.by === "chief";
     if (entry.kind === "failed") {
-      items.push({ ...row, key: `blocker:auto:${entry.id}`, kind: "blocker", title: `${chief ? "Ship failed" : "Auto-ship failed"}: ${title}`, detail: entry.detail, open: entry.orchestratorThreadId ? "thread" : "task" });
+      // Under the owner's OK (in the chief's chat, or their own: chat, tray or Ship click), not the auto-ship policy.
+      const owners = chief || entry.by === "chat";
+      items.push({ ...row, key: `blocker:auto:${entry.id}`, kind: "blocker", title: `${owners ? "Ship failed" : "Auto-ship failed"}: ${title}`, detail: entry.detail, open: entry.orchestratorThreadId ? "thread" : "task" });
       continue;
     }
     const pr = entry.prUrl?.match(/\/pull\/(\d+)/)?.[1];

@@ -33,8 +33,13 @@ export function readAutoShips(runtime: Pick<Runtime, "service" | "autoShip">, no
   // Newest first, in the order they were logged. A failure is settled only by a ship or merge of the
   // same task logged after it: by position, never by time, since the repos a failed ship did land are
   // logged just before its failure and can share its timestamp.
+  // A ship by any other path settles it too (one by hand after an interrupted ship): the task's history says it shipped since.
+  const shippedSince = (entry: (typeof recent)[number]) => {
+    const shipped = entry.taskId ? runtime.service.store.latestEvent(entry.taskId, "shipped") : null;
+    return shipped !== null && Date.parse(shipped.at) > Date.parse(entry.at);
+  };
   return recent
-    .filter((entry, index) => entry.kind !== "failed" || !recent.slice(0, index).some((later) => later.kind !== "failed" && later.taskId === entry.taskId))
+    .filter((entry, index) => entry.kind !== "failed" || (!recent.slice(0, index).some((later) => later.kind !== "failed" && later.taskId === entry.taskId) && !shippedSince(entry)))
     .map((entry) => ({
       id: entry.id,
       kind: entry.kind as YourMoveAutoShip["kind"],

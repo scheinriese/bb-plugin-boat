@@ -33,7 +33,9 @@ export const autoShipEntrySchema = z.object({
    * settings: a kill switch or Undo in the app; chat: the owner's words in the
    * orchestrator chat; chief: the owner's words in the chief's chat (a policy
    * change, or a ship or merge they approved there, docs/team/SPEC.md §5.13);
-   * agent: an agent made it stricter; plugin: the plugin.
+   * agent: an agent made it stricter; plugin: the plugin. A failed ship that
+   * wasn't automatic (src/ship-jobs.ts: one a restart cut off) is chat's: the
+   * owner's own OK, in their chat, tray or Ship click.
    */
   by: z.enum(["settings", "chat", "chief", "agent", "plugin"]),
   taskId: z.string().nullable(),
