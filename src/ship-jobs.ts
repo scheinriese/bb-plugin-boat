@@ -26,6 +26,7 @@ import { describeClose } from "./close-outcome.ts";
 import type { Runtime } from "./runtime.ts";
 import { TaskError, type BoatService } from "./service.ts";
 import type { Task } from "./store.ts";
+import type { ShipPin } from "./providers/types.ts";
 import { shipConsent, shippedBefore, shippedEvidence, type ShipConsent, type ShippedRepo } from "./team/consent.ts";
 
 /**
@@ -72,13 +73,14 @@ export interface ShipJobsDeps {
 let beatMs = 10_000;
 /**
  * How often a run of the plugin marks the ships it has on record as still
- * its own (`beat`); a record three beats old belongs to a run that's gone (a
- * restart cut its ship off). Shortened for tests.
+ * its own (`beat`). A record twelve beats old (two minutes) belongs to a run
+ * that's gone (a restart cut its ship off), so a slow event loop doesn't
+ * lose a live run its lock. Shortened for tests.
  */
 export function setShipHeartbeatForTests(ms: number): void {
   beatMs = ms;
 }
-const staleMs = () => beatMs * 3;
+const staleMs = () => beatMs * 12;
 
 /** Why a ship of a task can't start now, and when the one in its way started (null: unknown). */
 export interface ShipBusy {
@@ -91,13 +93,20 @@ const plural = (n: number) => `${n} commit${n === 1 ? "" : "s"}`;
 /** The audit's `by` for a failed ship: the plugin's own (auto), the chief's chat, else the owner's own OK. */
 const auditBy = (source: ShipSource): "plugin" | "chief" | "chat" => (source === "auto" ? "plugin" : source === "chief" ? "chief" : "chat");
 
-/** A running job's own handles, never recorded: its stop, its end, and why it was replaced (supersede). */
+/**
+ * A running job's own handles, never recorded: its stop, its end, and why it
+ * was stopped from outside: replaced by a ship under the owner's newer OK
+ * (supersede), or its record taken over by another run (lost).
+ */
 interface JobControl {
-  cancel: AbortController | null;
+  cancel: AbortController;
   ended: Promise<void>;
   end(): void;
-  superseded: string | null;
+  stopped: { kind: "replaced" | "lost"; why: string } | null;
 }
+
+/** What a ship says when another run took its record over: nothing was pushed or spent. */
+const LOST = "it lost its ship lock to another run of Harbormaster (a reload or restart), which took the task over";
 
 /**
  * The record (ship_jobs) is the lock: one row per task, its primary key, held
@@ -147,7 +156,7 @@ export class ShipJobs {
   /**
    * Why a new ship of this task can't start now, or null: one on its way in
    * this run, or a record another run still holds (a reload's other half
-   * shipping it, or a restart's leftover not yet three beats old). A record
+   * shipping it, or a restart's leftover not yet two minutes without a beat). A record
    * that stopped beating is no obstacle: begin() recovers it first.
    */
   busy(taskId: string): ShipBusy | null {
@@ -214,18 +223,74 @@ export class ShipJobs {
     const ended = new Promise<void>((resolve) => {
       end = resolve;
     });
-    this.controls.set(job, { cancel: input.cancel ?? null, ended, end, superseded: null });
+    this.controls.set(job, { cancel: input.cancel ?? new AbortController(), ended, end, stopped: null });
     this.jobs.set(task.id, job);
     this.startBeat();
     this.deps.changed();
     return { job };
   }
 
-  /** The push starts now: past the guard, its checks and its hold. */
-  pushing(job: ShipJob): void {
-    if (this.jobs.get(job.taskId) !== job) return;
-    job.phase = "pushing";
-    this.save(job);
+  /** The job's own stop (supersede, a lost lock), for a caller that didn't pass one to begin(). */
+  signalOf(job: ShipJob): AbortSignal | null {
+    return this.controls.get(job)?.cancel.signal ?? null;
+  }
+
+  /**
+   * Its record is no longer this run's (another run took it over: this run's
+   * heartbeat was late past the takeover threshold): stop the ship at once.
+   * Its last word refuses it in any case (lastWord), so nothing is pushed and
+   * no consent is spent.
+   */
+  private lose(job: ShipJob): void {
+    const control = this.controls.get(job);
+    if (!control || control.stopped !== null) return;
+    control.stopped = { kind: "lost", why: LOST };
+    this.deps.warn(`ship ${job.taskId}: ${LOST}`);
+    control.cancel.abort(new Error(LOST));
+  }
+
+  /**
+   * Move the job to `phase` in its record, only while the record is still
+   * this run's: one UPDATE that names the task and this run. Anything but
+   * exactly one row means the lock is lost (lose); a database that can't be
+   * written refuses too.
+   */
+  private transition(job: ShipJob, phase: ShipJob["phase"]): boolean {
+    const next = { ...job, phase };
+    let changes: number;
+    try {
+      changes = Number(this.deps.db().prepare(`UPDATE ship_jobs SET data = ?, beat = ? WHERE task_id = ? AND instance = ?`).run(JSON.stringify(next), this.now(), job.taskId, this.instance).changes);
+    } catch (error) {
+      this.deps.warn(`ship record ${job.taskId}: ${message(error)}`);
+      return false;
+    }
+    if (changes !== 1) {
+      this.lose(job);
+      return false;
+    }
+    job.phase = phase;
+    return true;
+  }
+
+  /**
+   * The ship's own last word, right before its push and in the same
+   * synchronous step as its guard's (which spends consent), ahead of it: the
+   * job wasn't stopped, a background ship's task is still open, and the
+   * record moves to pushing only while it's still this run's. Anything else
+   * refuses, with nothing pushed and nothing spent.
+   */
+  private lastWord(job: ShipJob): void {
+    const stopped = this.controls.get(job)?.stopped ?? null;
+    if (stopped?.kind === "lost") throw new TaskError(`Not shipped: ${LOST}, and nothing was pushed.`, "ship_lock_lost");
+    if (stopped !== null) throw new TaskError(`Not shipped: ${stopped.why}, and nothing was pushed.`, "cancelled");
+    // No caller's turn waits on a background ship to stop it: one closed or discarded meanwhile doesn't ship.
+    const now = job.background ? this.deps.task(job.taskId) : null;
+    if (now && (now.status === "done" || now.status === "cancelled"))
+      throw new TaskError(`Not shipped: task ${job.taskId} was ${now.status === "done" ? "closed" : "cancelled"} while its checks ran, and nothing was pushed.`, "task_closed");
+    if (!this.transition(job, "pushing")) {
+      const lost = this.controls.get(job)?.stopped?.kind === "lost";
+      throw new TaskError(`Not shipped: ${lost ? LOST : "Harbormaster couldn't record that the push starts"}, and nothing was pushed.`, lost ? "ship_lock_lost" : "ship_check_failed");
+    }
   }
 
   /**
@@ -237,14 +302,14 @@ export class ShipJobs {
   async supersede(job: ShipJob, why: string): Promise<void> {
     const control = this.controls.get(job);
     if (!control || this.jobs.get(job.taskId) !== job) return;
-    control.superseded = why;
-    control.cancel?.abort(new Error(why));
+    control.stopped ??= { kind: "replaced", why };
+    control.cancel.abort(new Error(why));
     await control.ended;
   }
 
-  /** Was this job replaced (supersede)? */
-  superseded(job: ShipJob): boolean {
-    return (this.controls.get(job)?.superseded ?? null) !== null;
+  /** Was this job stopped from outside (replaced, or its lock lost)? */
+  stoppedFromOutside(job: ShipJob): boolean {
+    return (this.controls.get(job)?.stopped ?? null) !== null;
   }
 
   /** It ended (shipped, refused or failed). One the plugin's unloading stopped stays recorded: the next start reports it. */
@@ -282,20 +347,31 @@ export class ShipJobs {
   }
 
   /**
-   * A guard's beforeShip (or none), with the job marked as pushing once it
-   * passed: nothing more is awaited, so its last word (`live`, which
-   * BoatService.shipTask calls after it) still comes right before the push.
-   * A background ship also refuses if its task was closed or discarded
-   * while its checks ran: no caller's turn is waiting on it to stop it.
+   * A guard's beforeShip (or none), whose result's last word (`live`, which
+   * BoatService.shipTask calls right before the push with nothing awaited in
+   * between) runs the ship's own first (lastWord: still this run's lock, the
+   * record moved to pushing) and then the guard's, which spends its consent.
+   * A guard's last word that refuses moves the record back.
    */
-  wrapBeforeShip<A extends unknown[], R>(job: ShipJob, beforeShip: ((current: Task, ...rest: A) => Promise<R>) | undefined): (current: Task, ...rest: A) => Promise<R | undefined> {
+  wrapBeforeShip<A extends unknown[]>(
+    job: ShipJob,
+    beforeShip: ((current: Task, ...rest: A) => Promise<void | { pin?: ShipPin[]; live?: () => void }>) | undefined,
+  ): (current: Task, ...rest: A) => Promise<{ pin?: ShipPin[]; live: () => void }> {
     return async (current, ...rest) => {
       const checked = beforeShip ? await beforeShip(current, ...rest) : undefined;
-      const now = job.background ? this.deps.task(job.taskId) : null;
-      if (now && (now.status === "done" || now.status === "cancelled"))
-        throw new TaskError(`Not shipped: task ${job.taskId} was ${now.status === "done" ? "closed" : "cancelled"} while its checks ran, and nothing was pushed.`, "task_closed");
-      this.pushing(job);
-      return checked;
+      const guard = checked ?? undefined;
+      return {
+        ...(guard?.pin !== undefined ? { pin: guard.pin } : {}),
+        live: () => {
+          this.lastWord(job);
+          try {
+            guard?.live?.();
+          } catch (error) {
+            this.transition(job, "checking");
+            throw error;
+          }
+        },
+      };
     };
   }
 
@@ -338,11 +414,12 @@ export class ShipJobs {
       await this.post(job, `[boat] Shipped ${what}: ${outcome.text}`);
       return;
     }
-    // Replaced by a ship under the owner's newer OK: not a failure to report.
-    const replaced = this.controls.get(job)?.superseded ?? null;
-    if (replaced !== null) {
-      const text = `The earlier ship of ${what} stopped before it pushed anything: ${replaced}.`;
-      this.deps.event(job.taskId, "ship-replaced", text);
+    // Replaced by a ship under the owner's newer OK, or taken over by another run (which reports it): not a
+    // failure for the owner to act on here.
+    const stopped = this.controls.get(job)?.stopped ?? null;
+    if (stopped !== null) {
+      const text = stopped.kind === "lost" ? `The ship of ${what} stopped before it pushed anything: ${stopped.why}.` : `The earlier ship of ${what} stopped before it pushed anything: ${stopped.why}.`;
+      this.deps.event(job.taskId, stopped.kind === "lost" ? "ship-lock-lost" : "ship-replaced", text);
       await this.post(job, `[boat] ${text}`);
       return;
     }
@@ -361,7 +438,7 @@ export class ShipJobs {
 
   /**
    * Report the ships runs of the plugin left on record and no longer hold
-   * (three beats without one: a restart cut them off), each taken over with
+   * (two minutes without a beat: a restart cut them off), each taken over with
    * one DELETE … RETURNING, so it's reported once: where its outcome would
    * have gone, in Your move and in its task's history ("interrupted, ship
    * again"). Records another run still beats for (a reload's other half, or
@@ -449,10 +526,17 @@ export class ShipJobs {
     if (this.beat !== null || this.deps.lifecycle.aborted) return;
     this.beat = setInterval(() => {
       if (this.jobs.size === 0 || this.deps.lifecycle.aborted) return this.stopBeat();
-      try {
-        this.deps.db().prepare(`UPDATE ship_jobs SET beat = ? WHERE instance = ?`).run(this.now(), this.instance);
-      } catch (error) {
-        this.deps.warn(`ship records: ${message(error)}`);
+      // Each job's own record, only while it's still this run's: none means another run took it over.
+      for (const job of this.jobs.values()) {
+        if (this.controls.get(job)?.stopped) continue;
+        let changes: number;
+        try {
+          changes = Number(this.deps.db().prepare(`UPDATE ship_jobs SET beat = ? WHERE task_id = ? AND instance = ?`).run(this.now(), job.taskId, this.instance).changes);
+        } catch (error) {
+          this.deps.warn(`ship records: ${message(error)}`);
+          continue;
+        }
+        if (changes !== 1) this.lose(job);
       }
     }, beatMs);
     this.beat.unref?.();
@@ -479,14 +563,6 @@ export class ShipJobs {
     await this.deps.tell(threadId, text).catch((error: unknown) => this.deps.warn(`ship outcome ${job.taskId}: ${message(error)}`));
   }
 
-  private save(job: ShipJob): void {
-    try {
-      // Its own row only, never one another run took over.
-      this.deps.db().prepare(`UPDATE ship_jobs SET data = ?, beat = ? WHERE task_id = ? AND instance = ?`).run(JSON.stringify(job), this.now(), job.taskId, this.instance);
-    } catch (error) {
-      this.deps.warn(`ship record ${job.taskId}: ${message(error)}`);
-    }
-  }
 }
 
 /** A recorded job, or null when it can't be read. */
@@ -659,7 +735,7 @@ async function shipInBackground(runtime: Runtime, ships: ShipJobs, job: ShipJob,
       outcome = { ok: true, text: [...shippedLines(result.shipped), closed?.text ?? ""].join(" ").trim() };
     } catch (error) {
       // Checks that ran to the end and failed timed the run too.
-      if (timed && !ships.superseded(job) && error instanceof TaskError && error.code === "checks_failed") ships.noteTime(task, Date.now() - started);
+      if (timed && !ships.stoppedFromOutside(job) && error instanceof TaskError && error.code === "checks_failed") ships.noteTime(task, Date.now() - started);
       outcome = { ok: false, error };
     }
     // Ended before it's told: the outcome may start a turn that ships it again.

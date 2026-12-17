@@ -276,7 +276,8 @@ export function registerShipRpc(runtime: Runtime): void {
       };
       const result = await (ships
         ? ships.track(task, { source: "owner", threadId: task.threadId ?? task.orchestratorThreadId }, (job) =>
-            service.shipTask(id, { ...options, beforeShip: ships.wrapBeforeShip(job, options.beforeShip) }),
+            // Its own stop too: a lost ship lock stops it at once (src/ship-jobs.ts).
+            service.shipTask(id, { ...options, signal: AbortSignal.any([options.signal, ships.signalOf(job) ?? options.signal]), beforeShip: ships.wrapBeforeShip(job, options.beforeShip) }),
           )
         : service.shipTask(id, options)
       ).catch((error: unknown) => {

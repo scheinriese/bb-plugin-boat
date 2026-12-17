@@ -24,7 +24,7 @@ import { collectYourMove } from "../src/team/your-move.ts";
 import { yourMoveAction } from "../web/team-asks-logic.ts";
 import type { AutoShipEntry } from "../contract-auto.ts";
 import type { Runtime } from "../src/runtime.ts";
-import { ShipJobs, startedText } from "../src/ship-jobs.ts";
+import { ShipJobs, setShipHeartbeatForTests, startedText } from "../src/ship-jobs.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { readAutoShips } from "../src/team/your-move-sources.ts";
 import { registerTools } from "../src/tools.ts";
@@ -62,11 +62,14 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const notices: { title: string; body: string; threadId?: string }[] = [];
   // GitHub's API as Undo calls it: every call, and what it answers.
   const github = { calls: [] as string[][], answer: (_args: string[]): unknown => ({}) };
-  const autoShip = new AutoShip({
-    db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
-    github: { pullRequest: async () => { throw new Error("none"); }, markReady: async () => {}, api: async (args) => { github.calls.push(args); return github.answer(args); } },
-    merge: async () => "merged",
-  });
+  /** Auto delivery as one run of the plugin has it (its own flights; the audit and projects are the database's). */
+  const autoShipFor = () =>
+    new AutoShip({
+      db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
+      github: { pullRequest: async () => { throw new Error("none"); }, markReady: async () => {}, api: async (args) => { github.calls.push(args); return github.answer(args); } },
+      merge: async () => "merged",
+    });
+  const autoShip = autoShipFor();
   // What the plugin posts into chats ([boat] messages).
   const told: { threadId: string; text: string }[] = [];
   /** The plugin's ship registry, as one run of the plugin has it (its own lifetime, and its clock: `ahead` ms ahead of now). */
@@ -146,7 +149,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const jobRows = () => (db.prepare("SELECT task_id FROM ship_jobs").all() as { task_id: string }[]).map((row) => row.task_id);
   // The owner's words come after the project was added.
   await sleep(2);
-  return { env, db, store, autoShip, runtime, notices, told, jobsFor, lifecycle, harness, now, hold, open, task, review, autoOn, tool, jobRows, github };
+  return { env, db, store, autoShip, autoShipFor, runtime, notices, told, jobsFor, lifecycle, harness, now, hold, open, task, review, autoOn, tool, jobRows, github };
 }
 
 test("boat_ship returns at once while the checks run in the background; the ship is posted to the orchestrator chat, with Undo in Your move", async (t) => {
@@ -286,7 +289,7 @@ test("a plugin restart mid-ship reports it interrupted, ship again, instead of l
   const after = e.jobsFor(next.signal, clock);
   assert.equal(await after.recover(), 0);
   assert.deepEqual(e.jobRows(), ["t_ship"]);
-  clock.ahead = 60_000;
+  clock.ahead = 5 * 60_000;
   assert.equal(await after.recover(), 1);
   assert.deepEqual(e.told, [{ threadId: "home-web", text: `[boat] Ship of task t_ship "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.` }]);
   const failed = readAutoShips(e.runtime).filter((entry) => entry.kind === "failed");
@@ -575,7 +578,7 @@ test("in the startup window a new ship can't take over a record the last run lef
   assert.equal(await after.recover(), 0);
   assert.equal(e.told.length, 0);
   // Once the record stopped beating, the next ship recovers it first (reported interrupted, once), then claims the task.
-  clock.ahead = 60_000;
+  clock.ahead = 5 * 60_000;
   e.open();
   assert.match(await e.tool("t_ship"), /^Ship started/);
   const interrupted = `[boat] Ship of task t_ship "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.`;
@@ -617,4 +620,99 @@ test("two runs of the plugin at once (a reload's two halves) never both start a 
   second.end(again.job);
   assert.deepEqual(e.jobRows(), []);
   assert.equal(e.told.filter((entry) => entry.text.includes("interrupted")).length, 0);
+});
+
+/**
+ * Review repro: two runs of the plugin, the first one alive and shipping, its record taken over by the second
+ * (to which it looks stale: its heartbeat late past the takeover threshold). Each run has its own registry and
+ * its own auto delivery (flights), as two runs do; the database is shared.
+ */
+async function takeover(t: { after(fn: () => unknown): void }) {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  const first = e.runtime.ships!;
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the first run's checks started", () => e.now.checkRuns === 1);
+  // The second run, to which the first run's record is long stale.
+  const other = new AbortController();
+  t.after(() => other.abort());
+  const second = e.jobsFor(other.signal, { ahead: 5 * 60_000 });
+  Object.assign(e.runtime, { ships: second, autoShip: e.autoShipFor() });
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the second run's checks started", () => e.now.checkRuns === 2);
+  assert.notEqual(second.running("t_ship"), null);
+  return { e, first, second };
+}
+
+const LOST_TOLD = `[boat] The ship of task t_ship "Sticky header" stopped before it pushed anything: it lost its ship lock to another run of Harbormaster (a reload or restart), which took the task over.`;
+
+test("review repro: a live ship whose record another run took over can't pass its final gate: only one ship reaches pushing", async (t) => {
+  // The first run's heartbeat never comes in time (10 s apart): only the final gate can stop it.
+  const { e, first, second } = await takeover(t);
+  const pushingSeen: string[] = [];
+  const push = e.env.boat.ship.bind(e.env.boat);
+  e.env.boat.ship = async (...args: Parameters<typeof push>) => {
+    pushingSeen.push((e.db.prepare("SELECT instance FROM ship_jobs WHERE task_id = ?").get("t_ship") as { instance: string }).instance);
+    return push(...args);
+  };
+  e.open();
+  await until("both ships ended", () => first.running("t_ship") === null && second.running("t_ship") === null);
+  // One push, by the run that holds the record; the other refused at its last word, with nothing pushed or logged as shipped.
+  assert.equal(e.env.boat.ships.length, 1);
+  assert.equal(pushingSeen.length, 1);
+  assert.ok(e.told.some((entry) => entry.text === LOST_TOLD), JSON.stringify(e.told));
+  assert.match(e.store.latestEvent("t_ship", "ship-lock-lost")?.text ?? "", /lost its ship lock/);
+  assert.equal(e.told.filter((entry) => entry.text.startsWith("[boat] Shipped task t_ship")).length, 1);
+  assert.equal(e.autoShip.log.list({ kinds: ["shipped"] }).length, 1);
+  assert.deepEqual(e.jobRows(), []);
+});
+
+test("review repro: a live run whose heartbeat finds its record taken over stops its ship at once, before its push", async (t) => {
+  setShipHeartbeatForTests(20);
+  t.after(() => setShipHeartbeatForTests(10_000));
+  const { e, first, second } = await takeover(t);
+  // The first run's next heartbeat updates no row: it stops its ship while the checks still run.
+  await until("the first ship stopped", () => first.running("t_ship") === null);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.ok(e.told.some((entry) => entry.text === LOST_TOLD));
+  assert.notEqual(second.running("t_ship"), null, "the run that took it over still ships it");
+  e.open();
+  await until("the second ship ended", () => second.running("t_ship") === null);
+  assert.equal(e.env.boat.ships.length, 1);
+  assert.equal(e.told.filter((entry) => entry.text.startsWith("[boat] Shipped task t_ship")).length, 1);
+});
+
+test("the ship's own last word comes before its guard's: with the lock lost, no consent is spent; held, the record moves to pushing first", async (t) => {
+  const e = await setup(t);
+  const task = await e.task();
+  const first = e.runtime.ships!;
+  const claimed = first.begin(task, { source: "chief", background: true, threadId: "home-web" });
+  assert.ok("job" in claimed);
+  const other = new AbortController();
+  t.after(() => other.abort());
+  const second = e.jobsFor(other.signal, { ahead: 5 * 60_000 });
+  const taken = second.begin(task, { source: "chief", background: true, threadId: "home-web" });
+  assert.ok("job" in taken, "the second run took the stale record over");
+  const phase = () => (JSON.parse((e.db.prepare("SELECT data FROM ship_jobs WHERE task_id = ?").get("t_ship") as { data: string }).data) as { phase: string }).phase;
+  // The guard's last word is where consent is spent (an approval, a grant's use).
+  const spends: string[] = [];
+  const guard = (who: string, refuse = false) => async () => ({ live: () => { if (refuse) throw new Error("Not shipped: refused at the gate"); spends.push(who); } });
+  const lost = await first.wrapBeforeShip(claimed.job, guard("first"))(task);
+  assert.throws(() => lost.live(), /Not shipped: it lost its ship lock to another run of Harbormaster .*nothing was pushed/);
+  assert.deepEqual(spends, []);
+  assert.equal(phase(), "checking", "the other run's record is untouched");
+  // The run that holds it: a guard that refuses moves the record back; one that passes spends after the move.
+  const refused = await second.wrapBeforeShip(taken.job, guard("second", true))(task);
+  assert.throws(() => refused.live(), /refused at the gate/);
+  assert.equal(phase(), "checking");
+  const held = await second.wrapBeforeShip(taken.job, guard("second"))(task);
+  held.live();
+  assert.deepEqual(spends, ["second"]);
+  assert.equal(phase(), "pushing");
+  first.end(claimed.job);
+  second.end(taken.job);
+  assert.deepEqual(e.jobRows(), []);
 });

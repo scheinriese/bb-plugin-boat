@@ -63,12 +63,14 @@ async function setup(t: { after(fn: () => unknown): void }) {
     return opened.ask;
   }
   const grantOf = (askId: string) => engine.store.list("grant").find((g: Grant) => g.askId === askId)!;
-  /** The ship guard as boat_ship runs it: check, then beforeShip right before the push. */
+  /** The ship guard as boat_ship runs it: check, then beforeShip, then its last word right before the push (where the use is spent). */
   async function ship(taskId: string) {
     const task = env.store.get(taskId)!;
     const consent = await shipConsent(runtime, "home-web", task);
     if (!consent.ok) throw new Error(consent.reason);
-    return await consent.beforeShip!(env.store.get(taskId)!);
+    const checked = await consent.beforeShip!(env.store.get(taskId)!);
+    checked?.live?.();
+    return checked ? { pin: checked.pin } : checked;
   }
   return { env, engine, lead, rpc, create, tray, grantOf, ship, notices, runtime, setHead: (next: string | null) => { head = next; } };
 }

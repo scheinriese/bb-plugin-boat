@@ -446,6 +446,8 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
   if (!found.ok) return { ok: false, reason: `${chat.reason}, and ${found.reason}`, hint: scopedAskHint(member, task) };
   const { grant, ask } = found;
   let spent = false;
+  /** The hold this use waited out (its end, as Team recorded it), until the use is spent or the ship stops. */
+  let held: string | null = null;
   return {
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
@@ -474,6 +476,7 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
       // The hold: 30 seconds with Cancel in the tray and a push notice, as a
       // held send has, because anyone with bb's CLI reaches the owner's handlers.
       const until = engine.holdEffect(ask.id).after.heldUntil!;
+      held = until;
       const commits = now.reduce((sum, repo) => sum + repo.commits, 0);
       const seconds = Math.round(engine.holdMs / 1000);
       void runtime.notify?.({
@@ -495,21 +498,39 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
         engine.releaseHold(ask.id, until);
         throw new TaskError(`Not shipped: the task's commits changed during the hold (${later ? headChange(approved.heads, later) : "unreadable"}). The grant's use wasn't spent.`, "approval_stale");
       }
-      // Cancel and this claim can't both win: useGrant clears the hold.
-      engine.store.transaction(() => {
-        if (!engine.holding(ask.id, until)) throw cancelled();
-        recheck();
-        engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
-      });
-      spent = true;
       // The use is spent on exactly these commits: the push sends them, never a
       // rebased or later head (a commit made after this check doesn't ship).
-      return { pin: approved.heads.map((repo) => ({ path: repo.path, head: repo.head, base: null })) };
+      return {
+        pin: approved.heads.map((repo) => ({ path: repo.path, head: repo.head, base: null })),
+        // The spend is the last word, right before the push with nothing awaited in between (the ship's own
+        // final checks, src/ship-jobs.ts, come first in that step). Cancel and this claim can't both win:
+        // useGrant clears the hold.
+        live: () => {
+          engine.store.transaction(() => {
+            if (!engine.holding(ask.id, until)) throw cancelled();
+            recheck();
+            engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
+          });
+          spent = true;
+          held = null;
+        },
+      };
     },
     failed(reason) {
       // A failed push keeps its use spent; the ask says why. Nothing to say if
-      // the ship stopped before the use (beforeShip refused).
-      if (!spent) return;
+      // the ship stopped before the use (beforeShip or its last word refused),
+      // but a hold it waited out ends, so Cancel isn't offered for nothing.
+      if (!spent) {
+        if (held !== null) {
+          try {
+            engine.releaseHold(ask.id, held);
+          } catch (error) {
+            runtime.bb.log.warn(`Team couldn't end the hold on ask ${ask.id}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          held = null;
+        }
+        return;
+      }
       try {
         engine.effectFailed(ask.id, member.id, reason);
       } catch (error) {
