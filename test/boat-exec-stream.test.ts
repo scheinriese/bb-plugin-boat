@@ -172,8 +172,8 @@ test("boat's own limit: above 600 (it streams) and a minute past the caller's de
   assert.equal(execRemoteSeconds(600_000), 660);
   assert.equal(execRemoteSeconds(120_500), 601);
   assert.equal(execRemoteSeconds(1_200_001), 1261);
-  // The auto-ship check run: its 65 minutes, then boat's a minute later.
-  assert.equal(execRemoteSeconds(CHECKS_TIMEOUT_MS), 3960);
+  // The auto-ship check run: its 155 minutes (50 a check, and 5 more), then boat's a minute later.
+  assert.equal(execRemoteSeconds(CHECKS_TIMEOUT_MS), 9360);
 });
 
 test("every connection cut at 60 s, streams too: exec reattaches, keeps each line once, and boat's exit code decides", async () => {
@@ -212,7 +212,7 @@ test("the check run through cuts: the script byte-identical, its markers whole, 
   const passed = await provider.exec("bx_1", script, { timeoutMs: CHECKS_TIMEOUT_MS });
   assert.ok(green.calls.length > 1, "it was cut, and reattached");
   assert.equal(green.calls[0]!.at(-2), "-lc");
-  assert.deepEqual(green.calls[0]!.slice(2, 4), ["--timeout", "3960"]);
+  assert.deepEqual(green.calls[0]!.slice(2, 4), ["--timeout", "9360"]);
   const outcome = parseChecks(passed.stdout, targets, passed.exitCode);
   assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
   assert.deepEqual(checkStates(outcome.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "none" }]);
@@ -222,6 +222,42 @@ test("the check run through cuts: the script byte-identical, its markers whole, 
   const refused = parseChecks(failed.stdout, targets, failed.exitCode);
   assert.equal(refused.ok, false);
   assert.match((refused as { reason: string }).reason, /^the checks the plugin ran failed: test exited 1 \(1 failing\)$/);
+});
+
+test("the check run's limit holds every check's 50 minutes: a 35-minute test suite passes, and so do three checks that use their whole limit", async () => {
+  const MIN = 60_000;
+  const targets = [{ path: "/home/user/work/web", head: "a".repeat(40) }];
+  const script = checksScript(targets);
+  /** A check run on the virtual clock: setup, then each check's result when it ends (minutes from the start), then the end marker. */
+  const checkRun = (ends: [string, number][], doneAt: number): Program => ({
+    durationMs: doneAt * MIN,
+    exitCode: 0,
+    output: [
+      { at: MIN, type: "stdout", data: "BOAT_CHECK_REQUIRED 0 test typecheck build\n" },
+      ...ends.map(([name, at]) => ({ at: at * MIN, type: "stdout" as const, data: `BOAT_CHECK 0 ${name} 0\n` })),
+      { at: doneAt * MIN, type: "stdout", data: "BOAT_CHECKS_DONE\n" },
+    ],
+  });
+  const runChecks = async (program: Program) => {
+    const boat = new CuttingBoat(() => program, true);
+    const result = await createBoatProvider(boat.api()).exec("bx_1", script, { timeoutMs: CHECKS_TIMEOUT_MS });
+    assert.deepEqual(boat.calls[0]!.slice(2, 4), ["--timeout", "9360"]);
+    assert.deepEqual(boat.killed, []);
+    return parseChecks(result.stdout, targets, result.exitCode);
+  };
+  // The repro: the test suite alone takes 35 minutes (past the old 20), then typecheck and build.
+  const repro = await runChecks(checkRun([["test", 36], ["typecheck", 40], ["build", 46]], 47));
+  assert.equal(repro.ok, true, repro.ok ? "" : repro.reason);
+  // Each check runs up to its 50 minutes, with 4 minutes of setup and verification: still inside the run's 155.
+  const whole = await runChecks(checkRun([["test", 51], ["typecheck", 101], ["build", 151]], 154));
+  assert.equal(whole.ok, true, whole.ok ? "" : whole.reason);
+  assert.deepEqual(checkStates(whole.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "pass (exit 0)" }]);
+  // A run past its 155 minutes is stopped there, and nothing passes.
+  const stuck = new CuttingBoat(() => checkRun([["test", 51], ["typecheck", 101]], 200), true);
+  await assert.rejects(createBoatProvider(stuck.api()).exec("bx_1", script, { timeoutMs: CHECKS_TIMEOUT_MS }), (error: unknown) =>
+    error instanceof BoatError && error.code === "boat_timeout" && error.message === "boat exec timed out after 9300s");
+  assert.equal(stuck.now, 155 * MIN);
+  assert.deepEqual(stuck.killed, [315_436]);
 });
 
 test("the caller's deadline: exec stops the command with --kill and throws boat_timeout", async () => {

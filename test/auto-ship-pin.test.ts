@@ -139,9 +139,9 @@ function project(scripts: Record<string, string> | null, files: Record<string, s
   git(worker, "commit", "--quiet", "--allow-empty", "-m", "Project");
   return { worker, head: git(worker, "rev-parse", "HEAD") };
 }
-const checksAt = (path: string, head: string) => {
+const checksAt = (path: string, head: string, env: NodeJS.ProcessEnv = ENV) => {
   const targets = [{ path, head }];
-  const result = spawnSync("bash", ["-c", checksScript(targets)], { env: ENV, encoding: "utf8" });
+  const result = spawnSync("bash", ["-c", checksScript(targets)], { env, encoding: "utf8" });
   return parseCheckRun(result.stdout, targets, result.status);
 };
 
@@ -731,10 +731,58 @@ test("a project's own checks: the run must report each of them once, never none,
   // Names and commands the run can't carry as given are refused before anything runs.
   for (const bad of [[{ name: "two words", command: "x" }], [{ name: "-x", command: "x" }], [{ name: "unit", command: "a\nb" }], [{ name: "unit", command: " " }], [{ name: "unit", command: "a" }, { name: "unit", command: "b" }], Array.from({ length: 9 }, (_, i) => ({ name: `c${i}`, command: "x" }))])
     assert.throws(() => checksScript(w, bad));
-  // The whole run's limit: 20 minutes a check, for the three package.json checks or the project's own, and 5 more.
+  // The whole run's limit: 50 minutes a check, for the three package.json checks or the project's own, and 5 more.
   assert.equal(checksTimeoutMs(), CHECKS_TIMEOUT_MS);
+  assert.equal(CHECKS_TIMEOUT_MS, 155 * 60_000);
   assert.equal(checksTimeoutMs(checks), CHECKS_TIMEOUT_MS);
-  assert.equal(checksTimeoutMs(Array.from({ length: 5 }, (_, i) => ({ name: `c${i}`, command: "x" }))), (5 * 1200 + 300) * 1000);
+  assert.equal(checksTimeoutMs(Array.from({ length: 5 }, (_, i) => ({ name: `c${i}`, command: "x" }))), (5 * 50 + 5) * 60_000);
+});
+
+/**
+ * The check run on a virtual clock: `sleep N` moves it on by N seconds at once, and `timeout LIMIT COMMAND`
+ * ends as GNU timeout does, with 124, when COMMAND ran past LIMIT seconds of it. Each limit it got is logged.
+ */
+function virtualClock() {
+  const dir = mkdtempSync(join(tmpdir(), "boat-clock-"));
+  const bin = join(dir, "bin");
+  const now = join(dir, "now");
+  const limits = join(dir, "limits");
+  mkdirSync(bin);
+  writeFileSync(now, "0\n");
+  writeFileSync(join(bin, "sleep"), `#!/bin/sh\necho $(( $(cat '${now}') + $1 )) > '${now}'\n`, { mode: 0o755 });
+  writeFileSync(
+    join(bin, "timeout"),
+    `#!/bin/sh\necho "$1" >> '${limits}'\nlimit=$1\nshift\nstart=$(cat '${now}')\n"$@"\ncode=$?\n[ $(( $(cat '${now}') - start )) -gt "$limit" ] && exit 124\nexit $code\n`,
+    { mode: 0o755 },
+  );
+  return {
+    env: { ...ENV, PATH: `${bin}:${process.env.PATH}` },
+    now: () => Number(readFileSync(now, "utf8")),
+    limits: () => readFileSync(limits, "utf8").trim().split("\n").map(Number),
+  };
+}
+
+test("a check's limit is 50 minutes: a 35-minute test suite passes; a check past 50 minutes still times out with 124", () => {
+  // The repro: a monorepo's test suite takes 35 minutes, and the old 20-minute limit stopped it (test exited 124).
+  const SLOW = { test: "sleep 2100", typecheck: "sleep 1201", build: "sleep 2999" };
+  const clock = virtualClock();
+  const slow = pinnedProject({ "package.json": JSON.stringify({ scripts: SLOW }) });
+  const passed = checksAt(slow.worker, slow.head, clock.env);
+  assert.equal(passed.ok, true, reasonOf(passed));
+  assert.deepEqual(checkStates(passed.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "pass (exit 0)" }]);
+  assert.deepEqual(clock.limits(), [3000, 3000, 3000], "each check has its own 50 minutes");
+  assert.equal(clock.now(), 2100 + 1201 + 2999, "one after another: 1 h 45 min on the virtual clock");
+  // A second past the limit: stopped, exit 124, and the ship refused; the checks after it still run.
+  const over = pinnedProject({ "package.json": JSON.stringify({ scripts: { ...SLOW, test: "sleep 3001" } }) });
+  const late = checksAt(over.worker, over.head, virtualClock().env);
+  assert.match(reasonOf(late), /^the checks the plugin ran failed: test exited 124 \(timed out\)$/);
+  assert.deepEqual(checkStates(late.runs), [{ name: "test", state: "fail (exit 124)" }, { name: "typecheck", state: "pass (exit 0)" }, { name: "build", state: "pass (exit 0)" }]);
+  // A project's own checks have the same limit.
+  const own = virtualClock();
+  const ownRun = ownChecksAt(slow.worker, slow.head, [{ name: "unit", command: "sleep 2100" }, { name: "e2e", command: "sleep 3001" }], own.env);
+  assert.match(reasonOf(ownRun), /^the checks the plugin ran failed: e2e exited 124 \(timed out\)$/);
+  assert.deepEqual(checkStates(ownRun.runs), [{ name: "unit", state: "pass (exit 0)" }, { name: "e2e", state: "fail (exit 124)" }]);
+  assert.deepEqual(own.limits(), [3000, 3000]);
 });
 
 test("review repro: only a line-ending conversion counts; working-tree-encoding and ident change what the checks run, so they refuse", () => {

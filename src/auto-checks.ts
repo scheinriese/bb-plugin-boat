@@ -52,9 +52,13 @@ export const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 export const MAX_PROJECT_CHECKS = 8;
 export const MAX_CHECK_COMMAND = 2000;
 
-/** Each check's time limit in the sandbox. */
-export const CHECK_LIMIT_SECONDS = 1200;
-/** The whole run's limit: each check's, for the three package.json checks or the project's own, and 5 minutes more. */
+/** Each check's time limit in the sandbox: 50 minutes (a real test suite can take 35). */
+export const CHECK_LIMIT_SECONDS = 3000;
+/**
+ * The whole run's limit: each check's, for the three package.json checks or
+ * the project's own, and 5 minutes more, so every check can use its whole
+ * limit in sequence (155 minutes for package.json's three).
+ */
 export function checksTimeoutMs(checks: readonly ProjectCheck[] | null = null): number {
   return (CHECK_LIMIT_SECONDS * Math.max(AUTO_CHECKS.length, checks?.length ?? 0) + 300) * 1000;
 }
