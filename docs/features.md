@@ -585,21 +585,31 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     the base hasn't moved, and the checks passed on that head: GitHub's
     checks for pull requests; otherwise Harbormaster runs `npm test` (and
     `typecheck` and `build` when the approved commit's package.json has
-    them) itself in the sandbox at that commit, and stops if the checkout
+    them), or the project's own checks if you set them (below), itself in
+    the sandbox at that commit, and stops if the checkout
     isn't exactly that commit before any of them, whatever the
     checkout's git config, index or object store says (against a fresh index built from
     that commit: every file of the commit is compared byte for byte and by
     its exec bit, so an edit hidden from git status counts, and no file
-    that isn't in the commit may be there). After a rebase or new commits, a new approving
+    that isn't in the commit may be there; a file the commit's own
+    `.gitattributes` convert on checkout, like a `.bat` file with CRLF,
+    counts when it's exactly what git's checkout writes). After a rebase or new commits, a new approving
     review is enough. Each ship waits 30 seconds first, then pushes
     exactly the reviewed commit.
   - It never goes past branch protection or required reviews, never
     force-pushes or deletes a branch, and only touches the project's base
-    branch and repos. Changing the project's repos or base branches turns
-    it off. Discards, paid starts, Frontier at max effort and XLarge
+    branch and repos. Changing the project's repos, base branches or
+    checks turns it off. Discards, paid starts, Frontier at max effort and XLarge
     sandboxes still ask you. A ship by hand needs your own message in the
     chat to be the command to ship it: "Ship it", or "Ship <task id>" once
     other work was reported since.
+  - When package.json's scripts aren't the project's real gates, set its
+    own checks from your terminal: `bb boat project set web-app --check
+    unit="pnpm test:unit" --check lint="pnpm lint"` (in order; `--check
+    none` goes back to package.json's). Ships Harbormaster checks itself
+    run exactly those, with bash in the approved checkout. An agent's chat
+    can't set them, and any change sends "Checks changed for <project>"
+    (SECURITY.md has the details).
   - **Pause**, **Turn off** and **Pause all auto-ships** in Delivery stop
     it at once, even a ship running its checks or in its 30 seconds; say
     "stop auto-ship" in the chat to turn it off. To resume, send "Resume auto-ship"

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Auto-ship works in repos whose `.gitattributes` convert files on
+  checkout.** A file like `gradlew.bat` under `*.bat text eol=crlf` is
+  written with CRLF, so its bytes never matched its blob, and every
+  automatic ship of such a repo stopped with "a tracked file isn't the
+  approved commit's". Now such a file counts as the commit's when it's
+  exactly what git's own checkout writes for that blob under the commit's
+  own `.gitattributes`, worked out in a scratch repo from blobs the plugin
+  hashed itself, with no git config, attributes or filter of the
+  checkout's or the sandbox's. Any other difference still stops the ship:
+  an edit, LFS, a filter in the sandbox's git config, or a conversion the
+  commit doesn't ask for (`core.autocrlf`, the checkout's
+  `.git/info/attributes`).
+- **A project's own checks.** When package.json's scripts aren't a
+  project's real gates (a full build that can't run in a sandbox, tests
+  that need other tooling), set the checks yourself, from your terminal:
+  `bb boat project set <id> --check unit="pnpm test:unit" --check
+  lint="pnpm lint"`. Ships the plugin checks itself then run exactly those,
+  in order, with bash in the approved checkout, after the same checks of
+  the checkout as before and with the same limits (20 minutes each; the
+  run has 20 minutes per check and 5 more). `--check none` goes back to
+  package.json's; projects without them are unchanged. `bb boat project
+  list` shows them, and a backup carries them. Only you set them: an
+  agent's chat is refused, the settings page and agent tools can't, auto-ship
+  covers exactly the checks it was turned on with (a change turns it off
+  and tells you), an OK in the chief's chat covers them as they were when
+  you wrote, and any other change sends "Checks changed for <project>".
 - **Manage tasks from this chat** replaces Coordinate from this chat. The
   strip under the composer ("Coordinate their work from here?") is gone: a
   chat that started two or more tasks now ends its task strip with **Manage

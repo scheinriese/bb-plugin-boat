@@ -174,7 +174,8 @@ base hasn't moved), and the checks passed on that head. For pull requests
 the plugin reads GitHub's checks on the head. For projects that ship
 without pull requests, the plugin runs the checks itself in the task's
 sandbox at that exact commit and records each exit code; a review's own
-report of its checks never counts. Which checks are required comes from
+report of its checks never counts. Unless you gave the project checks of
+its own (below), which checks are required comes from
 the approved commit's own package.json: `test` always (a commit without one
 doesn't ship), `typecheck` and `build` when it defines them. The plugin
 works this out before any check runs, but only after it has confirmed the
@@ -204,7 +205,18 @@ intent-to-add entry (`git add -N`) or index extension of the checkout's
 counts. Against those trees, the plugin hashes every file of the commit in
 the checkout the checks run in itself and checks each file's exec bit, so
 an edit hidden from `git status` (a lying fsmonitor, `chmod +x` under
-`core.fileMode=false`) still fails the ship; `git status
+`core.fileMode=false`) still fails the ship. A file whose bytes aren't its
+blob's counts as the commit's only when they're exactly what git's own
+checkout writes for that blob under the commit's own `.gitattributes`
+(`eol=crlf` on `*.bat`, say). The plugin works that out with `git
+checkout-index` in a scratch repo in the run's temporary folder, holding
+only blobs it read raw and hashed against their IDs, with the commit's
+`.gitattributes` as its only attributes, and no git config, template,
+`info/attributes` or system attributes of the checkout's, the sandbox
+user's or the system's. So no filter ever runs there: an LFS file, or one a
+filter in the sandbox's git config wrote, still counts as changed, and so
+does a conversion the commit doesn't ask for (`core.autocrlf` in the
+sandbox's config, the checkout's own `.git/info/attributes`). `git status
 --untracked-files=all` must list nothing, so no file that isn't in the
 commit (an untracked `makefile` beside its `Makefile`, a `.npmrc` that
 preloads a script into every `node`) may be there; and the checkout's own
@@ -217,10 +229,41 @@ tracked `Makefile`, among them) is pinned to a safe value on each git
 call, whatever the sandbox's git config says.
 A required check never counts as "none", so a test that edits package.json
 while it runs fails the ship instead of skipping the rest. Repos with
-submodules, or files git converts on checkout (`eol=crlf`, LFS), can't be
-verified this way and don't ship automatically. Those checks are only as good as the project's scripts, which
+submodules can't be verified this way and don't ship automatically. Those
+checks are only as good as the project's scripts, which
 live in the branch the task's agent wrote. Keep CI and branch rules on the
 base branch.
+
+**A project's own checks.** Where package.json's scripts aren't the right
+gates (a repo whose real checks need other tooling, or whose full build
+can't run in a sandbox), you can give the project checks of its own, from
+your own terminal: `bb boat project set <id> --check unit="pnpm test:unit"
+--check lint="pnpm lint"` (repeat it, in order; `--check none` goes back to
+package.json's). Ships the plugin checks itself then run exactly those,
+each with bash in the approved checkout, every one of them, in order, after
+the same verification as above and with the same limits and output;
+package.json isn't read. They're yours alone to set:
+
+- No project input carries them: the settings page, `saveProject`, agent
+  tools and Team can't set or clear them. The CLI refuses `--check`, and a
+  config import that would change them, when bb says the call came from an
+  agent's chat. That's a guard, not a boundary: bb forwards which chat a
+  CLI call came from, and an agent able to run bb's CLI outside its chat,
+  or to call the plugin's `importConfig` handler (which restores your
+  backups), could still change them. What holds is this:
+- Auto-ship covers exactly the checks it was turned on with ("Auto-ship
+  turned on" names them). A change turns it off at once, stops a ship on
+  its way, and sends "Auto-ship turned off for <project>"; only your new
+  words turn it on again.
+- Your OK in the chief's chat covers the checks as they were when you
+  wrote. If they changed after that, or the project was added after or is
+  gone, that ship refuses and you OK it again.
+- Any other change sends "Checks changed for <project>", naming them,
+  always.
+
+A project's checks don't live in the branch the task's agent wrote, but
+they run that branch's code and its tools' config, so they're only as good
+as what they run. The independent review still reads every change.
 
 The run's output reaches the plugin as a stream (`boat exec --timeout`
 above 600 seconds), so a connection that drops on the way (a VPN that cuts
@@ -229,10 +272,11 @@ reattaches (`boat exec --attach`), boat's offsets make sure each byte of
 output counts once, and only the run's own lines and the exit code in
 boat's exit event decide (the CLI's own exit status doesn't). Output the
 plugin can't account for refuses the ship as a run that couldn't happen,
-never as a failed check. The run has 65 minutes in all (20 per check).
-When that passes, or the ship is stopped, the plugin stops the run
+never as a failed check. The run has 20 minutes per check and 5 more: 65
+minutes for package.json's three, longer for a project with more checks of
+its own. When that passes, or the ship is stopped, the plugin stops the run
 (`boat exec --kill`). If bb stops while the checks run, boat stops them a
-minute after those 65 minutes, and the ship doesn't happen.
+minute after that, and the ship doesn't happen.
 
 The push sends exactly the approved commit, never a rebased one: the
 sandbox pushes it only if the base hasn't moved past it, else it refuses
@@ -271,8 +315,8 @@ src/turn-origins.ts):
 
 It waits 30 seconds with Cancel, and your devices get the notice
 "Auto-ship turned on for <project>", always. The approval covers the
-project's repos and base branches at that moment: changing them (in
-settings, the CLI or an import) turns it off and tells you.
+project's repos, base branches and own checks at that moment: changing
+them (in settings, the CLI or an import) turns it off and tells you.
 
 The same rules hold for an explicit OK to ship one item in the chat of a
 project that ships automatically: your message that started the turn must

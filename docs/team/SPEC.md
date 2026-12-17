@@ -1545,8 +1545,9 @@ calls `enableFromChat`.
 The project then stores one **policy** record (`autoPolicySchema`):
 project, mode, source `chat`, the message id, chat and quote, its
 **scope** (the project's repos and base branches, lowercased and sorted),
-the time, `effectiveAt` 30 seconds later, and how its tasks land (push or
-pull request). `ProjectStore.setAutoPolicy` is its only writer, called only
+the time, `effectiveAt` 30 seconds later, how its tasks land (push or
+pull request), and the project's own checks when it has any (`checks`,
+in order; below). `ProjectStore.setAutoPolicy` is its only writer, called only
 from `src/auto-ship.ts`, and refuses a policy whose scope isn't the
 project's. A project's input can't set it: the input schemas say only `pr`
 or `push`, and no agent tool, CLI command or config import sets it. A
@@ -1555,14 +1556,17 @@ waits 30 seconds with **Cancel** in Delivery, and sends the push notice
 "Auto-ship turned on for <project>". `boat_ship` refuses during that hold.
 
 **Scope.** A policy covers exactly the repos and base branches it was
-approved for. A save (Project settings, `bb boat project`, `saveProject`, a
-config import) that changes them turns auto off: the project goes back to
-how it landed, `ProjectStore.onAutoRevoked` stops any ship on its way, logs
-"off" by the plugin with the reason, and sends "Auto-ship turned off for
-<project>". A save that names `pr` or `push` turns it off the same way; a
-save that leaves delivery and the repos alone keeps it. A stored policy
-whose scope doesn't match (a write that skipped `save`) reads as the
-project's landing, never as auto.
+approved for, and exactly the project's own checks it was turned on with
+(`covers` in `contract-consent.ts`: none, or the same names and commands
+in the same order). A save (Project settings, `bb boat project`,
+`saveProject`, a config import) that changes them turns auto off: the
+project goes back to how it landed, `ProjectStore.onAutoRevoked` stops any
+ship on its way, logs "off" by the plugin with the reason ("its repos or
+base branches changed", "its checks changed"), and sends "Auto-ship turned
+off for <project>". A save that names `pr` or `push` turns it off the same
+way; a save that leaves delivery, the repos and the checks alone keeps it.
+A stored policy whose scope or checks don't match (a write that skipped
+`save`) reads as the project's landing, never as auto.
 
 **What an automatic ship checks, right before it pushes or merges.** No
 per-item OK; instead, for a task of an auto project, in its own
@@ -1583,7 +1587,8 @@ orchestrator chat:
   task's sandbox at the reviewed head (`src/auto-checks.ts`, through its
   own sandbox exec). Before running anything it confirms `git rev-parse
   HEAD` is that commit and the checkout is exactly that commit (`VERIFY`,
-  below). Only then does it work out the required checks, from that
+  below). A project with checks of its own runs exactly those (below);
+  otherwise, only then does it work out the required checks, from that
   commit's own package.json as the bytes `VERIFY` just hashed against the
   commit's verified tree: `VERIFY` writes those bytes to `manifest` in the
   run's own temporary folder, the script checks that `git hash-object
@@ -1640,8 +1645,24 @@ orchestrator chat:
   and `git ls-files --others --ignored` against the fresh index must list
   no `.gitignore` (one that ignores itself and the files beside it shows
   here, though `git status` lists nothing). Files the commit's own
-  `.gitignore` ignores (build output, `node_modules`) stay allowed. A file git would convert on checkout
-  (`eol=crlf`, LFS) and a submodule refuse. It runs each with `npm run`
+  `.gitignore` ignores (build output, `node_modules`) stay allowed. A file
+  whose bytes aren't its blob's passes only when they're exactly what
+  git's own checkout writes for that blob under the commit's own
+  `.gitattributes` (`eol=crlf` on `*.bat`, `ident`,
+  `working-tree-encoding`): `VERIFY` reads those blobs and every
+  `.gitattributes` blob of the verified trees raw (`git cat-file --batch`),
+  hashes each against its ID, writes them as loose objects into a scratch
+  repo in the run's folder (`git init --bare --template=`, no
+  `info/attributes`), puts the `.gitattributes` and those files in a
+  scratch index (`git update-index -z --index-info`), and runs `git
+  checkout-index --all` there with `PINNED_GIT_CONFIG` and `core.eol=lf`,
+  `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM`
+  and a `HOME` of its own, so no config of the checkout's, the sandbox
+  user's or the system's applies and no filter driver runs (an LFS file,
+  or one a smudge filter in the sandbox's config wrote, still differs). It
+  then compares the file with what that wrote. A converted package.json
+  gives the manifest from its verified blob. A symlink's target and a
+  submodule never convert: they refuse. It runs each with `npm run`
   and records the exit code (20 minutes each). `parseChecks` accepts only
   one result per check, none for a check the manifest doesn't define, and
   never "none" for a required one: a test that removes `typecheck` and
@@ -1656,10 +1677,38 @@ orchestrator chat:
   plus a minute; src/providers/boat/api.ts): a held exec is one silent
   request that a VPN can drop at 60 s. A dropped stream is reattached
   (`--attach <pid>`), with boat's offsets counting each byte once, until
-  the run's limit (`CHECKS_TIMEOUT_MS`, 65 minutes), when the plugin stops
+  the run's limit (`checksTimeoutMs`: 20 minutes per check and 5 more, 65
+  minutes for package.json's three), when the plugin stops
   it (`--kill <pid>`); boat's own limit stops it if bb can't. A drop is
   never a check result: only the run's lines and the exit event's code
   are (the CLI itself exits 0).
+- **A project's own checks.** The owner can give a project checks of its
+  own (`projectChecksSchema`: up to 8, each a name of letters, digits,
+  dots, dashes and underscores and a one-line command, in order). The run
+  then executes exactly those instead of package.json's: each one with
+  `bash -c <command>` (shell-quoted) in the checkout, after `pinned` like
+  any check and with the same limit and output; the script prints their
+  names as `BOAT_CHECK_REQUIRED`, and `parseChecks`, given the same list,
+  accepts only that list in that order, one result each and never "none";
+  package.json isn't read and npm isn't needed. Without them the script is
+  what it was. Only the owner's paths set them: no project input schema
+  (the server's or the contract's) has the field, so `saveProject`, agent
+  tools, the settings form and Team can't; `ProjectStore.save(input,
+  { checks })` takes them as a separate argument, passed only by `bb boat
+  project add|set --check name=command` (`--check none` clears them) and a
+  config import (a backup carries them; absent means none). Both refuse
+  with `owner_only` when bb says the CLI call came from an agent's chat
+  (`ctx.threadId`), a dry run excepted. That's a guard: an agent with bb's
+  CLI could call outside its chat, or call `importConfig`. What binds is:
+  the policy records the checks it was turned on with and a change revokes
+  it (Scope, above), and its ships run the policy's `checks`; a ship the
+  owner OK'd in the chief's chat (§5.13) runs the project's checks only if
+  they changed before the owner wrote (`checksAt` before the approval's
+  `writtenAt`) and the project existed then, else refuses ("…'s checks
+  changed after the owner's OK in the chief's chat"); and any other change
+  sends "Checks changed for <project>" (`ProjectStore.onChecksChanged`),
+  always. A structural test keeps no project input schema naming them and
+  only the CLI and the config import passing them to `save`.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.
 - **The push is pinned** (`ShipTarget.expect`): the sandbox fetches, and
@@ -1884,6 +1933,10 @@ right before the push, and again after every awaited step, the approval is
 live, the task's latest approving independent review is the one it names,
 the head and fetched base are the ones that review recorded, and the checks
 the plugin runs at that head pass (GitHub's on a pull request's head).
+Those are the project's own checks as they were when the owner wrote
+(§5.12): if they changed after (`checksAt`), or the task's project was
+added after or is gone, the ship refuses before any check runs, and the
+owner OKs it again.
 The push is pinned to that head, and the approval is spent in its last
 word, right before the push or merge, through the final gate (below). A
 pause while the checks run stops it and retires the approval: nothing is
