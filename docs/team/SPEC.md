@@ -1828,19 +1828,27 @@ to that repo and base took (`ship_times`); with none, it's left out. The
 checks, the hold and the push then run under the plugin's lifetime, not
 the caller's turn, on the same path: the same `beforeShip`, `shipTask`,
 `live`, `ran` and `failed`, so every gate and final check is unchanged.
-The outcome goes to the task's orchestrator chat as a `[boat]` message:
-"Shipped … to <base> (<sha>)", or "Not shipped: <reason>" with the hint.
-One that didn't ship is also logged "failed" (Your move, with the
-"Auto-ship failed" or "Ship failed" push notice) unless its guard logged
-it already. A ship with no checks (the owner's own OK, a Team grant) still
-answers in its call. Every ship, the owner's Ship click and the chief's
-own included, is recorded per task (`ship_jobs`) while it runs: another
-ship of a task already shipping answers "Already shipping, started <time>"
-and starts nothing, and the overview's Ship opens no confirmation for it.
+No caller's turn waits on it, so stopping that turn no longer stops it:
+a kill switch does (above), so does pausing the lead or the chief for an
+OK said in the chief's chat (§5.13), and one more check, right before the
+push, refuses if the task was closed or discarded meanwhile. The outcome
+goes to the task's orchestrator chat as a `[boat]` message: "Shipped … to
+<base> (<sha>)", "Not shipped: <reason>" with the hint, or what landed
+before a later repo failed. One that didn't ship is also logged "failed"
+(Your move, with the "Auto-ship failed" or "Ship failed" push notice)
+unless its guard logged it already, as a failure or as a kill switch's
+"stopped". A ship with no checks (the owner's own OK, a Team grant) still
+answers in its call. Each ship through `boat_ship`, `bb boat task ship` or
+the owner's Ship click is recorded per task (`ship_jobs`) while it runs:
+another one for a task already shipping answers "Already shipping, started
+<time>" and starts nothing, and the overview's Ship opens no confirmation
+for it. (The chief's own ship in the owner's turn, §5.13, runs as before.)
 A record left when the plugin starts (a few seconds after, so a reload's
 outgoing run can finish first) is a ship a restart cut off: its chat, Your
-move and the task's history say "interrupted … Ship again" (or, if it was
-pushing, that some of it may have landed and to check the base first).
+move and the task's history say "interrupted … Ship again"; one cut off
+while pushing says some of it may have landed and to check the base first,
+or that it shipped, when the task's history says so. A failed row in Your
+move is settled by a later ship of the task by any path.
 
 **Hard limits auto never overrides.**
 

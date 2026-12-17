@@ -44,11 +44,13 @@
   run in the background with every gate unchanged. The outcome comes to
   the task's orchestrator chat ("Shipped … to main (abc1234)", or why it
   didn't), and a ship that didn't land shows in Your move with a notice,
-  as an auto-ship failure does. A second ship of a task that's already
-  shipping, from the chat, the CLI or your Ship click, answers "Already
-  shipping, started <time>" instead of starting another run. A ship a
-  restart cut off is reported when the plugin starts again: "interrupted,
-  ship again". Ships with no checks still answer in their own call.
+  as an auto-ship failure does (not one you stopped with Pause). Pause
+  still stops it until the push, and so does closing or discarding the
+  task meanwhile. A second ship of a task that's already shipping, from
+  the chat, the CLI or your Ship click, answers "Already shipping, started
+  <time>" instead of starting another run. A ship a restart cut off is
+  reported when the plugin starts again: "interrupted, ship again". Ships
+  with no checks still answer in their own call.
 - **Auto-ship works in repos whose `.gitattributes` convert files on
   checkout.** A file like `gradlew.bat` under `*.bat text eol=crlf` is
   written with CRLF, so its bytes never matched its blob, and every
