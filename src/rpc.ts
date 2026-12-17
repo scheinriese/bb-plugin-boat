@@ -16,7 +16,7 @@ import type { PreviewView } from "./previews.ts";
 import { assertBranch, normalizeRepo } from "./providers/boat/api.ts";
 import { sandboxDashboardUrl } from "./providers/dashboard.ts";
 import { resolveBoatBinary } from "./providers/boat/cli.ts";
-import { MACHINE_TYPES, PROVIDER_NAMES, ProviderError, autoStopHours, type ExplainedError, type MachineType, type SandboxInfo as Sandbox } from "./providers/types.ts";
+import { MACHINE_TYPES, PROVIDER_NAMES, ProviderError, autoStopHours, type ExplainedError, type MachineType, type SandboxInfo as Sandbox, type ShipResult } from "./providers/types.ts";
 import { describeClose } from "./close-outcome.ts";
 import { uiStateHandlers } from "./ui-state.ts";
 import { teamChats } from "./team/chats.ts";
@@ -265,11 +265,27 @@ export function registerShipRpc(runtime: Runtime): void {
       // Recorded while it runs, like boat_ship's: one ship per task, and a restart mid-ship is reported (src/ship-jobs.ts).
       const task = service.mustGet(id);
       const ships = runtime.ships;
-      const result = ships
-        ? await ships.track(task, { source: "owner", threadId: task.threadId ?? task.orchestratorThreadId }, (job) =>
+      // In Your move once it lands, like every ship under the owner's own OK: "Shipped with your OK", with Undo.
+      const HOW = "you confirmed Ship in its chat";
+      const shown = (shipped: readonly ShipResult["shipped"][number][]) => {
+        try {
+          if (shipped.length > 0) runtime.autoShip?.shippedWithOk(task, shipped, HOW);
+        } catch (error) {
+          bb.log.warn(`after shipping ${task.id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      const result = await (ships
+        ? ships.track(task, { source: "owner", threadId: task.threadId ?? task.orchestratorThreadId }, (job) =>
             service.shipTask(id, { ...options, beforeShip: ships.wrapBeforeShip(job, options.beforeShip) }),
           )
-        : await service.shipTask(id, options);
+        : service.shipTask(id, options)
+      ).catch((error: unknown) => {
+        // Repos that landed before a later one failed did ship.
+        const landed = (error as { shipped?: unknown } | null)?.shipped;
+        if (Array.isArray(landed)) shown(landed as ShipResult["shipped"]);
+        throw error;
+      });
+      shown(result.shipped);
       const outcome = await describeClose(service, result);
       const where = result.shipped.map((entry) => `${entry.baseBranch} (${entry.sha.slice(0, 7)}, ${entry.commits} commit${entry.commits === 1 ? "" : "s"})`).join(", ");
       const text = `[boat] Shipped task ${result.task.id} "${result.task.title}" to ${where}, approved in the in-thread confirmation. ${outcome.text}`;

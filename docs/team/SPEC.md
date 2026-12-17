@@ -1845,7 +1845,15 @@ for an OK said in the chief's chat, and one more check, right before the
 push, refuses if the task was closed or discarded meanwhile. The outcome
 goes to the task's orchestrator chat as a `[boat]` message: "Shipped … to
 <base> (<sha>)", "Not shipped: <reason>" with the hint, or what landed
-before a later repo failed. One that didn't ship is also logged "failed"
+before a later repo failed. One that landed is in Your move too: an
+automatic or chief-chat ship through its guard's own audit entry, and one
+under the owner's own OK (their chat, a Team grant, their Ship click:
+`ShipConsent.ownerOk`) as a "shipped" entry `by: chat`
+(`AutoShip.shippedWithOk`), shown as "Shipped with your OK: <title>" with
+what landed and where they gave the OK ("Pushed abc1234 to main; you
+approved it in your tray"), and Undo when the ship script said which base
+it went onto (it prints the fetched base, read before the push, on each
+`BOAT_SHIPPED` line; Undo reverts to it). One that didn't ship is also logged "failed"
 (Your move, with the "Auto-ship failed" or "Ship failed" push notice)
 unless its guard logged it already, as a failure or as a kill switch's
 "stopped". Each ship, the owner's Ship click included (which already runs

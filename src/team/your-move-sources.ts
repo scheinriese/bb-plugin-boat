@@ -54,6 +54,8 @@ export function readAutoShips(runtime: Pick<Runtime, "service" | "autoShip">, no
       reviewTaskId: entry.reviewTaskId,
       detail: entry.detail,
       orchestratorThreadId: entry.taskId ? (runtime.service.store.get(entry.taskId)?.orchestratorThreadId ?? null) : null,
+      // What Undo needs (AutoShip.undo): a merge's pull request, or a push's repo, base branch, landed head and the base it went onto.
+      undoable: entry.kind === "merged" ? entry.prUrl !== null : entry.kind === "shipped" ? Boolean(entry.repo && entry.baseBranch && entry.landedSha && entry.base) : false,
     }));
 }
 

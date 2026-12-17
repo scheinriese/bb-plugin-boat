@@ -45,7 +45,9 @@
   first so the owner can cancel it"); the checks, the hold and the push run
   in the background with every gate unchanged. The outcome comes to the
   task's orchestrator chat ("Shipped … to main (abc1234)", or why it
-  didn't), and a ship that didn't land shows in Your move with a notice,
+  didn't). Every ship that lands shows in Your move, one on your own OK (in
+  chat, your tray or your Ship click) as "Shipped with your OK" with what
+  landed and Undo; a ship that didn't land shows there with a notice,
   as an auto-ship failure does (not one you stopped with Pause). Pause,
   Cancel in the tray during a grant's hold, and closing or discarding the
   task still stop it before the push. A second ship of a task that's

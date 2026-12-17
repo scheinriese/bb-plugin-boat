@@ -465,13 +465,25 @@ export async function shipFromChat(runtime: Runtime, input: { threadId: string |
 async function shipNow(runtime: Runtime, task: Task, check: Extract<ShipConsent, { ok: true }>, keepOpen: boolean, signal: AbortSignal, job: ShipJob | null) {
   const ships = runtime.ships;
   const beforeShip = job && ships ? ships.wrapBeforeShip(job, check.beforeShip) : check.beforeShip;
+  // A ship under the owner's own OK shows in Your move once it lands ("Shipped with your OK"), as auto-ship's and
+  // the chief's ships do through their own guards' ran and failed.
+  const shownWithOk = (shipped: readonly ShippedRepo[]) => {
+    if (check.ownerOk && shipped.length > 0) runtime.autoShip?.shippedWithOk(task, shipped, check.ownerOk);
+  };
   const result = await runtime.service.shipTask(task.id, { keepOpen, approval: check.approval, signal, beforeShip }).catch((error: unknown) => {
+    // Repos that landed before a later one failed did ship.
+    try {
+      shownWithOk(shippedBefore(error));
+    } catch (recording) {
+      runtime.bb.log.warn(`after shipping part of ${task.id}: ${message(recording)}`);
+    }
     check.failed?.(message(error), shippedBefore(error));
     throw error;
   });
   // It shipped: nothing after this makes it "not shipped".
   try {
     check.ran?.(shippedEvidence(result.shipped), result.shipped);
+    shownWithOk(result.shipped);
     runtime.changed();
   } catch (error) {
     runtime.bb.log.warn(`after shipping ${task.id}: ${message(error)}`);

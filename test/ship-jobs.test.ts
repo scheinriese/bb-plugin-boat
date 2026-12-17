@@ -19,6 +19,10 @@ import { buildCli } from "../src/cli.ts";
 import { ProjectStore } from "../src/projects.ts";
 import { BoatError } from "../src/providers/boat/cli.ts";
 import { registerShipRpc } from "../src/rpc.ts";
+import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
+import { collectYourMove } from "../src/team/your-move.ts";
+import { yourMoveAction } from "../web/team-asks-logic.ts";
+import type { AutoShipEntry } from "../contract-auto.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { ShipJobs, setShipRecoveryDelayForTests, startedText } from "../src/ship-jobs.ts";
 import { TaskStore, type Task } from "../src/store.ts";
@@ -56,9 +60,11 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const { bb, harness } = createFakePluginHost({ pluginId: "boat" });
   t.after(() => harness.lifecycle.dispose());
   const notices: { title: string; body: string; threadId?: string }[] = [];
+  // GitHub's API as Undo calls it: every call, and what it answers.
+  const github = { calls: [] as string[][], answer: (_args: string[]): unknown => ({}) };
   const autoShip = new AutoShip({
     db: handle, projects, service: env.service, notify: async (notice) => { notices.push(notice); }, changed() {}, warn() {},
-    github: { pullRequest: async () => { throw new Error("none"); }, markReady: async () => {}, api: async () => ({}) },
+    github: { pullRequest: async () => { throw new Error("none"); }, markReady: async () => {}, api: async (args) => { github.calls.push(args); return github.answer(args); } },
     merge: async () => "merged",
   });
   // What the plugin posts into chats ([boat] messages).
@@ -80,6 +86,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   } as unknown as Runtime;
   registerTools(runtime);
   registerShipRpc(runtime);
+  registerAutoShipRpc(runtime);
   bb.cli.register(buildCli(runtime));
   // What the plugin reads in the sandbox now, and its own check run: held at `gate` until it opens.
   const now = { head: HEAD_A, base: BASE_1, checks: "0", checkRuns: 0, gate: null as Promise<void> | null };
@@ -139,7 +146,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const jobRows = () => (db.prepare("SELECT task_id FROM ship_jobs").all() as { task_id: string }[]).map((row) => row.task_id);
   // The owner's words come after the project was added.
   await sleep(2);
-  return { env, db, store, autoShip, runtime, notices, told, jobsFor, lifecycle, harness, now, hold, open, task, review, autoOn, tool, jobRows };
+  return { env, db, store, autoShip, runtime, notices, told, jobsFor, lifecycle, harness, now, hold, open, task, review, autoOn, tool, jobRows, github };
 }
 
 test("boat_ship returns at once while the checks run in the background; the ship is posted to the orchestrator chat, with Undo in Your move", async (t) => {
@@ -467,4 +474,70 @@ test("a restart after the push landed says it shipped; a partial ship across rep
   assert.match(e.told.at(-1)!.text, /^\[boat\] Shipped part of task t_two "Sticky header" \(2 commits to main \(abcdef1\)\), then it stopped: Couldn't ship acme\/billing → main: the push was refused \(protected branch\)\./);
   // Your move: the landed repo with Undo, and the failure (logged by the guard, once).
   assert.deepEqual(readAutoShips(e.runtime).map((entry) => [entry.kind, entry.taskId]), [["failed", "t_two"], ["shipped", "t_two"]]);
+});
+
+test("a ship under the owner's own OK shows in Your move as shipped with their OK: its sha, where they OK'd it, and an Undo that reverts to the base it went onto", async (t) => {
+  const e = await setup(t);
+  await e.task();
+  // A project that ships after approval: the owner wrote here since the report. The ship script says the base it went onto.
+  (e.runtime as { chatApproval: unknown }).chatApproval = async () => ({ ok: true, reason: "" });
+  e.env.boat.shipBase = BASE_1;
+  assert.match(await e.tool("t_ship"), /^Ship started, /);
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  const [entry] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual(
+    [entry?.by, entry?.taskId, entry?.repo, entry?.baseBranch, entry?.head, entry?.landedSha, entry?.base, entry?.detail],
+    ["chat", "t_ship", "acme/web", "main", "abcdef1234567890", "abcdef1234567890", BASE_1, "you OK'd it in its chat"],
+  );
+  // Your move: "Shipped with your OK", never "automatically", with the sha and Undo.
+  const rows = collectYourMove({ members: [], asks: [], autoShips: readAutoShips(e.runtime) });
+  assert.deepEqual(rows.map((row) => [row.kind, row.title, row.detail]), [["shipped", "Shipped with your OK: Sticky header", "Pushed abcdef1 to main; you OK'd it in its chat"]]);
+  assert.deepEqual(yourMoveAction(rows[0]!), { kind: "undo", autoShipId: entry!.id, projectId: "web" });
+  // The owner's Undo: a revert commit with the tree from before the ship, on top of what landed, fast-forward only.
+  e.github.answer = (args) => {
+    const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+    if (path.endsWith(`/git/commits/${BASE_1}`)) return { tree: { sha: "e".repeat(40) } };
+    if (path.endsWith("/git/commits")) return { sha: "f".repeat(40) };
+    if (path.endsWith("/git/ref/heads/main")) return { object: { sha: "abcdef1234567890" } };
+    if (path.endsWith("/git/refs/heads/main")) return { object: { sha: "f".repeat(40) } };
+    return {};
+  };
+  const undone = (await e.harness.behavior.callRpc("undoAutoShip", { entryId: entry!.id })) as AutoShipEntry;
+  assert.equal(undone.undoRef, "f".repeat(40));
+  const revert = e.github.calls.find((args) => args.includes("repos/acme/web/git/commits"))!;
+  assert.ok(revert.includes(`tree=${"e".repeat(40)}`) && revert.includes("parents[]=abcdef1234567890"));
+  assert.deepEqual(e.github.calls.find((args) => args.includes("PATCH"))!.slice(-2), ["-F", "force=false"]);
+  assert.deepEqual(readAutoShips(e.runtime), [], "undone: off Your move");
+
+  // A ship whose base the script didn't say: shown with its sha, but no Undo (there's nothing to revert to).
+  await e.task("t_two");
+  // It failed once before (a restart cut it off, say): that row waits in Your move until it ships.
+  e.autoShip.shipFailed(e.store.get("t_two")!, "Ship of task t_two was interrupted. Ship again.", "chat", new Date(Date.now() - 1_000).toISOString());
+  assert.deepEqual(readAutoShips(e.runtime).map((row) => [row.kind, row.taskId]), [["failed", "t_two"]]);
+  await sleep(2);
+  e.env.boat.shipBase = null;
+  assert.match(await e.tool("t_two"), /^Ship started, /);
+  await until("the second ship ended", () => e.runtime.ships!.running("t_two") === null);
+  const second = collectYourMove({ members: [], asks: [], autoShips: readAutoShips(e.runtime) }).find((row) => row.taskId === "t_two")!;
+  assert.equal(second.title, "Shipped with your OK: Sticky header");
+  assert.equal(second.autoShipId, null);
+  assert.equal(yourMoveAction(second)?.kind === "undo", false);
+  // Its ship settles that earlier failure.
+  assert.deepEqual(readAutoShips(e.runtime).map((row) => [row.kind, row.taskId]), [["shipped", "t_two"]]);
+});
+
+test("the owner's Ship click shows in Your move the same way once it lands", async (t) => {
+  const e = await setup(t);
+  await e.task();
+  e.env.boat.shipBase = BASE_1;
+  const snapshot = e.env.boat.execResult;
+  e.env.boat.execResult = (script) =>
+    script.includes("BOAT_SHIP_SNAPSHOT") ? { exitCode: 0, stdout: `BOAT_SHIP_SNAPSHOT 0 ${HEAD_A} ${BASE_1} boat/sticky 2\n`, stderr: "" } : snapshot(script);
+  const request = (await e.harness.behavior.callRpc("requestShip", { id: "t_ship", keepOpen: true })) as { requestId: string };
+  for (let i = 0; i < 200 && e.harness.inspection.pendingInteractions.length === 0; i++) await sleep(4);
+  e.harness.behavior.submitInteraction(e.harness.inspection.pendingInteractions[0]!.id, { requestId: request.requestId, choice: "ship", note: "" });
+  await until("it shipped", () => e.autoShip.log.list({ kinds: ["shipped"] }).length === 1);
+  const rows = collectYourMove({ members: [], asks: [], autoShips: readAutoShips(e.runtime) });
+  assert.deepEqual(rows.map((row) => [row.title, row.detail]), [["Shipped with your OK: Sticky header", "Pushed abcdef1 to main; you confirmed Ship in its chat"]]);
+  assert.equal(yourMoveAction(rows[0]!)?.kind, "undo");
 });

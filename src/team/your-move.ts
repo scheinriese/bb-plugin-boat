@@ -62,6 +62,8 @@ export interface YourMoveAutoShip {
   reviewTaskId: string | null;
   detail: string | null;
   orchestratorThreadId: string | null;
+  /** Undo can revert it (a push with its base on record, a merge with its pull request); absent: as before, yes. */
+  undoable?: boolean;
 }
 /** A project's proposed checks, waiting for the owner's approval (src/check-proposals.ts). */
 export interface YourMoveCheckProposal {
@@ -390,7 +392,7 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     }
   }
 
-  // Shipped automatically (Undo), and an automatic ship that failed.
+  // Shipped automatically or with the owner's OK (Undo), and a ship that failed.
   for (const entry of sources.autoShips ?? []) {
     const lead = leadFor(entry.orchestratorThreadId, entry.projectId);
     const row = {
@@ -404,7 +406,8 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       threadId: entry.orchestratorThreadId,
       baseBranch: entry.baseBranch,
       prUrl: entry.prUrl,
-      autoShipId: entry.id,
+      // Undo only where it can revert it (a ship whose base wasn't recorded can't be).
+      autoShipId: entry.kind !== "failed" && entry.undoable === false ? null : entry.id,
       projectId: entry.projectId,
     };
     const title = entry.title ?? "a task";
@@ -417,15 +420,18 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       continue;
     }
     const pr = entry.prUrl?.match(/\/pull\/(\d+)/)?.[1];
-    const said = chief ? "; you OK'd it in the chief's chat" : "";
+    // A ship under the owner's own OK (their chat, tray or Ship click) says where they gave it.
+    const own = entry.by === "chat";
+    const said = chief ? "; you OK'd it in the chief's chat" : own ? `; ${entry.detail ?? "you OK'd it"}` : "";
+    const reviewed = entry.reviewTaskId ? ` after independent review ${entry.reviewTaskId}` : own ? "" : " after independent review";
     items.push({
       ...row,
       key: `shipped:${entry.id}`,
       kind: "shipped",
-      title: `${chief ? "Shipped with your OK" : "Shipped automatically"}: ${title}`,
+      title: `${chief || own ? "Shipped with your OK" : "Shipped automatically"}: ${title}`,
       detail: entry.kind === "merged"
-        ? `Merged ${pr ? `PR #${pr}` : "its pull request"} into ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim() + said
-        : `Pushed ${entry.head?.slice(0, 7) ?? "its commits"} to ${entry.baseBranch ?? "its base"} after independent review ${entry.reviewTaskId ?? ""}`.trim() + said,
+        ? `Merged ${pr ? `PR #${pr}` : "its pull request"} into ${entry.baseBranch ?? "its base"}${reviewed}${said}`
+        : `Pushed ${entry.head?.slice(0, 7) ?? "its commits"} to ${entry.baseBranch ?? "its base"}${reviewed}${said}`,
     });
   }
 

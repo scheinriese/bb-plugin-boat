@@ -543,10 +543,12 @@ export class FakeBoat {
   ships: { id: string; targets: { path: string; baseBranch: string }[] }[] = [];
   shipError: Error | null = null;
   shipCommits = 2;
+  /** The base the ship script says it went onto (the real script prints it; null: unsaid). */
+  shipBase: string | null = null;
   async ship(id: string, targets: { path: string; baseBranch: string }[], _signal?: AbortSignal, _shippedBy?: (sha: string) => string | null) {
     this.ships.push({ id, targets });
     if (this.shipError) throw this.shipError;
-    return { shipped: this.shipCommits === 0 ? [] : targets.slice(0, 1).map((target) => ({ ...target, sha: "abcdef1234567890", commits: this.shipCommits })) };
+    return { shipped: this.shipCommits === 0 ? [] : targets.slice(0, 1).map((target) => ({ ...target, sha: "abcdef1234567890", commits: this.shipCommits, ...(this.shipBase ? { base: this.shipBase } : {}) })) };
   }
   /** Scripts run with exec (sandbox id, script). */
   execs: { sandboxId: string; script: string }[] = [];

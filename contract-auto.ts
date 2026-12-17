@@ -33,18 +33,19 @@ export const autoShipEntrySchema = z.object({
    * settings: a kill switch or Undo in the app; chat: the owner's words in the
    * orchestrator chat; chief: the owner's words in the chief's chat (a policy
    * change, or a ship or merge they approved there, docs/team/SPEC.md §5.13);
-   * agent: an agent made it stricter; plugin: the plugin. A failed ship that
-   * wasn't automatic (src/ship-jobs.ts: one a restart cut off) is chat's: the
-   * owner's own OK, in their chat, tray or Ship click.
+   * agent: an agent made it stricter; plugin: the plugin. A ship under the
+   * owner's own OK (in their chat, tray or Ship click; src/ship-jobs.ts),
+   * shipped or failed, is chat's; a shipped one's detail says where they
+   * gave it.
    */
   by: z.enum(["settings", "chat", "chief", "agent", "plugin"]),
   taskId: z.string().nullable(),
   title: z.string().nullable(),
   repo: z.string().nullable(),
   baseBranch: z.string().nullable(),
-  /** What shipped: the task's head (push), or the pull request's head (pr). */
+  /** What shipped: the task's head (push; what landed, for a ship under the owner's own OK, rebased or not), or the pull request's head (pr). */
   head: z.string().nullable(),
-  /** The base it went onto, as the approving review recorded it. */
+  /** The base it went onto, as the approving review recorded it (a ship under the owner's own OK: as the ship script read it before its push; null if it didn't say). Undo reverts to it. */
   base: z.string().nullable(),
   /** What the base branch points at after it: the pushed head (push); null for a merge. */
   landedSha: z.string().nullable(),

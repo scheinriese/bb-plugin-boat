@@ -700,6 +700,24 @@ export class AutoShip {
     this.deps.changed();
   }
 
+  /**
+   * A ship under the owner's own OK that landed (their OK in the task's chat,
+   * a Team grant, their Ship click: src/ship-jobs.ts): one "shipped" entry
+   * per repo, by chat, so Your move shows it as "Shipped with your OK" with
+   * what landed, and Undo when the ship script said which base it went onto
+   * (Undo reverts to it). `how`: where they OK'd it, as the row says it.
+   */
+  shippedWithOk(task: Task, shipped: readonly ShippedRepo[], how: string): void {
+    for (const entry of shipped) {
+      const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
+      this.log.add({
+        projectId: task.boatProject ?? "", kind: "shipped", by: "chat", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
+        head: entry.sha, base: entry.base ?? null, landedSha: entry.sha, detail: how,
+      });
+    }
+    if (shipped.length > 0) this.deps.changed();
+  }
+
   /** The approving independent review of a pull request task, and the pull request head and base it recorded. */
   reviewedPullRequest(task: Task): { ok: true; review: ReviewedPullRequest } | { ok: false; reason: string; hint: string } {
     const latest = this.deps.service.store.latestEvent(task.id, "review")?.text ?? null;

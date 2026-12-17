@@ -60,7 +60,7 @@ export function entryText(entry: AutoShipEntry): string {
     case "paused-all":
       return "Paused all auto-ships";
     case "shipped":
-      return `${chief ? "Shipped with your OK" : "Shipped automatically"}: ${title}`;
+      return `${chief || entry.by === "chat" ? "Shipped with your OK" : "Shipped automatically"}: ${title}`;
     case "merged":
       return `${chief ? "Merged with your OK" : "Merged automatically"}: ${title}`;
     case "stopped":

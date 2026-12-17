@@ -13,6 +13,7 @@ import { createTestHost, shipPosted } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import type { Ask, Grant, Member, TeamState } from "../contract-team.ts";
 import { setEffectHoldForTests } from "../src/team/engine.ts";
+import { yourMoveAction } from "../web/team-asks-logic.ts";
 // The 30-second hold before a guarded ship or merge, shortened for tests.
 setEffectHoldForTests(25);
 
@@ -184,6 +185,11 @@ test("Team on: one tray tap lets the lead's boat_ship ship once, spends the gran
   assert.equal(grant.status, "used");
   const after = (await e.state()).asks.find((a) => a.id === ask.id)!;
   assert.ok(after.after.ranAt, "the effect is recorded like team_effect_report");
+  // Your move: shipped with the owner's OK (never "automatically"), its sha, where they gave it, and Undo
+  // (the ship script said the base it went onto).
+  const row = (await e.state()).yourMove.find((item) => item.kind === "shipped" && item.taskId === e.task.id)!;
+  assert.deepEqual([row.title, row.detail], ["Shipped with your OK: Sticky header", "Pushed abcdef1 to master; you approved it in your tray"]);
+  assert.equal(yourMoveAction(row)?.kind, "undo");
   const detail = (await e.harness.runCli(["task", "show", e.task.id])).stdout;
   assert.match(detail, /approved by the owner's Team grant g_[0-9a-f]+ \(ask k_[0-9a-f]+, confirmed in the tray: oc_[0-9a-f]+\)/);
   // Used up: the next ship needs a new approval.

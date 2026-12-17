@@ -301,12 +301,13 @@ export function shippedBefore(error: unknown): ShippedRepo[] {
   return Array.isArray(shipped) ? (shipped as ShippedRepo[]) : [];
 }
 
-/** One repo a ship landed in. */
+/** One repo a ship landed in (`base`: what it went onto, when the ship script said). */
 export interface ShippedRepo {
   path: string;
   baseBranch: string;
   sha: string;
   commits: number;
+  base?: string;
 }
 
 /** What a ship's effect report records: what landed where, as the ship returned it. */
@@ -338,6 +339,12 @@ export type ShipConsent =
       holdMs?: number;
       /** The owner's approval in the chief's chat it ships under (AutoShip.approvedShip), if any. */
       approvalId?: string;
+      /**
+       * The owner's own OK it ships under (in the task's chat, or a Team grant),
+       * as Your move says it once it ships ("Shipped with your OK"): the
+       * guards that log their own ships (auto-ship, the chief's chat) have none.
+       */
+      ownerOk?: string;
     }
   | { ok: false; reason: string; hint: string | null };
 
@@ -374,7 +381,7 @@ export async function shipConsent(runtime: Runtime, threadId: string | null | un
     return grant.ok ? grant : { ok: false, reason: grant.reason, hint: refusal.hint ?? grant.hint };
   }
   const chat = await runtime.chatApproval(threadId, task);
-  if (chat.ok) return { ok: true, approval: "by the user in chat" };
+  if (chat.ok) return { ok: true, approval: "by the user in chat", ownerOk: "you OK'd it in its chat" };
   const chief = chiefApproved(runtime, threadId, task, signal);
   if (chief?.ok) return chief;
   return grantConsent(runtime, threadId, task, signal, withChief(chat.reason, chief));
@@ -416,6 +423,7 @@ async function headBoundChat(runtime: Runtime, task: Task, signal?: AbortSignal)
   return {
     ok: true,
     approval: `by the user in chat (explicit OK, bound to ${approved.map((repo) => shortSha(repo.head)).join(", ")})`,
+    ownerOk: "you OK'd it in its chat",
     async beforeShip(current) {
       const now = await runtime.service.readHeads(current, signal);
       if (!now || !sameHeads(approved, now))
@@ -442,6 +450,7 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
     holdMs: engine.holdMs,
+    ownerOk: grant.consent!.channel === "chief-chat" ? "you approved its ask in the chief's chat" : "you approved it in your tray",
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
       const recheck = () => {
