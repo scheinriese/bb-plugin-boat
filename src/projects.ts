@@ -77,6 +77,7 @@ export type { ProjectCheck };
  * main one), never every repo. Throws naming the repos it may use.
  */
 export function checksInRepos(project: Pick<BoatProject, "name" | "repos">, checks: readonly ProjectCheck[]): ProjectCheck[] {
+  if (checks.length === 0) return [];
   const first = project.repos[0]?.repo.toLowerCase();
   if (first === undefined) throw new Error(`${project.name} has no repo to run checks in.`);
   return checks.map((check) => {

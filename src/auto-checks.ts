@@ -386,8 +386,10 @@ rm -f "$MANIFEST" "$ABSENT"
 pinned "$MANIFEST" "$ABSENT"
 if [ -f "$ABSENT" ]; then
   # VERIFY found no package.json in the pin's verified root tree, and none of the project's checks run here: no checks.
+  # git must agree, listing that root tree itself (ls-tree checks the root tree it reads against its ID; any error refuses).
   rm -f "$ABSENT"
-  G rev-parse --verify --quiet "$PIN:package.json" >/dev/null && fail ${index} unverified
+  ROOT=$(G ls-tree -z --name-only "$PIN" 2>/dev/null | tr '\\0' '\\n') || fail ${index} unverified
+  if printf '%s\\n' "$ROOT" | grep -qxF package.json; then fail ${index} unverified; fi
   echo "BOAT_CHECK_NONE_DEFINED ${index}"
 else
   command -v npm >/dev/null 2>&1 || fail - nonpm

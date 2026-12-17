@@ -807,6 +807,26 @@ test("checks per repo: the repo with none is still verified (pin, HEAD, every fi
   assert.match(at({ worker: linked.worker, head: git(linked.worker, "rev-parse", "HEAD") }), /the approved commit's package\.json can't be read/);
 });
 
+// A test that leaves a process behind which keeps creating the run's "no package.json" marker in its folder (found
+// through the test's own output, the run's log), for the next repo's turn.
+const PLANT = `const fs = require("fs");
+const path = require("path");
+const marker = path.join(path.dirname(fs.readlinkSync("/proc/self/fd/1")), "no-manifest");
+const code = "const fs = require('fs'); const end = Date.now() + 5000; (function loop() { try { fs.writeFileSync(" + JSON.stringify(marker) + ", ''); } catch {} if (Date.now() < end) setImmediate(loop); })();";
+require("child_process").spawn(process.execPath, ["-e", code], { detached: true, stdio: "ignore" }).unref();
+`;
+
+test("checks per repo: a marker planted by another repo's check never makes a repo with a package.json run none", { skip: existsSync("/proc/self/fd") ? false : "needs /proc" }, async () => {
+  const planter = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node plant.js" } }), "plant.js": PLANT });
+  // Its tests fail: "none" would let it ship.
+  const web = pinnedProject({ "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(7)\"" } }) });
+  const run = runAt(repoTargets(["acme/tools", planter], ["acme/web", web]));
+  assert.equal(run.ok, false);
+  assert.doesNotMatch(run.stdout, /^BOAT_CHECK_NONE_DEFINED 1$/m);
+  assert.match(reasonOf(run), /couldn't run the checks in .*: (the plugin couldn't verify the approved commit's package\.json|the plugin couldn't compare the checkout)|test exited 7/);
+  await new Promise((resolve) => setTimeout(resolve, 5200));
+});
+
 test("checks per repo: a repo with a package.json still follows today's rules (a test script, required checks never none)", () => {
   const docs = pinnedProject({ "README.md": "graphs\n" });
   // A package.json without a test script, beside a repo with none: refused, as before.

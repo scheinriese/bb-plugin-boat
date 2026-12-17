@@ -1608,10 +1608,13 @@ orchestrator chat:
   checks in that repo: `VERIFY`, given a second file (`ABSENT`), creates it
   only when the commit's root tree, read raw and hashed against its ID,
   has no entry named `package.json` (a folder, link or submodule by that
-  name still refuses as unreadable); the script then checks that `git
-  rev-parse <sha>:package.json` finds nothing either (else `unverified`),
-  prints `BOAT_CHECK_NONE_DEFINED <i>`, and runs nothing there but the
-  final `pinned`. npm is needed only in a repo that runs package.json's.
+  name still refuses as unreadable); the script then checks that git's own
+  listing of that root tree (`git ls-tree -z --name-only <sha>`, which
+  checks the root tree it reads against its ID, unlike `rev-parse
+  <sha>:package.json`) has no package.json either, any error refusing
+  (`unverified`), so a marker another process planted in the run's folder
+  never counts; it then prints `BOAT_CHECK_NONE_DEFINED <i>` and runs
+  nothing there but the final `pinned`. npm is needed only in a repo that runs package.json's.
   `parseChecks` accepts it only for a repo none of the project's checks
   run in, with no check result for that repo, and requires each repo to
   say exactly once which checks it runs (one `BOAT_CHECK_REQUIRED` or one

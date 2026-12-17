@@ -246,11 +246,13 @@ ships on the independent review alone, and the run says so ("no checks
 defined for <repo>" in its outcome and in the ship's audit entry). The
 plugin decides that only from the commit's root tree it read raw and hashed
 against its ID (no entry named package.json at all: a folder, link or
-submodule by that name still refuses), and git must agree. That repo is
-still verified like any other, before and after: HEAD is the commit, every
-file is the commit's, and nothing untracked or hidden is there. Each repo
-of the run says once which checks it runs, so a check's output in another
-repo can't add a second answer. A task's agent could delete package.json
+submodule by that name still refuses), and git's own listing of that root
+tree, which git checks against its ID, must agree; any error refuses, so
+a marker another process plants in the run's folder never counts. That
+repo is still verified like any other, before and after: HEAD is the
+commit, every file is the commit's, and nothing untracked or hidden is
+there. Each repo of the run says once which checks it runs, so a check's
+output in another repo can't add a second answer. A task's agent could delete package.json
 in its commit, just as it could empty its test script; the review reads
 that change. To gate such a repo, give it checks of its own
 (`--check name@owner/repo=command`, below).
