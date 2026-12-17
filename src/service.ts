@@ -5546,12 +5546,11 @@ export class BoatService {
   }
 
   /**
-   * Push a worker's commits to the base branch. Only after the user approved
-   * it (the caller checks that): the worker itself can't push in these
-   * projects.
+   * What refuses a ship of this task as it is now, before anything is read in
+   * its sandbox (shipTask's own first checks): a ship that runs in the
+   * background (src/ship-jobs.ts) refuses at once instead of saying so later.
    */
-  async shipTask(idOrPrefix: string, options: { keepOpen?: boolean; approval: string; signal?: AbortSignal; beforeShip?: (task: Task, targets: { path: string; baseBranch: string }[]) => Promise<void | { pin?: ShipPin[]; live?: () => void }> }): Promise<{ task: Task; shipped: ShipResult["shipped"]; sandbox: "deleted" | "kept" | "gone" | "none" }> {
-    const task = await this.refreshChatTask(idOrPrefix);
+  assertShippable(task: Task): void {
     this.assertNotMoving(task.id);
     if (task.delivery !== "push") {
       throw new TaskError(`Task ${task.id} delivers through a pull request.`, "not_shippable", "Merge its pull request on GitHub.");
@@ -5563,6 +5562,17 @@ export class BoatService {
       throw new TaskError(`Task ${task.id} has no checkout to ship.`, "not_shippable");
     }
     this.sizes.assertNotResizing(task, "ship"); // sizes
+  }
+
+  /**
+   * Push a worker's commits to the base branch. Only after the user approved
+   * it (the caller checks that): the worker itself can't push in these
+   * projects.
+   */
+  async shipTask(idOrPrefix: string, options: { keepOpen?: boolean; approval: string; signal?: AbortSignal; beforeShip?: (task: Task, targets: { path: string; baseBranch: string }[]) => Promise<void | { pin?: ShipPin[]; live?: () => void }> }): Promise<{ task: Task; shipped: ShipResult["shipped"]; sandbox: "deleted" | "kept" | "gone" | "none" }> {
+    const task = await this.refreshChatTask(idOrPrefix);
+    this.assertShippable(task);
+    if (task.sandboxId === null) throw new TaskError(`Task ${task.id} has no checkout to ship.`, "not_shippable");
     const release = this.claim(task.sandboxId);
     let result: ShipResult;
     try {
