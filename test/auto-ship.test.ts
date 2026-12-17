@@ -296,6 +296,74 @@ test("after a rebase the old approval doesn't match; a new approving review at t
   assert.equal(e.notices.length, 1, "only the turn-on notice");
 });
 
+const DONE = "Nothing to change.\n=== REPORT ===\nSTATUS: done\n=== END REPORT ===";
+
+test("a follow-up turn that leaves the reviewed head as it was keeps the approval, and auto-ship still ships exactly that head", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  const task = await e.task();
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  const sent = await e.env.service.followup("t_ship", "Answer the reviewer's question; don't change the code.");
+  assert.equal(sent.status, "running");
+  assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Review t_rev: approve");
+  e.env.boat.finish(task.conversationId!, DONE);
+  await e.env.service.sweep();
+  const after = e.store.get("t_ship")!;
+  assert.equal(after.status, "idle");
+  assert.equal(after.turns, task.turns + 1);
+  // Same head: the approval stands, recorded again as of the turn's end.
+  assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Review t_rev: approve");
+  assert.match(e.store.latestEvent("t_ship", "review-kept")?.text ?? "", /didn't change the commits review t_rev approved \(aaaaaaa\)/);
+  assert.ok(e.store.latestEvent("t_ship", "review-head")!.at >= after.finishedAt!);
+  assert.ok(!e.store.events("t_ship", 200).some((event) => /^Changed since/.test(event.text)));
+  await e.ship("t_ship");
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [{ path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } }]);
+  assert.equal(e.autoShip.log.list({ kinds: ["shipped"] })[0]?.reviewTaskId, "t_rev");
+});
+
+test("a turn that moves the head in one repo of a multi-repo task takes the approval away, and boat_ship refuses", async (t) => {
+  const e = await setup(t);
+  const API = "/home/user/work/api";
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/api", baseBranch: "main" }], delivery: "push" });
+  await e.enable();
+  const task = await e.task("t_ship", { extraRepos: [{ repo: "acme/api", baseBranch: "main", path: API }] });
+  e.store.insert({ ...task, id: "t_rev", role: "review", parentTaskId: "t_ship", status: "done", title: "Review" });
+  const heads = [
+    { path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 },
+    { path: API, head: HEAD_B, base: BASE_1, branch: "boat/sticky", commits: 1 },
+  ];
+  e.store.addEvent("t_ship", "review-head", JSON.stringify({ reviewId: "t_rev", heads, reason: null, checks: null }));
+  e.store.addEvent("t_ship", "review", "Review t_rev: approve");
+  // Both repos' heads, as the plugin reads them in the sandbox.
+  const api = { head: HEAD_B };
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) =>
+    script.includes("BOAT_HEAD") ? { exitCode: 0, stdout: `BOAT_HEAD 0 ${e.now.head} ${e.now.base} boat/sticky 2\nBOAT_HEAD 1 ${api.head} ${BASE_1} boat/sticky 1\n`, stderr: "" } : previous(script);
+  // A turn that changes neither repo keeps it.
+  await e.env.service.followup("t_ship", "Explain the change.");
+  e.env.boat.finish(task.conversationId!, DONE);
+  await e.env.service.sweep();
+  assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Review t_rev: approve");
+  assert.match(e.store.latestEvent("t_ship", "review-kept")?.text ?? "", /\(aaaaaaa, bbbbbbb\)/);
+  // A turn that amends the api repo's commit: the approval no longer covers it.
+  await e.env.service.followup("t_ship", "Fix the typo in the api.");
+  e.env.boat.finish(task.conversationId!, DONE);
+  api.head = "e".repeat(40);
+  await e.env.service.sweep();
+  assert.equal(e.store.get("t_ship")?.status, "idle");
+  assert.equal(e.store.latestEvent("t_ship", "review")?.text, "Changed since the last review");
+  await assert.rejects(e.ship("t_ship"), /the task's latest independent review hasn't approved it/);
+  assert.equal(e.env.boat.ships.length, 0);
+  // Heads that can't be read at a turn's end count as changed too.
+  const unread = await e.task("t_dark");
+  await e.review("t_dark", "t_rev_dark", HEAD_A, BASE_1);
+  e.env.boat.execResult = (script) => (script.includes("BOAT_HEAD") ? { exitCode: 1, stdout: "", stderr: "no checkout" } : previous(script));
+  await e.env.service.followup("t_dark", "Look again.");
+  e.env.boat.finish(unread.conversationId!, DONE);
+  await e.env.service.sweep();
+  assert.equal(e.store.latestEvent("t_dark", "review")?.text, "Changed since the last review");
+});
+
 test("the kill switches stop a ship on its way: while the checks run, in its hold, and during the last head read before the push", async (t) => {
   const e = await setup(t);
   const rounds = [
