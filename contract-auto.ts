@@ -117,8 +117,10 @@ export const autoShipRpcContract = defineRpcContract({
 const projectCheckSchema = z.object({ name: z.string(), command: z.string() });
 /**
  * A project's own checks as proposed, waiting for the owner's approval
- * (src/check-proposals.ts): what the tray and Your move show, exactly. `hash`
- * names exactly this proposal in an approval; `current` is what it replaces.
+ * (src/check-proposals.ts): what the tray and Your move show, to read. `id`
+ * is what the owner names in the chief's chat ("Approve checks c_3f9a2b");
+ * `current` is what it replaces. There's no tap that applies it: bb can't
+ * tell its app from a client using its CLI.
  */
 export const checkProposalSchema = z.object({
   id: z.string(),
@@ -128,24 +130,5 @@ export const checkProposalSchema = z.object({
   current: z.array(projectCheckSchema).max(8),
   hash: z.string(),
   at: z.string(),
-  /** A tap approved it: it applies then, unless it's cancelled first (null: not approved yet). */
-  heldUntil: z.string().nullable().default(null),
 });
 export type CheckProposalView = z.infer<typeof checkProposalSchema>;
-
-/** A project's proposed checks (docs/team/SPEC.md §5.12). Proposing is bb's CLI (`--check`); applying is the owner's alone. */
-export const checksRpcContract = defineRpcContract({
-  /**
-   * The owner's tap: exactly this proposal (its id and hash), while it's
-   * still the one waiting, applies after a 30-second hold with Cancel and an
-   * always-sent notice. A UI handler that mints its consent record.
-   */
-  approveChecks: {
-    input: z.object({ proposalId: z.string().min(1).max(100), hash: z.string().min(1).max(100) }),
-    output: z.object({ projectId: z.string(), projectName: z.string(), heldUntil: z.string() }),
-  },
-  /** Cancel a tapped approval in its hold: anyone (it's stricter), and the proposal stays waiting. */
-  cancelChecks: { input: z.object({ proposalId: z.string().min(1).max(100) }), output: z.object({ ok: z.literal(true) }) },
-  /** Withdraw a proposal: anyone, nothing changes. */
-  declineChecks: { input: z.object({ proposalId: z.string().min(1).max(100) }), output: z.object({ ok: z.literal(true) }) },
-});

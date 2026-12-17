@@ -892,9 +892,9 @@
   line-height: 16px;
   color: var(--tt-amber);
 }
-/* A project's proposed checks (Approve checks for …): each one exactly as it
-   would run, in order, then what it runs now. Indented past the face, as the
-   buttons are; a long command scrolls sideways instead of wrapping. */
+/* A project's proposed checks (to read): each one exactly as it would run,
+   in order, then what it runs now and the words that apply it. Indented past
+   the face, as buttons are; a long command scrolls sideways, not wrapping. */
 .team-ask[data-kind="checks"] .team-checks {
   display: grid;
   gap: 2px;
@@ -930,7 +930,11 @@
 .team-ask[data-kind="checks"] > .team-actions {
   margin: 8px 0 0 30px;
 }
-.team-ask[data-kind="checks"] > .team-checks-held {
-  margin: 8px 0 0 30px;
-  padding: 0;
+/* The words that apply it, with the proposal's id as the owner types it. */
+.team-ask[data-kind="checks"] > .team-checks-approve {
+  color: var(--tt-secondary);
+}
+.team-ask[data-kind="checks"] > .team-checks-approve code {
+  color: var(--tt-ink);
+  font-family: var(--font-mono, ui-monospace, monospace);
 }

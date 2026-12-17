@@ -11,7 +11,6 @@ import { rpcErrorInfo } from "../contract.ts";
 import { createTestHost } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { decisionRelay } from "../src/rpc.ts";
-import { setChecksHoldForTests } from "../src/check-proposals.ts";
 
 const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
 
@@ -871,26 +870,25 @@ test("a project's own protected branches and instructions reach its tasks, and t
   assert.equal(kept.project.instructions, "Run the linter.");
 });
 
-test("a project's own checks: anyone proposes them with --check, an agent's chat included; only the owner's tap on that exact proposal applies them", async (t) => {
+test("review repro: an agent proposes checks with --check and can't apply them: no RPC, no tap, no hold; only the owner's words in the chief's chat do", async (t) => {
   const { harness } = await setup();
   t.after(() => harness.lifecycle.dispose());
-  setChecksHoldForTests(30);
-  t.after(() => setChecksHoldForTests(30_000));
   const CHECKS = [{ name: "unit", command: "pnpm test:unit" }, { name: "e2e", command: "pnpm e2e --grep 'tag pill'" }];
   const checksNow = async () => (JSON.parse((await harness.runCli(["project", "list", "--json"])).stdout) as { projects: { checks?: unknown }[] }).projects[0]!.checks;
   type Proposal = { id: string; hash: string; checks: { name: string; command: string }[] };
-  // From an agent's chat, as an orchestrator would: proposed, and nothing changes.
+  // From an agent's chat, as an orchestrator would: proposed, with its id, and nothing changes.
   const added = await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main", "--delivery", "push", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'", "--json"], { threadId: "thr_orch" });
   assert.equal(added.exitCode, 0, added.stderr);
   const first = JSON.parse(added.stdout) as { checks?: unknown; proposal: Proposal };
   assert.deepEqual([first.checks, first.proposal.checks], [undefined, CHECKS]);
+  assert.match(first.proposal.id, /^c_[0-9a-f]{6,}$/);
   assert.equal(await checksNow(), undefined);
-  const text = await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'"]);
-  assert.match(text.stdout, /^Proposed checks for Web app, waiting for the owner's approval \(nothing changes until then\):\n {2}unit: pnpm test:unit\n {2}e2e: pnpm e2e --grep 'tag pill'\nThe owner approves them with a tap in the tray \(Your move\), or by saying "Approve checks for Web app" in the chief's chat\.\n?$/);
-  const second = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'", "--json"])).stdout) as { proposal: Proposal }).proposal;
-  // Each one replaces the last: a tap on an older one never applies the one waiting now, and nor does a wrong hash.
-  await assert.rejects(harness.callRpc("approveChecks", { proposalId: first.proposal.id, hash: first.proposal.hash }), /changed or withdrawn since they were shown/);
-  await assert.rejects(harness.callRpc("approveChecks", { proposalId: second.id, hash: first.proposal.hash.replace(/^./, (c) => (c === "0" ? "1" : "0")) }), /changed or withdrawn/);
+  // The repro: the agent then approves its own proposal through the plugin's handlers, as any bb client can
+  // (bb plugin rpc call). There's no such handler, from a client or a plugin; nothing changes, now or later.
+  for (const method of ["approveChecks", "cancelChecks", "declineChecks"])
+    for (const context of [undefined, { experimental_caller: { kind: "client" } }, { experimental_caller: { kind: "plugin" } }])
+      await assert.rejects(harness.callRpc(method, { proposalId: first.proposal.id, hash: first.proposal.hash }, context as never), /no rpc method/, method);
+  await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(await checksNow(), undefined);
   // saveProject (the settings form, or any bb client) never sets them either.
   await harness.callRpc("saveProject", {
@@ -898,30 +896,20 @@ test("a project's own checks: anyone proposes them with --check, an agent's chat
     checks: [{ name: "unit", command: "true" }],
   });
   assert.equal(await checksNow(), undefined);
-  // The owner's tap on the one waiting: exactly those checks, after the hold (Cancel and a notice in it).
-  const held = (await harness.callRpc("approveChecks", { proposalId: second.id, hash: second.hash })) as { projectId: string; heldUntil: string };
-  assert.equal(held.projectId, "web-app");
-  assert.ok(Date.parse(held.heldUntil) > Date.now() - 1000);
-  assert.equal(await checksNow(), undefined, "nothing changes in the hold");
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.deepEqual(await checksNow(), CHECKS);
-  assert.match((await harness.runCli(["project", "list"])).stdout, /checks unit=pnpm test:unit; e2e=pnpm e2e --grep 'tag pill'/);
-  // Used once: the same tap again finds nothing waiting.
-  await assert.rejects(harness.callRpc("approveChecks", { proposalId: second.id, hash: second.hash }), /changed or withdrawn/);
-  // The same checks again aren't a proposal; Not now withdraws one, and nothing changes.
-  const same = await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'"]);
-  assert.notEqual(same.exitCode, 0);
-  assert.match(same.stderr, /Those are already Web app's checks: nothing to propose/);
-  const none = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "none", "--json"], { threadId: "thr_orch" })).stdout) as { proposal: Proposal }).proposal;
-  assert.deepEqual(none.checks, []);
-  // A tap, then Cancel in its hold: nothing changes, and it's still waiting.
-  await harness.callRpc("approveChecks", { proposalId: none.id, hash: none.hash });
-  assert.deepEqual(await harness.callRpc("cancelChecks", { proposalId: none.id }), { ok: true });
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.deepEqual(await checksNow(), CHECKS);
-  assert.deepEqual(await harness.callRpc("declineChecks", { proposalId: none.id }), { ok: true });
-  await assert.rejects(harness.callRpc("approveChecks", { proposalId: none.id, hash: none.hash }), /changed or withdrawn/);
-  assert.deepEqual(await checksNow(), CHECKS);
+  // What the CLI says: the id, the commands as they'd run, and the owner's words that apply them.
+  await harness.runCli(["project", "set", "web-app", "--withdraw-checks"]);
+  const text = await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e = pnpm e2e --grep 'tag pill'"]);
+  assert.match(text.stdout, /^Proposed checks for Web app as (c_[0-9a-f]{6,}), waiting for the owner's approval \(nothing changes until then\):\n {2}unit: pnpm test:unit\n {2}e2e: pnpm e2e --grep 'tag pill'\nThe owner applies them by saying "Approve checks \1" in the chief's chat\. A project's name alone doesn't, and a changed proposal has another id\.\n?$/);
+  // The same commands keep their id; other commands get another.
+  const same = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit=pnpm test:unit", "--check", "e2e=pnpm e2e --grep 'tag pill'", "--json"])).stdout) as { proposal: Proposal }).proposal;
+  assert.equal(same.id, first.proposal.id);
+  const other = (JSON.parse((await harness.runCli(["project", "set", "web-app", "--check", "unit=true", "--json"], { threadId: "thr_orch" })).stdout) as { proposal: Proposal }).proposal;
+  assert.notEqual(other.id, first.proposal.id);
+  // Withdrawn by anyone: nothing changes.
+  const withdrawn = await harness.runCli(["project", "set", "web-app", "--withdraw-checks"], { threadId: "thr_orch" });
+  assert.match(withdrawn.stdout, new RegExp(`^Withdrew the checks proposed for Web app \\(${other.id}\\); nothing changed\\.`));
+  assert.match((await harness.runCli(["project", "set", "web-app", "--withdraw-checks"])).stdout, /^No checks are waiting for approval for Web app\./);
+  assert.equal(await checksNow(), undefined);
   // Only --check: the project itself isn't saved (its updatedAt stays).
   const before = (JSON.parse((await harness.runCli(["project", "list", "--json"])).stdout) as { projects: { updatedAt: string }[] }).projects[0]!.updatedAt;
   await harness.runCli(["project", "set", "web-app", "--check", "lint=pnpm lint"]);
@@ -939,7 +927,9 @@ test("a project's own checks: anyone proposes them with --check, an agent's chat
     assert.notEqual(bad.exitCode, 0, check.join(" "));
     assert.match(bad.stderr, why);
   }
-  assert.deepEqual(await checksNow(), CHECKS);
+  const both = await harness.runCli(["project", "set", "web-app", "--withdraw-checks", "--check", "unit=a"]);
+  assert.match(both.stderr, /--withdraw-checks withdraws the proposal waiting: give it without --check/);
+  assert.equal(await checksNow(), undefined);
 });
 
 test("How tasks run: in boat needs no bb Connect; chats for projects only where a project runs them; everywhere for every repo", async (t) => {

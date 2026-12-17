@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import plugin from "../server.ts";
 import { createTestHost } from "./fakes.ts";
 import { CONFIG_FORMAT, ConfigError, parseConfigText } from "../src/config.ts";
-import { setChecksHoldForTests } from "../src/check-proposals.ts";
 import { ALL_SETTINGS, PLUGIN_SETTINGS, SETTINGS } from "../src/settings.ts";
 import { PLUGIN_SETTINGS_KEY } from "../src/settings-store.ts";
 import { DEFAULT_TIERS } from "../src/tiers.ts";
@@ -670,7 +669,7 @@ test("a project's Never continue on paid Claude: a backup turns it on, and one t
 });
 
 test("a project's own checks: a backup lists them, and no import sets or changes them, from bb's CLI or the settings page's importConfig", async (t) => {
-  const { harness, files, cli, exported, importFile } = await setup();
+  const { bb, harness, files, cli, exported, importFile } = await setup();
   t.after(() => harness.lifecycle.dispose());
   // The agent's chat runs on the bb machine, where the file is.
   harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => ({ id: threadId, environmentId: "env_1", deletedAt: null, archivedAt: null }));
@@ -693,13 +692,12 @@ test("a project's own checks: a backup lists them, and no import sets or changes
   assert.ok(preview.sections.some((section) => section.lines.some((line) => /Checks not restored for web/.test(line))));
   await harness.callRpc("importConfig", { text, replaceProjects: false });
   assert.equal((await exported()).projects.some((project) => "checks" in project), false);
-  // Checks the owner approved stay, whatever a file says: others, none, or malformed ones.
-  setChecksHoldForTests(20);
-  t.after(() => setChecksHoldForTests(30_000));
-  const proposed = JSON.parse((await cli(["project", "set", "web", "--check", "unit=pnpm test:unit", "--json"])).stdout) as { proposal: { id: string; hash: string } };
-  await harness.callRpc("approveChecks", { proposalId: proposed.proposal.id, hash: proposed.proposal.hash });
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  // Checks the owner approved stay, whatever a file says: others, none, or malformed ones. (They're applied only
+  // by the owner's words in the chief's chat; here written straight into the plugin's store, as that leaves them.)
   const OWNERS = [{ name: "unit", command: "pnpm test:unit" }];
+  const db = bb.storage.database();
+  const row = db.prepare(`SELECT data FROM projects WHERE id = ?`).get("web") as { data: string };
+  db.prepare(`UPDATE projects SET data = ? WHERE id = ?`).run(JSON.stringify({ ...JSON.parse(row.data), checks: OWNERS, checksAt: new Date().toISOString() }), "web");
   const webChecks = async () => (await exported()).projects.find((project) => project.id === "web")?.checks;
   assert.deepEqual(await webChecks(), OWNERS);
   for (const checks of [AGENTS, undefined, [{ name: "two words", command: "x" }]]) {

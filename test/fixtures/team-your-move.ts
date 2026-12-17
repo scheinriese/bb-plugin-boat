@@ -160,10 +160,11 @@ export const LONG_OPTIONS = [
 ];
 /**
  * Checks the Web app lead proposed for its project (fictional), waiting for
- * the owner's approval: the tray and Your move show them with their commands.
+ * the owner's words: the tray and Your move show them with their commands and
+ * the id the owner says ("Approve checks c_5d0c7a").
  */
 export const CHECK_PROPOSAL = {
-  id: "cp_web_checks",
+  id: "c_5d0c7a",
   projectId: "web",
   projectName: "Web app",
   checks: [
@@ -174,7 +175,6 @@ export const CHECK_PROPOSAL = {
   current: [],
   hash: "5d0c7a1b2e9f4c3d8a6b0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d",
   at: "2026-11-26T14:12:00.000Z",
-  heldUntil: null as string | null,
 };
 
 export function yourMoveScene(

@@ -65,10 +65,11 @@ export const ownerConsentSchema = z.object({
     /** chief-chat: merge one task's pull request at the head its approving review recorded. */
     z.object({ kind: z.literal("merge"), taskId: z.string(), reviewId: z.string(), prUrl: z.string(), head: z.string(), base: z.string() }),
     /**
-     * Apply one proposal of a project's own checks (src/check-proposals.ts):
-     * its id and the hash of its project and commands, so an edit (a new
-     * proposal) is never covered. A tap, or the owner's words in the chief's
-     * chat ("Approve checks for <project>").
+     * chief-chat only: apply one proposal of a project's own checks
+     * (src/check-proposals.ts), its id (which names one set of commands for
+     * good) and the hash of its project and commands, so an edit (a new
+     * proposal, another id) is never covered. Only the owner's words naming
+     * the id make one ("Approve checks c_3f9a2b"); no tap does.
      */
     z.object({ kind: z.literal("checks"), projectId: z.string(), proposalId: z.string(), hash: z.string() }),
   ]),

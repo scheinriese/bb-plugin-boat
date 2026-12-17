@@ -51,6 +51,7 @@ import type { ConsentSubject } from "../../contract-consent.ts";
 import { autoProjectFor } from "../auto-ship.ts";
 import { describeClose } from "../close-outcome.ts";
 import { chiefAffirmative, normalizeIntent, type NamedProject, type ShipItem } from "../owner-intent.ts";
+import { PROPOSAL_ID } from "../check-proposals.ts";
 import { chiefConsent, heardFromOwner, type OwnerMessage } from "../owner-consent.ts";
 import type { Runtime } from "../runtime.ts";
 import { sameHeads } from "../review-heads.ts";
@@ -82,7 +83,7 @@ export const NEW_OWNER_WORDS = "the owner wrote in the chief's chat again, and f
 export interface OwnerApproveInput {
   /** discard is always refused: throwing work away isn't approved in the chief's chat. */
   action: "ship" | "answer" | "discard" | "auto-ship-on" | "auto-ship-off" | "checks";
-  /** ship: task ids; auto-ship: project ids or names; checks: the one project whose proposed checks they approve. */
+  /** ship: task ids; auto-ship: project ids or names; checks: the one proposal's id the owner's words name (c_…). */
   targets?: string[];
   /** ship: everything ready with an approving review at its head; auto-ship: every project. */
   all?: boolean;
@@ -424,29 +425,40 @@ export async function ownerApprove(runtime: Runtime, engine: TeamEngine, threadI
   }
 
   if (input.action === "checks") {
-    // The checks proposed for one project (src/check-proposals.ts), as they were when the owner wrote.
+    // One proposal of a project's checks (src/check-proposals.ts), named by its id in the owner's words: never by
+    // project, which a replaced proposal would still match. The id names one content, ever.
     const proposals = runtime.checkProposals;
     if (!proposals) throw new Error("Checks aren't ready yet");
-    const projectsNamed = (input.targets ?? []).map((name) => named(projects, name));
-    if (projectsNamed.length !== 1) throw new Error("Name the one project whose proposed checks the owner approves (targets)");
-    const project = projectsNamed[0];
-    if (!project) throw new Error(`Harbormaster has no project ${input.targets![0]}`);
-    const words = chiefAffirmative(said.text, { kind: "checks", project, known: projects });
-    if (!words.ok) refuse(words.reason);
-    const item = (outcome: ApprovedItem["outcome"], detail: string, consent?: string): ApprovedItem => ({ id: project.id, title: project.name, outcome, detail, ...(consent ? { consent } : {}) });
-    const proposal = proposals.pending(project.id);
-    if (!proposal) return done([item("not done", "No checks are waiting for the owner's approval for it")]);
-    // Their words cover exactly the proposal they saw: one proposed (or replaced) after they wrote isn't covered.
-    if (!(Date.parse(proposal.at) < said.at))
-      return done([item("not covered", "Its checks were proposed or changed after the owner's message, so their words don't cover them; a new message of theirs approves the ones waiting now")]);
+    const waiting = proposals.list();
+    const nameOf = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? projectId;
+    const ids = (input.targets ?? []).map((target) => target.trim().toLowerCase());
+    const asked = ids.length === 1 && PROPOSAL_ID.test(ids[0]!) ? ids[0]! : null;
+    const words = chiefAffirmative(said.text, { kind: "checks", id: asked ?? "" });
+    if (!asked || !words.ok) {
+      const now = waiting.map((proposal) => `"Approve checks ${proposal.id}" (${nameOf(proposal.projectId)})`).join(", ");
+      throw new TaskError(
+        `Not approved: checks apply only when the owner's whole message names the proposal by its id, like "Approve checks c_3f9a2b"; ${!words.ok ? words.reason : "pass that id as targets"}.`,
+        "approval_required",
+        `Ask the owner to say it with the id shown on the proposal${now ? `: ${now}` : ""}. A project's name alone never approves checks.`,
+      );
+    }
+    const found = proposals.get(asked);
+    const item = (outcome: ApprovedItem["outcome"], detail: string, consent?: string): ApprovedItem => ({ id: asked, title: found ? nameOf(found.projectId) : asked, outcome, detail, ...(consent ? { consent } : {}) });
+    if (!found) return done([item("not done", `No proposal ${asked} is waiting: it was applied, withdrawn, or replaced by one with another id`)]);
+    // Their words cover the proposal they saw: one proposed after they wrote isn't covered.
+    if (!(Date.parse(found.at) < said.at))
+      return done([item("not covered", `${asked} was proposed after the owner's message, so their words don't cover it; a new message of theirs approves it`)]);
     try {
-      // The final gate, then the consent and the write, with nothing awaited in between.
+      // The final gate, then the id read again, the consent and the write, with nothing awaited in between: the
+      // proposal waiting now must still be the one this id names (an edit or a replacement has another id).
       assertConsentStillValid(runtime, engine, ctx);
-      const consent = chiefConsent(said, { kind: "checks", projectId: project.id, proposalId: proposal.id, hash: proposal.hash });
-      const saved = proposals.approve(proposal.id, proposal.hash, consent);
+      const now = proposals.get(asked);
+      if (now === null || now.hash !== found.hash) throw new TaskError(`Not approved: ${asked} isn't the proposal waiting any more.`, "approval_stale");
+      const consent = chiefConsent(said, { kind: "checks", projectId: now.projectId, proposalId: now.id, hash: now.hash });
+      const saved = proposals.approve(now.id, now.hash, consent);
       runtime.changed();
       const what = saved.checks?.length ? saved.checks.map((check) => check.name).join(", ") : "the approved commit's package.json scripts";
-      return done([item("checks applied", `Its ships the plugin checks itself now run ${what}`, consent.id)]);
+      return done([item("checks applied", `${saved.name}'s ships the plugin checks itself now run ${what}`, consent.id)]);
     } catch (error) {
       return done([item("not done", message(error))]);
     }

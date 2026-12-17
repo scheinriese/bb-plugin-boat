@@ -322,25 +322,33 @@ test("the chief's chat: auto-ship turns on for the projects the command names, o
   assert.equal(projectList("web and marketing", KNOWN), null);
 });
 
-test("the chief's chat: \"Approve checks for <project>\" names the project whose proposed checks it applies, and nothing else", () => {
-  const checks = (project: (typeof KNOWN)[number]): ChiefItem => ({ kind: "checks", project, known: KNOWN });
-  const web = KNOWN[1]!;
-  for (const message of ["Approve checks for Web app", "approve checks for web.", "OK, please approve the checks for Web app, thanks", "Approve the checks for the Web app project", "Accept the new checks for web", "Yes, approve checks on Web app"])
-    chiefYes(message, checks(web));
+test("the chief's chat: \"Approve checks <id>\" names the one proposal it applies, by its id; a project's name never approves checks", () => {
+  const checks = (id: string): ChiefItem => ({ kind: "checks", id });
+  for (const message of ["Approve checks c_3f9a2b", "approve checks c_3f9a2b.", "OK, please approve the checks c_3f9a2b, thanks", "Approve checks C_3F9A2B", "Accept the new checks c_3f9a2b", "Yes, approve checks c_3f9a2b now"])
+    chiefYes(message, checks("c_3f9a2b"));
+  // A longer id (one whose short form was shown for other commands) is named whole.
+  chiefYes("Approve checks c_3f9a2b4c", checks("c_3f9a2b4c"));
   for (const [message, why] of [
-    ["Approve checks", /name the project/],
-    // "Proposed" reads as someone else's words: the owner names the project instead.
-    ["Approve the proposed checks for Web app", /.+/],
-    ["Approve checks for Billing", /it approves Billing's checks, not Web app's/],
-    ["Approve checks for Webshop", /a project Harbormaster doesn't know/],
-    ["Approve checks for Web app and Billing", /a project Harbormaster doesn't know/],
-    ["Approve checks for Web app tomorrow", /.+/],
-    ["Don't approve checks for Web app", /.+/],
-    ["Should I approve checks for Web app?", /.+/],
-    ['The lead said "approve checks for Web app"', /.+/],
-    ["> Approve checks for Web app", /.+/],
-    ["Approve k_0123456789abcdef", /name the project/],
-    ["Ship everything that's reviewed", /name the project/],
+    // The project-only forms: refused, saying to use the id.
+    ["Approve checks for Web app", /naming the proposal by its id, like "Approve checks c_3f9a2b": a project's name never approves checks/],
+    ["Approve checks for web", /naming the proposal by its id/],
+    ["Approve the checks", /naming the proposal by its id/],
+    ["Approve checks", /naming the proposal by its id/],
+    // Another id, or only the start of this one.
+    ["Approve checks c_aaaaaa", /it names c_aaaaaa, not c_3f9a2b/],
+    ["Approve checks c_3f9a2b4c", /it names c_3f9a2b4c, not c_3f9a2b/],
+    ["Approve checks c_3f9a", /it names c_3f9a, not c_3f9a2b/],
+    ["Approve checks c_3f9a2b and c_aaaaaa", /naming the proposal by its id/],
+    // Not a command of theirs.
+    ["Approve checks c_3f9a2b tomorrow", /.+/],
+    ["Don't approve checks c_3f9a2b", /.+/],
+    ["Should I approve checks c_3f9a2b?", /.+/],
+    ['The lead said "approve checks c_3f9a2b"', /.+/],
+    ["> Approve checks c_3f9a2b", /.+/],
+    ["Approve the proposed checks c_3f9a2b", /.+/],
+    ["Approve k_0123456789abcdef", /naming the proposal by its id/],
   ] as [string, RegExp][])
-    chiefNo(message, checks(web), why);
+    chiefNo(message, checks("c_3f9a2b"), why);
+  // No id passed (a project's name instead): their words' id is what to pass.
+  chiefNo("Approve checks c_3f9a2b", checks(""), /it names c_3f9a2b: pass that id as targets/);
 });

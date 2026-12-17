@@ -88,10 +88,9 @@ export const TEAM_PREVIEW_SCENES = [
   "confirm",
   "confirm-retired",
   "confirm-shipped",
-  // A project's proposed checks (fictional): in Your move, in the tray, and approved with a tap, in its hold.
+  // A project's proposed checks (fictional), to read in Your move and in the tray, with the id the owner says to Nora.
   "today-checks",
   "tray-checks",
-  "tray-checks-held",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   if (scene.startsWith("delivery-")) return renderDelivery(scene);
@@ -305,13 +304,8 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       legacyDecisionId: "d_preview_stale",
     });
   }
-  // The Web app lead's proposed checks: waiting, or approved with a tap 8 s ago (it applies in 22 s unless cancelled).
-  const checkProposals =
-    scene === "today-checks" || scene === "tray-checks"
-      ? [CHECK_PROPOSAL]
-      : scene === "tray-checks-held"
-        ? [{ ...CHECK_PROPOSAL, heldUntil: new Date(moment + 22_000).toISOString() }]
-        : [];
+  // The Web app lead's proposed checks, waiting for the owner's words.
+  const checkProposals = checks ? [CHECK_PROPOSAL] : [];
   const state =
     fixture ??
     engine.state(false, moves?.items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null), [], checkProposals);

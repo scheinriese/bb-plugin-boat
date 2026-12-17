@@ -427,8 +427,9 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     });
   }
 
-  // A project's proposed checks: only the owner's approval applies them (its exact commands are on the row).
-  // With its project's lead (by the project's orchestrator chat), else the chief.
+  // A project's proposed checks: the owner's own words in the chief's chat apply them, naming the proposal's id
+  // (its exact commands are on the row, to read). With its project's lead (by the project's orchestrator chat),
+  // else the chief; Open goes to the chief's chat.
   const threadOfProject = new Map(projects.flatMap((p) => (p.projectId ? [[p.projectId, p.threadId] as const] : [])));
   for (const proposal of sources.checkProposals ?? []) {
     const lead = leadFor(threadOfProject.get(proposal.projectId) ?? null, proposal.projectId);
@@ -436,15 +437,15 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       ...base,
       key: `checks:${proposal.id}`,
       kind: "checks",
-      title: `Approve checks for ${proposal.projectName}`,
+      title: `Checks proposed for ${proposal.projectName}`,
       asker: lead?.name ?? "Harbormaster",
       memberId: lead?.id ?? null,
       leadId: lead?.id ?? null,
       project: proposal.projectName,
       at: proposal.at,
-      detail: proposal.names.length
-        ? `The plugin would run ${proposal.names.join(", ")} before the ships it checks itself, instead of what it runs now`
-        : "The plugin would run the approved commit's package.json scripts again before the ships it checks itself",
+      detail: `${proposal.names.length ? `It would run ${proposal.names.join(", ")}` : "It would run the approved commit's package.json scripts again"}. To apply it, tell ${chief?.name ?? "the chief"} "Approve checks ${proposal.id}"`,
+      threadId: chief?.homeThreadId ?? null,
+      open: chief?.homeThreadId ? "thread" : null,
       projectId: proposal.projectId,
       proposalId: proposal.id,
     });

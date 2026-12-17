@@ -62,7 +62,6 @@ import { mergeTaskPullRequest, registerMergeRpc } from "./src/merge.ts";
 import { AutoShip, autoProjectFor } from "./src/auto-ship.ts";
 import { CheckProposals } from "./src/check-proposals.ts";
 import { registerAutoShipRpc } from "./src/auto-ship-rpc.ts";
-import { registerChecksRpc } from "./src/check-proposals-rpc.ts";
 import { TurnOrigins } from "./src/turn-origins.ts";
 import { getPullRequest, ghApi, markPullRequestReady } from "./src/github.ts";
 import { registerStartQueueRpc } from "./src/start-queue-rpc.ts";
@@ -711,7 +710,6 @@ export default async function plugin(bb: BbPluginApi) {
   registerRpc(runtime);
   registerMergeRpc(runtime);
   registerAutoShipRpc(runtime);
-  registerChecksRpc(runtime);
   registerStartQueueRpc(runtime);
 
   // Tasks at once before asking, for the instructions (bb asks for them synchronously).

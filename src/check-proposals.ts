@@ -1,19 +1,19 @@
 // A project's own checks (src/auto-checks.ts) change only when the owner
-// approves a proposal (docs/team/SPEC.md §5.12). Anyone may propose checks for
-// a project, an agent with bb's CLI included (`bb boat project set <id>
-// --check name=command`): the proposal waits, with its exact commands, in
-// Your move and the tray (Team), in a message in the chief's chat, and in a
-// push notice. It applies only with the owner's consent to exactly that
-// proposal, its id and the hash of its project and commands: a tap (a UI
-// handler's consent, src/owner-consent.ts), which applies after a 30-second
-// hold with Cancel and an always-sent notice (any bb client can call a UI
-// handler, an agent with bb's CLI included, as for a Team grant's ship), or
-// their own words in the chief's chat, "Approve checks for <project>"
-// (team_owner_approve, through the final gate), which apply at once. A new
-// proposal for the project replaces it, so an approval of the old one never
-// applies the new one. This is the only code that hands a project's checks to
+// approves a proposal in their own words in the chief's chat (docs/team/SPEC.md
+// §5.12, §5.13). Anyone may propose checks for a project, an agent with bb's
+// CLI included (`bb boat project set <id> --check name=command`). A proposal
+// is named by an id from the hash of its project and exact commands
+// (`c_3f9a2b`), and each id names one content, ever: a different content whose
+// short id was already shown gets a longer one, so an edit or a replacement
+// always has an id the owner hasn't seen. It waits, with that id and its exact
+// commands, in Your move and the tray (to read, nothing to tap), in a message
+// in the chief's chat and in a push notice, and applies only when the owner's
+// own message there names that id ("Approve checks c_3f9a2b",
+// team_owner_approve, with the id still the waiting proposal's at the final
+// gate). There's no tap for it: bb can't tell its app from a client using its
+// CLI. This is the only code that hands a project's checks to
 // ProjectStore.save: no agent applies them, and no import does.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { CheckProposalView } from "../contract-auto.ts";
 import { sameChecks, type OwnerConsent } from "../contract-consent.ts";
@@ -21,20 +21,23 @@ import { assertOwnerConsent } from "./owner-consent.ts";
 import { projectChecksSchema, projectInput, type BoatProject, type ProjectCheck, type ProjectStore } from "./projects.ts";
 import { TaskError } from "./service.ts";
 
-let holdMs = 30_000;
-/** The hold before a tapped approval applies (30 s), shortened for tests. */
-export function setChecksHoldForTests(ms: number): void {
-  holdMs = ms;
+/** A proposal's id as the owner says it: `c_` and hex digits (6, or more when a shorter one was taken). */
+export const PROPOSAL_ID = /^c_[0-9a-f]{1,64}$/;
+
+let idDigits = 6;
+/** How many hex digits a proposal's id starts with (6); fewer in tests, to make ids collide. */
+export function setProposalIdDigitsForTests(digits: number): void {
+  idDigits = digits;
 }
-export const checksHoldMs = () => holdMs;
 
 /** One project's checks as proposed, waiting for the owner. */
 export interface CheckProposal {
+  /** `c_` and the start of `hash`: what the owner's words name. It names this content and no other, ever. */
   id: string;
   projectId: string;
   /** The checks it sets, in order; none: back to the approved commit's package.json scripts. */
   checks: ProjectCheck[];
-  /** sha256 of the project's id and these checks: what an approval names. */
+  /** sha256 of the project's id and these checks. */
   hash: string;
   /** The chat a CLI call came from, as bb forwarded it (null: none). */
   fromThreadId: string | null;
@@ -42,7 +45,7 @@ export interface CheckProposal {
   at: string;
 }
 
-/** What an approval of a proposal names: its project and its checks, names and commands in order. */
+/** What a proposal's id comes from: its project and its checks, names and commands in order. */
 export function proposalHash(projectId: string, checks: readonly ProjectCheck[]): string {
   return createHash("sha256").update(JSON.stringify([projectId, checks.map(({ name, command }) => [name, command])])).digest("hex");
 }
@@ -62,14 +65,14 @@ export function fenced(lines: readonly string[]): string {
 
 /**
  * The proposals waiting, as the tray and Your move show them: each with its
- * project's name, its exact commands, and the checks it would replace.
+ * id, its project's name, its exact commands, and the checks it would replace.
  */
 export function checkProposalViews(runtime: { checkProposals?: CheckProposals; projects?: ProjectStore }): CheckProposalView[] {
   return (runtime.checkProposals?.list() ?? []).flatMap((proposal) => {
     const project = runtime.projects?.get(proposal.projectId) ?? null;
     if (project === null) return [];
     const plain = (checks: readonly ProjectCheck[]) => checks.map(({ name, command }) => ({ name, command }));
-    return [{ id: proposal.id, projectId: project.id, projectName: project.name, checks: plain(proposal.checks), current: plain(project.checks ?? []), hash: proposal.hash, at: proposal.at, heldUntil: runtime.checkProposals!.heldUntil(proposal.id) }];
+    return [{ id: proposal.id, projectId: project.id, projectName: project.name, checks: plain(proposal.checks), current: plain(project.checks ?? []), hash: proposal.hash, at: proposal.at }];
   });
 }
 
@@ -88,7 +91,10 @@ export interface CheckProposalDeps {
   warn(message: string): void;
 }
 
+/** The proposal waiting for a project. */
 const PREFIX = "checks-proposal:";
+/** Every id ever shown, with the one hash it names. */
+const ID_PREFIX = "checks-proposal-id:";
 
 /** Checks for a notice, each with its command, kept short. */
 function short(checks: readonly ProjectCheck[]): string {
@@ -99,16 +105,15 @@ type Row = Record<string, unknown>;
 
 export class CheckProposals {
   private readonly deps: CheckProposalDeps;
-  /** Tapped approvals in their hold: in memory only, so a restart drops them (the proposal stays waiting). */
-  private readonly held = new Map<string, { until: string; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(deps: CheckProposalDeps) {
     this.deps = deps;
   }
 
   /**
-   * Every proposal waiting, oldest first. One for a project that's gone, or
-   * that was added again since (a new project), no longer counts.
+   * Every proposal waiting, oldest first. One whose id doesn't name its
+   * content, or for a project that's gone or was added again since (a new
+   * project), doesn't count.
    */
   list(): CheckProposal[] {
     const rows = this.deps.db().prepare(`SELECT value FROM auto_ship_state WHERE key LIKE ? ORDER BY rowid`).all(`${PREFIX}%`) as Row[];
@@ -123,7 +128,7 @@ export class CheckProposals {
       const project = this.deps.projects.get(proposal.projectId);
       const checks = projectChecksSchema.safeParse(proposal.checks);
       if (!project || !checks.success || Date.parse(proposal.at) < Date.parse(project.createdAt)) continue;
-      if (proposal.hash !== proposalHash(proposal.projectId, checks.data)) continue;
+      if (proposal.hash !== proposalHash(proposal.projectId, checks.data) || this.named(proposal.id) !== proposal.hash) continue;
       proposals.push({ ...proposal, checks: checks.data });
     }
     return proposals.sort((a, b) => a.at.localeCompare(b.at));
@@ -134,27 +139,24 @@ export class CheckProposals {
     return this.list().find((proposal) => proposal.projectId === projectId) ?? null;
   }
 
+  /** The proposal waiting with this id, if any (ids are any case as said). */
+  get(id: string): CheckProposal | null {
+    const wanted = id.trim().toLowerCase();
+    return this.list().find((proposal) => proposal.id === wanted) ?? null;
+  }
+
   /**
    * Propose these checks for the project ([]: back to package.json's).
-   * Anyone may; it replaces one waiting, and the owner hears of it with the
-   * exact commands. Nothing changes until they approve it.
+   * Anyone may; it replaces one waiting, and the owner hears of it with its
+   * id and the exact commands. Nothing changes until their words name it.
    */
   async propose(projectId: string, checks: readonly ProjectCheck[], fromThreadId: string | null): Promise<CheckProposal> {
     const project = this.deps.projects.get(projectId);
     if (project === null) throw new TaskError(`There is no project ${projectId}.`, "not_found");
     const parsed = projectChecksSchema.parse(checks);
     if (sameChecks(parsed, project.checks)) throw new TaskError(`Those are already ${project.name}'s checks: nothing to propose.`, "invalid_value");
-    // It replaces the one waiting: a tap in its hold goes with it.
-    const replaced = this.pending(projectId);
-    if (replaced) this.cancel(replaced.id);
-    const proposal: CheckProposal = {
-      id: `cp_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
-      projectId,
-      checks: parsed,
-      hash: proposalHash(projectId, parsed),
-      fromThreadId,
-      at: new Date().toISOString(),
-    };
+    const hash = proposalHash(projectId, parsed);
+    const proposal: CheckProposal = { id: this.claim(hash), projectId, checks: parsed, hash, fromThreadId, at: new Date().toISOString() };
     this.deps
       .db()
       .prepare(`INSERT INTO auto_ship_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
@@ -164,100 +166,67 @@ export class CheckProposals {
     return proposal;
   }
 
-  /** Withdraw a proposal (anyone: nothing changes). Returns it, or null if it's not waiting. */
-  decline(proposalId: string): CheckProposal | null {
-    const proposal = this.list().find((entry) => entry.id === proposalId) ?? null;
+  /** Withdraw the proposal waiting for a project (anyone: nothing changes). Returns it, or null if none was. */
+  withdraw(projectId: string): CheckProposal | null {
+    const proposal = this.pending(projectId);
     if (proposal === null) return null;
-    this.cancel(proposalId);
-    this.deps.db().prepare(`DELETE FROM auto_ship_state WHERE key = ?`).run(`${PREFIX}${proposal.projectId}`);
+    this.deps.db().prepare(`DELETE FROM auto_ship_state WHERE key = ?`).run(`${PREFIX}${projectId}`);
     this.deps.changed();
     return proposal;
   }
 
-  /** When a tapped approval of this proposal applies, while it's in its hold; else null. */
-  heldUntil(proposalId: string): string | null {
-    return this.held.get(proposalId)?.until ?? null;
-  }
-
   /**
-   * The owner's tap on exactly this proposal: checked now, and applied after
-   * the 30-second hold unless it's cancelled, replaced or withdrawn first. A
-   * tap reaches a UI handler, which any bb client can call (an agent with
-   * bb's CLI included), so the owner's devices hear of it at once, always,
-   * with Cancel in the tray: as for a Team grant's ship.
+   * Apply exactly this proposal: only with the owner's consent from their own
+   * words in the chief's chat (src/team/chief-consent.ts mints it after the
+   * final gate) for its project, id and hash, while it's the one waiting with
+   * that id. Synchronous: the caller checks its gate right before, with
+   * nothing awaited between.
    */
-  hold(proposalId: string, hash: string, consent: OwnerConsent): { until: string } {
-    const proposal = this.list().find((entry) => entry.id === proposalId) ?? null;
+  approve(id: string, hash: string, consent: OwnerConsent): BoatProject {
+    if (consent?.channel !== "chief-chat") throw new TaskError("Not approved: only the owner's own words in the chief's chat apply a project's checks.", "approval_required");
+    const proposal = this.get(id);
     if (proposal === null || proposal.hash !== hash)
-      throw new TaskError("Not approved: those checks were changed or withdrawn since they were shown. Review the ones waiting now.", "approval_stale");
-    assertOwnerConsent(consent, { kind: "checks", projectId: proposal.projectId, proposalId, hash });
-    const already = this.held.get(proposalId);
-    if (already) return { until: already.until };
-    const until = new Date(Date.now() + holdMs).toISOString();
-    const timer = setTimeout(() => {
-      this.held.delete(proposalId);
-      try {
-        // Still exactly the one waiting, or nothing: approve checks it again.
-        this.approve(proposalId, hash, consent);
-      } catch (error) {
-        this.deps.warn(`checks approval: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }, holdMs);
-    (timer as { unref?: () => void }).unref?.();
-    this.held.set(proposalId, { until, timer });
-    this.deps.changed();
-    const project = this.deps.projects.get(proposal.projectId);
-    void this.deps
-      .notify({
-        title: `Checks for ${project?.name ?? proposal.projectId} apply in ${Math.round(holdMs / 1000)} s`,
-        body: `${short(proposal.checks)}. If that wasn't you, Cancel it in the tray.`,
-      })
-      .catch((error: unknown) => this.deps.warn(`checks notice: ${error instanceof Error ? error.message : String(error)}`));
-    return { until };
-  }
-
-  /** Cancel a tapped approval in its hold (anyone: it's stricter). The proposal stays waiting. */
-  cancel(proposalId: string): boolean {
-    const entry = this.held.get(proposalId);
-    if (!entry) return false;
-    clearTimeout(entry.timer);
-    this.held.delete(proposalId);
-    this.deps.changed();
-    return true;
-  }
-
-  /**
-   * Apply exactly this proposal: only with the owner's consent to it, minted
-   * by a UI handler or from their words in the chief's chat for its project,
-   * id and hash, while it's still the one waiting. Synchronous: callers check
-   * their final gate right before it, with nothing awaited between.
-   */
-  approve(proposalId: string, hash: string, consent: OwnerConsent): BoatProject {
-    const proposal = this.list().find((entry) => entry.id === proposalId) ?? null;
-    if (proposal === null || proposal.hash !== hash)
-      throw new TaskError("Not approved: those checks were changed or withdrawn since they were shown. Review the ones waiting now.", "approval_stale");
-    assertOwnerConsent(consent, { kind: "checks", projectId: proposal.projectId, proposalId, hash });
+      throw new TaskError(`Not approved: no proposal ${id} is waiting (it was applied, withdrawn, or replaced by one with another id).`, "approval_stale");
+    assertOwnerConsent(consent, { kind: "checks", projectId: proposal.projectId, proposalId: proposal.id, hash });
     const project = this.deps.projects.get(proposal.projectId);
     if (project === null) throw new TaskError(`Not approved: there is no project ${proposal.projectId}.`, "not_found");
-    // Applied now: a tap's hold on it has nothing left to do.
-    const entry = this.held.get(proposalId);
-    if (entry) {
-      clearTimeout(entry.timer);
-      this.held.delete(proposalId);
-    }
     this.deps.db().prepare(`DELETE FROM auto_ship_state WHERE key = ?`).run(`${PREFIX}${proposal.projectId}`);
     const saved = this.deps.projects.save(projectInput(project), { checks: proposal.checks });
     this.deps.changed();
     return saved;
   }
 
-  /** The owner hears of a proposal: a push notice, and (Team on) a message in the chief's chat with the exact commands. */
+  /** The hash an id was given for, if it ever was. */
+  private named(id: string): string | null {
+    const row = this.deps.db().prepare(`SELECT value FROM auto_ship_state WHERE key = ?`).get(`${ID_PREFIX}${id}`) as Row | undefined;
+    return row === undefined ? null : String(row.value);
+  }
+
+  /**
+   * The id for this content: its hash's first hex digits, as few as names no
+   * other content (6 when they're free), kept for good. The same content keeps
+   * its id; another one never gets an id that was shown for something else.
+   */
+  private claim(hash: string): string {
+    for (let digits = Math.max(1, idDigits); ; digits = Math.min(hash.length, digits + 2)) {
+      const id = `c_${hash.slice(0, digits)}`;
+      const owner = this.named(id);
+      if (owner === hash) return id;
+      if (owner === null) {
+        this.deps.db().prepare(`INSERT INTO auto_ship_state (key, value) VALUES (?, ?)`).run(`${ID_PREFIX}${id}`, hash);
+        return id;
+      }
+      if (digits === hash.length) throw new Error("This proposal's id is taken");
+    }
+  }
+
+  /** The owner hears of a proposal: a push notice, and (Team on) a message in the chief's chat with its id and exact commands. */
   private async announce(project: BoatProject, proposal: CheckProposal): Promise<void> {
     const what = proposal.checks.length ? fenced(checkLines(proposal.checks)) : "None of its own: the approved commit's package.json scripts (test, typecheck, build), as before.";
     const now = project.checks?.length ? `Its checks now:\n${fenced(checkLines(project.checks))}` : "Its checks now: the approved commit's package.json scripts.";
     const chief = await this.deps
       .tellChief(
-        `[boat] Checks proposed for ${project.name} (${project.id}), waiting for the owner's approval:\n${what}\n${now}\nOnly the owner applies them: a tap in the tray, or their own message here, "Approve checks for ${project.name}" (team_owner_approve with action checks). Never approve them for them.`,
+        `[boat] Checks proposed for ${project.name} (${project.id}), waiting for the owner's approval: proposal ${proposal.id}.\n${what}\n${now}\nOnly the owner applies them, with their own message here naming this proposal: "Approve checks ${proposal.id}" (team_owner_approve with action checks and targets ["${proposal.id}"]). A project name alone never approves checks, and a proposal changed since has another id. Show them the commands; never approve them for them.`,
       )
       .catch((error: unknown) => {
         this.deps.warn(`checks proposal: ${error instanceof Error ? error.message : String(error)}`);
@@ -265,8 +234,8 @@ export class CheckProposals {
       });
     void this.deps
       .notify({
-        title: `Checks proposed for ${project.name}`,
-        body: `${short(proposal.checks)}. Nothing changes until you approve them${chief ? `: in the tray, or tell ${chief} "Approve checks for ${project.name}"` : " in Your move (Team)"}.`,
+        title: `Checks proposed for ${project.name} (${proposal.id})`,
+        body: `${short(proposal.checks)}. Nothing changes until you ${chief ? `tell ${chief} "Approve checks ${proposal.id}"` : `say "Approve checks ${proposal.id}" in the chief's chat (Team)`}.`,
       })
       .catch((error: unknown) => this.deps.warn(`checks notice: ${error instanceof Error ? error.message : String(error)}`));
   }

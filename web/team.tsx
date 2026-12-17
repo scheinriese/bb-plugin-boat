@@ -72,7 +72,7 @@ import {
 import { PANEL_PATH, taskSubPath } from "./format";
 import { useDecisionAnswer, useMergeRequest, useShipRequest } from "./owner-actions";
 import { useAutoShipUndo, useOpenDelivery } from "./auto-ship";
-import { CheckProposalLines, checksHeldSeconds, checksNowText, useCheckProposal } from "./check-proposals";
+import { CheckProposalLines, checksApprovalText, checksNowText } from "./check-proposals";
 import type { CheckProposalView } from "../contract-auto";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -809,10 +809,7 @@ function AskStripRow({ ask, state }: { ask: Ask; state: TeamState }) {
 function useTeamTick(state: TeamState) {
   const [, bump] = useState(0);
   const now = teamClock();
-  // A held send, or a tapped approval of proposed checks in its hold: tick each second.
-  const held =
-    state.asks.some((a) => isHeldSend(a, state.grants)) ||
-    (state.checkProposals ?? []).some((p) => p.heldUntil !== null && Date.parse(p.heldUntil) > now);
+  const held = state.asks.some((a) => isHeldSend(a, state.grants));
   const upcoming = state.asks
     .flatMap((a) => [
       receiptExpiresAt(a),
@@ -1015,9 +1012,11 @@ function useMinuteTick() {
   return teamClock();
 }
 /**
- * A project's proposed checks, in the tray and in Your move: the exact
- * commands, what they replace, and the owner's Approve (a UI handler that
- * mints consent for exactly this proposal) or Not now (withdraws it).
+ * A project's proposed checks, in the tray and in Your move, to read: the
+ * exact commands, what they replace, and how the owner applies them (their
+ * own words in the chief's chat, naming the proposal's id). Nothing here
+ * applies them: bb can't tell its app from a client using its CLI. In Your
+ * move, Open goes to the chief's chat.
  */
 function CheckProposalCard({
   proposal,
@@ -1030,11 +1029,12 @@ function CheckProposalCard({
   now: number;
   row?: YourMoveItem;
 }) {
-  const actions = useCheckProposal();
-  const held = checksHeldSeconds(proposal, now);
+  const navigate = useBbNavigate();
   const member = row ? state.members.find((m) => m.id === row.memberId) : undefined;
   const asker = row?.asker ?? "Harbormaster";
-  const title = `Approve checks for ${proposal.projectName}`;
+  const chief = chiefOf(state);
+  const title = `Checks proposed for ${proposal.projectName}`;
+  const home = row?.threadId ?? null;
   return (
     <article
       className="team-ask"
@@ -1042,54 +1042,22 @@ function CheckProposalCard({
       data-move={row ? "" : undefined}
       data-kind="checks"
       data-actions="below"
-      aria-label={title}
+      aria-label={`${title}, ${proposal.id}`}
     >
       <div className="team-ask-heading">
         <TeamAvatar name={asker} member={member} />
         <div className="min-w-0 flex-1">
-          <h3 title={`${title} · ${checksNowText(proposal)}`}>
+          <h3 title={`${title} · ${checksNowText(proposal)} ${checksApprovalText(proposal, chief?.name ?? null)}`}>
             <span className="team-ask-title">{title}</span>
           </h3>
-          <p>{[asker, proposal.projectName, ageText(proposal.at, now)].join(" · ")}</p>
+          <p>{[asker, proposal.projectName, proposal.id, ageText(proposal.at, now)].join(" · ")}</p>
         </div>
       </div>
-      <CheckProposalLines proposal={proposal} />
-      {held !== null ? (
-        // Approved with a tap: it applies when the hold ends, unless it's cancelled first.
-        <div className="team-tray-held team-checks-held">
-          <Icon name="Clock" className="size-3.5" />
-          <span className="team-held-count" role="timer" aria-live="off">
-            Applies in {held} s
-          </span>
-          <span>·</span>
-          <button
-            type="button"
-            className="team-link team-send-cancel"
-            disabled={actions.pending}
-            onClick={() => void actions.cancel(proposal)}
-          >
-            Cancel
-          </button>
-        </div>
-      ) : (
+      <CheckProposalLines proposal={proposal} chief={chief?.name ?? null} />
+      {home && (
         <div className="team-actions">
-          <Button
-            size="sm"
-            data-kind="primary"
-            disabled={actions.pending}
-            onClick={() => void actions.approve(proposal)}
-          >
-            {actions.pending ? "Approving…" : "Approve checks"}
-            <Icon name="Lock" className="size-3" />
-          </Button>
-          <Button
-            size="sm"
-            data-kind="secondary"
-            variant="outline"
-            disabled={actions.pending}
-            onClick={() => void actions.decline(proposal)}
-          >
-            Not now
+          <Button size="sm" data-kind="secondary" variant="outline" onClick={() => navigate.toThread(home)}>
+            {`Open ${chief?.name ?? "the chief"}'s chat`}
           </Button>
         </div>
       )}

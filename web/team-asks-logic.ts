@@ -213,7 +213,7 @@ export interface TrayModel {
   recommended: { ask: Ask; rec: AskRecommendation } | null;
   /** Something waiting is overdue: the dot turns amber. */
   overdue: boolean;
-  /** Projects' proposed checks waiting for the owner's tap: above the asks, all of them, and counted. */
+  /** Projects' proposed checks waiting for the owner's words in the chief's chat: above the asks, to read, and counted. */
   proposals: TeamState["checkProposals"];
 }
 export function trayModel(state: TeamState, now: number): TrayModel | null {
@@ -562,7 +562,7 @@ export type YourMoveAction =
   | { kind: "merge"; taskId: string; label: string }
   /** An automatic ship: Undo (the owner's tap), and the project's Delivery settings (its kill switch). */
   | { kind: "undo"; autoShipId: string; projectId: string | null }
-  /** A project's proposed checks: Approve (the owner's tap) or Not now, under its commands. */
+  /** A project's proposed checks, to read (its commands and the id to say); Open goes to the chief's chat. */
   | { kind: "checks"; proposalId: string }
   | { kind: "open-thread"; threadId: string }
   | { kind: "open-task"; taskId: string }
@@ -606,7 +606,7 @@ export function yourMoveAction(row: YourMoveItem): YourMoveAction | null {
  */
 export function yourMoveActionsBelow(row: YourMoveItem, ask?: Ask): boolean {
   if (row.kind === "decision") return row.options.length > 0;
-  // Under its commands, which the owner reads before tapping.
+  // Under its commands and the words that apply it.
   if (row.kind === "checks") return true;
   if (!ask) return false;
   if (ask.state !== "open") return true;

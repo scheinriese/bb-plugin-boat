@@ -1623,6 +1623,7 @@ export function buildCli(runtime: Runtime) {
           "user-approved": { type: "boolean", description: "The user approved XLarge sandboxes for this project" },
           "runs-on": { type: "enum", values: [...PROVIDER_IDS], description: "Where its new tasks' sandboxes run: boat (boat.dev, the default) instabox or scaleway (Mac task chats)" },
           check: { type: "string", repeatable: true, description: `${CHECK_OPTION}; "none" goes back to package.json's` },
+          "withdraw-checks": { type: "boolean", description: "Withdraw the checks proposed for it and waiting for the owner (anyone may; nothing changes)" },
           json,
         },
         async run({ positionals, options }, ctx) {
@@ -1631,6 +1632,13 @@ export function buildCli(runtime: Runtime) {
             const checks = projectChecksArg(options.check);
             const existing = runtime.projects.get(positionals.id);
             if (existing === null) throw new PluginCliError(`No project "${positionals.id}".`, { code: "project_not_found" });
+            if (options["withdraw-checks"] === true) {
+              if (checks !== undefined) throw new PluginCliError("--withdraw-checks withdraws the proposal waiting: give it without --check.", { code: "invalid_value" });
+              const withdrawn = runtime.checkProposals?.withdraw(existing.id) ?? null;
+              return out({ withdrawn }, options.json, () =>
+                withdrawn ? `Withdrew the checks proposed for ${existing.name} (${withdrawn.id}); nothing changed.` : `No checks are waiting for approval for ${existing.name}.`,
+              );
+            }
             const value = (next: string | undefined, current: string | null) => (next === undefined ? current : next === "none" ? null : next);
             const instructions = await projectInstructionsArg(runtime, ctx, options.instructions, options["instructions-file"]);
             // Only --check: nothing about the project itself changes, so it isn't saved (its proposal waits for the owner).
@@ -1892,7 +1900,7 @@ function projectLine(project: BoatProject): string {
 }
 
 const CHECK_OPTION =
-  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout; repeat it, in order. Replaces the approved commit's package.json scripts (test, typecheck, build). Nothing changes until the owner approves the proposal: a tap in the tray or Your move, or their own words in the chief's chat (\"Approve checks for <project>\"). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
+  "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout; repeat it, in order. Replaces the approved commit's package.json scripts (test, typecheck, build). Nothing changes until the owner's own words in the chief's chat name the proposal's id (\"Approve checks c_…\", shown when it's proposed). Anyone may propose; a change turns auto-ship off until the owner turns it on again";
 
 /**
  * --check name=command (repeated, in order), or --check none: the checks to
@@ -1926,12 +1934,12 @@ async function proposeChecks(runtime: Runtime, project: BoatProject, checks: Pro
   }
 }
 
-/** What a proposal says in the CLI: the checks as they'd run, and how the owner approves them. */
+/** What a proposal says in the CLI: its id, the checks as they'd run, and the owner's words that apply them. */
 function proposalText(project: BoatProject, proposal: CheckProposal): string {
   return [
-    `Proposed checks for ${project.name}, waiting for the owner's approval (nothing changes until then):`,
+    `Proposed checks for ${project.name} as ${proposal.id}, waiting for the owner's approval (nothing changes until then):`,
     ...(proposal.checks.length ? checkLines(proposal.checks).map((line) => `  ${line}`) : ["  none of its own: the approved commit's package.json scripts"]),
-    `The owner approves them with a tap in the tray (Your move), or by saying "Approve checks for ${project.name}" in the chief's chat.`,
+    `The owner applies them by saying "Approve checks ${proposal.id}" in the chief's chat. A project's name alone doesn't, and a changed proposal has another id.`,
   ].join("\n");
 }
 
