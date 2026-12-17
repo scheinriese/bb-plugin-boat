@@ -295,10 +295,7 @@ export function registerShipRpc(runtime: Runtime): void {
     record: (id, kind, text) => { service.store.addEvent(id, kind, text); },
     changed: () => runtime.changed(),
     report: (threadId, text) => runtime.tellOrchestrator(threadId, text),
-    shipping: (taskId) => {
-      const job = runtime.ships?.running(taskId);
-      return job ? runtime.ships!.busyText(job) : null;
-    },
+    shipping: (taskId) => runtime.ships?.busy(taskId)?.text ?? null,
   });
   bb.onDispose(() => interactions.dispose());
   // A UI handler: the overview's Ship, the same channel as the tray's taps.

@@ -1049,7 +1049,7 @@ export function buildCli(runtime: Runtime) {
             return out(
               call.kind === "started"
                 ? { started: true, taskId: task.id, startedAt: call.job.startedAt, estimateMinutes: call.estimateMinutes, message: call.text }
-                : { alreadyShipping: true, taskId: task.id, startedAt: call.job.startedAt, message: call.text },
+                : { alreadyShipping: true, taskId: task.id, startedAt: call.startedAt, message: call.text },
               options.json,
               () => call.text,
             );

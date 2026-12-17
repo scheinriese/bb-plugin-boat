@@ -288,6 +288,9 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
     if (earlier?.status !== "void") return { ...item, outcome: "not done", detail: ships!.busyText(busy) };
     await ships!.supersede(busy, "the owner's newer OK in the chief's chat replaces it");
   }
+  // One another run of the plugin holds (a reload's other half, or a restart's leftover being recovered).
+  const held = ships?.busy(task.id) ?? null;
+  if (held) return { ...item, outcome: "not done", detail: held.text };
   const bound = await shipSubject(runtime, task, heard.at, batch, signal);
   if (!bound.ok) return { ...item, outcome: "not covered", detail: bound.reason };
   let approval: OwnerApproval;
@@ -328,8 +331,9 @@ async function shipOne(runtime: Runtime, engine: TeamEngine, heard: OwnerMessage
       }
       try {
         runtime.service.assertShippable(await runtime.service.refreshChatTask(task.id));
-        const job = ships.begin(task, { source: "chief", background: true, threadId: task.orchestratorThreadId, approvalId: approval.id, cancel });
-        if (job === null) throw new TaskError(`Not shipped: ${ships.busyText(ships.running(task.id)!)}`, "ship_in_progress");
+        const claim = ships.begin(task, { source: "chief", background: true, threadId: task.orchestratorThreadId, approvalId: approval.id, cancel });
+        if ("busy" in claim) throw new TaskError(claim.busy.text.startsWith("Not shipped: ") ? claim.busy.text : `Not shipped: ${claim.busy.text}`, "ship_in_progress");
+        const { job } = claim;
         const chief = engine.chief()?.name ?? "the chief";
         runInBackground(runtime, job, task, check, {
           keepOpen,

@@ -20,6 +20,7 @@
 // orchestrator chat; one that didn't ship also goes to Your move with a push
 // notice, as an auto-ship failure does. (The owner's Ship click already runs
 // apart from its request, and tells its own outcome in the task's chats.)
+import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { describeClose } from "./close-outcome.ts";
 import type { Runtime } from "./runtime.ts";
@@ -68,14 +69,21 @@ export interface ShipJobsDeps {
   now?(): number;
 }
 
-let recoveryDelayMs = 5_000;
+let beatMs = 10_000;
 /**
- * How long after the plugin starts it reports the ships its last run left
- * unfinished (recoverSoon): on a reload bb may start this run before it
- * unloads the last one, and a ship that ends in between is no leftover.
+ * How often a run of the plugin marks the ships it has on record as still
+ * its own (`beat`); a record three beats old belongs to a run that's gone (a
+ * restart cut its ship off). Shortened for tests.
  */
-export function setShipRecoveryDelayForTests(ms: number): void {
-  recoveryDelayMs = ms;
+export function setShipHeartbeatForTests(ms: number): void {
+  beatMs = ms;
+}
+const staleMs = () => beatMs * 3;
+
+/** Why a ship of a task can't start now, and when the one in its way started (null: unknown). */
+export interface ShipBusy {
+  text: string;
+  startedAt: string | null;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -91,13 +99,35 @@ interface JobControl {
   superseded: string | null;
 }
 
+/**
+ * The record (ship_jobs) is the lock: one row per task, its primary key, held
+ * by one run of the plugin (`instance`, a fresh id per run) and kept alive by
+ * that run's heartbeat (`beat`). A new ship claims the task with one INSERT
+ * that does nothing on a conflict, so two runs (a reload's two halves, which
+ * bb can have up at once) never both start one; a row whose run stopped
+ * beating is a ship a restart cut off, taken over with one DELETE … RETURNING
+ * (so it's reported once, by whichever run took it) and reported
+ * "interrupted" before anything else ships the task.
+ */
 export class ShipJobs {
   private readonly deps: ShipJobsDeps;
   private readonly jobs = new Map<string, ShipJob>();
   private readonly controls = new WeakMap<ShipJob, JobControl>();
+  /** This run of the plugin, as its records name it. */
+  private readonly instance = randomUUID();
+  private beat: ReturnType<typeof setInterval> | null = null;
+  private recheck: ReturnType<typeof setTimeout> | null = null;
 
   constructor(deps: ShipJobsDeps) {
     this.deps = deps;
+    deps.lifecycle.addEventListener(
+      "abort",
+      () => {
+        this.stopBeat();
+        if (this.recheck !== null) clearTimeout(this.recheck);
+      },
+      { once: true },
+    );
   }
 
   /** The plugin's lifetime: a background ship stops with it (and is reported at the next start). */
@@ -109,9 +139,23 @@ export class ShipJobs {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** The ship on its way for this task, or null. */
+  /** The ship on its way for this task in this run, or null. */
   running(taskId: string): ShipJob | null {
     return this.jobs.get(taskId) ?? null;
+  }
+
+  /**
+   * Why a new ship of this task can't start now, or null: one on its way in
+   * this run, or a record another run still holds (a reload's other half
+   * shipping it, or a restart's leftover not yet three beats old). A record
+   * that stopped beating is no obstacle: begin() recovers it first.
+   */
+  busy(taskId: string): ShipBusy | null {
+    const mine = this.jobs.get(taskId);
+    if (mine) return { text: this.busyText(mine), startedAt: mine.startedAt };
+    const row = this.row(taskId);
+    if (row === null || row.instance === this.instance || this.isStale(row)) return null;
+    return this.heldText(row);
   }
 
   /** What another ship of a task that's already shipping says. */
@@ -125,12 +169,15 @@ export class ShipJobs {
   }
 
   /**
-   * Start recording a ship of `task`; null when one is already on its way
-   * (running() says which). `cancel`: what stops it when a newer approval
-   * replaces it (supersede).
+   * Claim the task for a ship and record it; `busy` when a ship of it is on
+   * its way here or in another run, or the claim couldn't be written. A
+   * record no run holds any longer is recovered first: reported
+   * "interrupted" (once) and taken over. `cancel`: what stops it when a
+   * newer approval replaces it (supersede).
    */
-  begin(task: Task, input: { source: ShipSource; background: boolean; threadId: string | null; approvalId?: string | null; cancel?: AbortController }): ShipJob | null {
-    if (this.jobs.has(task.id)) return null;
+  begin(task: Task, input: { source: ShipSource; background: boolean; threadId: string | null; approvalId?: string | null; cancel?: AbortController }): { job: ShipJob } | { busy: ShipBusy } {
+    const mine = this.jobs.get(task.id);
+    if (mine) return { busy: { text: this.busyText(mine), startedAt: mine.startedAt } };
     const job: ShipJob = {
       taskId: task.id,
       title: task.title,
@@ -142,15 +189,36 @@ export class ShipJobs {
       startedAt: new Date(this.now()).toISOString(),
       ...(input.approvalId ? { approvalId: input.approvalId } : {}),
     };
+    let claimed: boolean;
+    let left: ShipJob | null = null;
+    try {
+      const db = this.deps.db();
+      // No run holds it any longer: this run's own (ended, its delete failed) goes quietly, another run's that
+      // stopped beating was cut off by a restart and is reported. Only one DELETE gets a row.
+      const gone = db
+        .prepare(`DELETE FROM ship_jobs WHERE task_id = ? AND (instance IS ? OR beat IS NULL OR beat < ?) RETURNING instance, data`)
+        .get(task.id, this.instance, this.now() - staleMs()) as { instance: string | null; data: string } | undefined;
+      if (gone && gone.instance !== this.instance) left = parseJob(gone.data);
+      // The claim: the task's one row, or nothing if another run has it.
+      const inserted = db
+        .prepare(`INSERT INTO ship_jobs (task_id, data, started_at, instance, beat) VALUES (?, ?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING`)
+        .run(task.id, JSON.stringify(job), job.startedAt, this.instance, this.now());
+      claimed = Number(inserted.changes) === 1;
+    } catch (error) {
+      this.deps.warn(`ship record ${task.id}: ${message(error)}`);
+      return { busy: { text: "Not shipped: Harbormaster couldn't record the ship, so it didn't start one. Try again shortly.", startedAt: null } };
+    }
+    if (left !== null) void this.reportInterrupted(left);
+    if (!claimed) return { busy: this.busy(task.id) ?? { text: "Not shipped: another ship of it is being recorded. Try again shortly.", startedAt: null } };
     let end!: () => void;
     const ended = new Promise<void>((resolve) => {
       end = resolve;
     });
     this.controls.set(job, { cancel: input.cancel ?? null, ended, end, superseded: null });
     this.jobs.set(task.id, job);
-    this.save(job);
+    this.startBeat();
     this.deps.changed();
-    return job;
+    return { job };
   }
 
   /** The push starts now: past the guard, its checks and its hold. */
@@ -184,10 +252,11 @@ export class ShipJobs {
     if (this.jobs.get(job.taskId) !== job) return;
     this.jobs.delete(job.taskId);
     this.controls.get(job)?.end();
+    if (this.jobs.size === 0) this.stopBeat();
     if (!this.deps.lifecycle.aborted) {
       try {
         // Its own row only: on a reload, the next run may have one of its own for this task.
-        this.deps.db().prepare(`DELETE FROM ship_jobs WHERE task_id = ? AND started_at = ?`).run(job.taskId, job.startedAt);
+        this.deps.db().prepare(`DELETE FROM ship_jobs WHERE task_id = ? AND instance = ?`).run(job.taskId, this.instance);
       } catch (error) {
         this.deps.warn(`ship record ${job.taskId}: ${message(error)}`);
       }
@@ -202,8 +271,9 @@ export class ShipJobs {
    * shipping.
    */
   async track<T>(task: Task, input: { source: ShipSource; threadId: string | null }, run: (job: ShipJob) => Promise<T>): Promise<T> {
-    const job = this.begin(task, { ...input, background: false });
-    if (job === null) throw new TaskError(this.busyText(this.running(task.id)!), "ship_in_progress");
+    const claim = this.begin(task, { ...input, background: false });
+    if ("busy" in claim) throw new TaskError(claim.busy.text, "ship_in_progress");
+    const { job } = claim;
     try {
       return await run(job);
     } finally {
@@ -290,52 +360,107 @@ export class ShipJobs {
   }
 
   /**
-   * At the plugin's start: a ship the last run left recorded was cut off by a
-   * restart. Each is reported where its outcome would have gone, in Your move
-   * and in its task's history: interrupted, ship again. Returns how many.
+   * Report the ships runs of the plugin left on record and no longer hold
+   * (three beats without one: a restart cut them off), each taken over with
+   * one DELETE … RETURNING, so it's reported once: where its outcome would
+   * have gone, in Your move and in its task's history ("interrupted, ship
+   * again"). Records another run still beats for (a reload's other half, or
+   * a run that just stopped) are looked at again once they could have gone
+   * stale. Returns how many it reported.
    */
   async recover(): Promise<number> {
-    let rows: { task_id: string; data: string }[];
+    let left: ShipJob[] = [];
+    let held = 0;
     try {
-      rows = this.deps.db().prepare(`SELECT task_id, data FROM ship_jobs ORDER BY started_at`).all() as { task_id: string; data: string }[];
+      const db = this.deps.db();
+      const rows = db
+        .prepare(`DELETE FROM ship_jobs WHERE instance IS NOT ? AND (beat IS NULL OR beat < ?) RETURNING task_id, data`)
+        .all(this.instance, this.now() - staleMs()) as { task_id: string; data: string }[];
+      left = rows.map((row) => parseJob(row.data)).filter((job): job is ShipJob => job !== null);
+      if (left.length < rows.length) this.deps.warn(`${rows.length - left.length} ship record(s) were unreadable`);
+      held = Number((db.prepare(`SELECT COUNT(*) AS n FROM ship_jobs WHERE instance IS NOT ?`).get(this.instance) as { n: number | bigint }).n);
     } catch (error) {
       this.deps.warn(`ship records: ${message(error)}`);
       return 0;
     }
-    const left: ShipJob[] = [];
-    for (const row of rows) {
-      // A ship started in this run has its own row now.
-      if (this.jobs.has(row.task_id)) continue;
-      this.deps.db().prepare(`DELETE FROM ship_jobs WHERE task_id = ?`).run(row.task_id);
-      try {
-        left.push(JSON.parse(row.data) as ShipJob);
-      } catch {
-        this.deps.warn(`ship record ${row.task_id} is unreadable`);
-      }
-    }
-    for (const job of left) {
+    for (const job of left) await this.reportInterrupted(job);
+    if (left.length > 0) this.deps.changed();
+    if (held > 0) this.recoverLater();
+    return left.length;
+  }
+
+  /** At the plugin's start: recover what the last run left, now and until no other run's record is left. */
+  recoverSoon(): void {
+    void this.recover().catch((error: unknown) => this.deps.warn(`interrupted ships: ${message(error)}`));
+  }
+
+  private recoverLater(): void {
+    if (this.recheck !== null || this.deps.lifecycle.aborted) return;
+    this.recheck = setTimeout(() => {
+      this.recheck = null;
+      this.recoverSoon();
+    }, staleMs() + beatMs);
+    this.recheck.unref?.();
+  }
+
+  /** A ship a restart cut off: where its outcome would have gone, Your move and its history; or, if its push landed, that it shipped. */
+  private async reportInterrupted(job: ShipJob): Promise<void> {
+    try {
       // Cut off after its push landed (closing the task, say): it shipped.
       const shipped = job.phase === "pushing" ? (this.deps.shipped?.(job.taskId, job.startedAt) ?? null) : null;
       if (shipped !== null) {
         await this.post(job, `[boat] Shipped task ${job.taskId} "${job.title}" before Harbormaster restarted: ${shipped.split("; approved")[0]}.`);
-        continue;
+        return;
       }
       const text = interruptedText(job);
       this.notShipped(job, text, "ship-interrupted");
       await this.post(job, `[boat] ${text}`);
+    } catch (error) {
+      this.deps.warn(`interrupted ship ${job.taskId}: ${message(error)}`);
     }
-    if (left.length > 0) this.deps.changed();
-    return left.length;
   }
 
-  /** recover, once the last run has had time to unload (setShipRecoveryDelayForTests); never if this one unloads first. */
-  recoverSoon(): void {
-    const timer = setTimeout(() => {
-      this.deps.lifecycle.removeEventListener("abort", stop);
-      void this.recover().catch((error: unknown) => this.deps.warn(`interrupted ships: ${message(error)}`));
-    }, recoveryDelayMs);
-    const stop = () => clearTimeout(timer);
-    this.deps.lifecycle.addEventListener("abort", stop, { once: true });
+  /** The task's record, whoever holds it. */
+  private row(taskId: string): { instance: string | null; beat: number | null; data: string } | null {
+    try {
+      const row = this.deps.db().prepare(`SELECT instance, beat, data FROM ship_jobs WHERE task_id = ?`).get(taskId) as { instance: string | null; beat: number | bigint | null; data: string } | undefined;
+      return row ? { instance: row.instance, beat: row.beat === null ? null : Number(row.beat), data: row.data } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private isStale(row: { beat: number | null }): boolean {
+    return row.beat === null || row.beat < this.now() - staleMs();
+  }
+
+  /** What a new ship says when another run holds the task's record. */
+  private heldText(row: { data: string }): ShipBusy {
+    const job = parseJob(row.data);
+    const started = job ? new Date(job.startedAt) : null;
+    const when = started && !Number.isNaN(started.getTime()) ? `, started ${started.toISOString().slice(11, 16)} UTC,` : "";
+    return {
+      text: `Not shipped: a ship of this task${when} is still on record from another run of Harbormaster (a reload or restart): it's finishing there, or it's being recovered and you'll be told it was interrupted. Try again shortly.`,
+      startedAt: job?.startedAt ?? null,
+    };
+  }
+
+  private startBeat(): void {
+    if (this.beat !== null || this.deps.lifecycle.aborted) return;
+    this.beat = setInterval(() => {
+      if (this.jobs.size === 0 || this.deps.lifecycle.aborted) return this.stopBeat();
+      try {
+        this.deps.db().prepare(`UPDATE ship_jobs SET beat = ? WHERE instance = ?`).run(this.now(), this.instance);
+      } catch (error) {
+        this.deps.warn(`ship records: ${message(error)}`);
+      }
+    }, beatMs);
+    this.beat.unref?.();
+  }
+
+  private stopBeat(): void {
+    if (this.beat !== null) clearInterval(this.beat);
+    this.beat = null;
   }
 
   private notShipped(job: ShipJob, detail: string, kind: string): void {
@@ -356,13 +481,21 @@ export class ShipJobs {
 
   private save(job: ShipJob): void {
     try {
-      this.deps
-        .db()
-        .prepare(`INSERT INTO ship_jobs (task_id, data, started_at) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET data = excluded.data, started_at = excluded.started_at`)
-        .run(job.taskId, JSON.stringify(job), job.startedAt);
+      // Its own row only, never one another run took over.
+      this.deps.db().prepare(`UPDATE ship_jobs SET data = ?, beat = ? WHERE task_id = ? AND instance = ?`).run(JSON.stringify(job), this.now(), job.taskId, this.instance);
     } catch (error) {
       this.deps.warn(`ship record ${job.taskId}: ${message(error)}`);
     }
+  }
+}
+
+/** A recorded job, or null when it can't be read. */
+function parseJob(data: string): ShipJob | null {
+  try {
+    const job = JSON.parse(data) as ShipJob;
+    return typeof job?.taskId === "string" && typeof job.title === "string" ? job : null;
+  } catch {
+    return null;
   }
 }
 
@@ -406,7 +539,7 @@ function shippedLines(shipped: readonly { commits: number; baseBranch: string; s
 export type ShipCall =
   | { kind: "shipped"; text: string; result: Awaited<ReturnType<BoatService["shipTask"]>>; keptBecause: string | null }
   | { kind: "started"; text: string; job: ShipJob; estimateMinutes: number | null }
-  | { kind: "already"; text: string; job: ShipJob };
+  | { kind: "already"; text: string; startedAt: string | null };
 
 /**
  * boat_ship and `bb boat task ship` on a push task: the guard now, in the
@@ -419,8 +552,8 @@ export async function shipFromChat(runtime: Runtime, input: { threadId: string |
   const { service } = runtime;
   const ships = runtime.ships ?? null;
   const { task } = input;
-  const busy = ships?.running(task.id);
-  if (busy) return { kind: "already", text: ships!.busyText(busy), job: busy };
+  const busy = ships?.busy(task.id) ?? null;
+  if (busy) return { kind: "already", text: busy.text, startedAt: busy.startedAt };
   // While the guard is read, a stop of the caller's turn stops it, as before.
   const turn = new AbortController();
   const follow = () => turn.abort(input.signal?.reason);
@@ -441,11 +574,10 @@ export async function shipFromChat(runtime: Runtime, input: { threadId: string |
     const checks = check.runsChecks !== undefined;
     // What would refuse it at once refuses it now, not later (a chat task's status read fresh, as shipTask reads it).
     service.assertShippable(await service.refreshChatTask(task.id));
-    const job = ships.begin(task, { source, background: true, threadId: task.orchestratorThreadId ?? input.threadId ?? null, approvalId: check.approvalId ?? null, cancel });
-    if (job === null) {
-      const other = ships.running(task.id)!;
-      return { kind: "already", text: ships.busyText(other), job: other };
-    }
+    // The claim, checked against every run's records at once: another ship of it anywhere starts nothing.
+    const claim = ships.begin(task, { source, background: true, threadId: task.orchestratorThreadId ?? input.threadId ?? null, approvalId: check.approvalId ?? null, cancel });
+    if ("busy" in claim) return { kind: "already", text: claim.busy.text, startedAt: claim.busy.startedAt };
+    const { job } = claim;
     // From here the ship is the plugin's: the caller's turn ends now, and stopping it no longer stops the ship.
     input.signal?.removeEventListener("abort", follow);
     const estimate = checks ? ships.estimate(task) : null;

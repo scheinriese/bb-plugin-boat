@@ -24,7 +24,7 @@ import { collectYourMove } from "../src/team/your-move.ts";
 import { yourMoveAction } from "../web/team-asks-logic.ts";
 import type { AutoShipEntry } from "../contract-auto.ts";
 import type { Runtime } from "../src/runtime.ts";
-import { ShipJobs, setShipRecoveryDelayForTests, startedText } from "../src/ship-jobs.ts";
+import { ShipJobs, startedText } from "../src/ship-jobs.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { readAutoShips } from "../src/team/your-move-sources.ts";
 import { registerTools } from "../src/tools.ts";
@@ -69,10 +69,10 @@ async function setup(t: { after(fn: () => unknown): void }) {
   });
   // What the plugin posts into chats ([boat] messages).
   const told: { threadId: string; text: string }[] = [];
-  /** The plugin's ship registry, as one run of the plugin has it (its own lifetime). */
-  const jobsFor = (lifecycle: AbortSignal) =>
+  /** The plugin's ship registry, as one run of the plugin has it (its own lifetime, and its clock: `ahead` ms ahead of now). */
+  const jobsFor = (lifecycle: AbortSignal, clock = { ahead: 0 }) =>
     new ShipJobs({
-      db: handle, lifecycle, task: (id) => store.get(id),
+      db: handle, lifecycle, task: (id) => store.get(id), now: () => Date.now() + clock.ahead,
       tell: async (threadId, text) => { told.push({ threadId, text }); },
       failed: (task, reason, by, since) => autoShip.shipFailed(task, reason, by, since),
       event: (taskId, kind, text) => { store.addEvent(taskId, kind, text); },
@@ -278,10 +278,15 @@ test("a plugin restart mid-ship reports it interrupted, ship again, instead of l
   assert.equal(e.env.boat.ships.length, 0);
   assert.equal(e.told.length, 0);
   assert.deepEqual(e.jobRows(), ["t_ship"]);
-  // The next start reports it where its outcome would have gone, and in Your move.
+  // The next start reports it where its outcome would have gone, and in Your move, once its record stopped
+  // beating (until then it could still be finishing in a reload's other half).
   const next = new AbortController();
   t.after(() => next.abort());
-  const after = e.jobsFor(next.signal);
+  const clock = { ahead: 0 };
+  const after = e.jobsFor(next.signal, clock);
+  assert.equal(await after.recover(), 0);
+  assert.deepEqual(e.jobRows(), ["t_ship"]);
+  clock.ahead = 60_000;
   assert.equal(await after.recover(), 1);
   assert.deepEqual(e.told, [{ threadId: "home-web", text: `[boat] Ship of task t_ship "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.` }]);
   const failed = readAutoShips(e.runtime).filter((entry) => entry.kind === "failed");
@@ -369,8 +374,6 @@ test("a ship on the owner's own OK in chat (no checks) goes to the background to
 });
 
 test("the plugin reports a ship its last run left unfinished when it starts, in that ship's chat and in Your move", async (t) => {
-  setShipRecoveryDelayForTests(0);
-  t.after(() => setShipRecoveryDelayForTests(5_000));
   process.env.FAKE_BOAT_STATE = join(mkdtempSync(join(tmpdir(), "boat-ship-jobs-")), "state.json");
   const { bb, harness } = await createTestHost({ pluginId: "boat", settings: { boatPath: fakeBoat, evidenceUploader: "" } });
   t.after(() => harness.lifecycle.dispose());
@@ -540,4 +543,78 @@ test("the owner's Ship click shows in Your move the same way once it lands", asy
   const rows = collectYourMove({ members: [], asks: [], autoShips: readAutoShips(e.runtime) });
   assert.deepEqual(rows.map((row) => [row.title, row.detail]), [["Shipped with your OK: Sticky header", "Pushed abcdef1 to main; you confirmed Ship in its chat"]]);
   assert.equal(yourMoveAction(rows[0]!)?.kind, "undo");
+});
+
+test("in the startup window a new ship can't take over a record the last run left: one still beating refuses it, a stale one is reported interrupted first, once", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 1);
+  const recordOf = () => e.db.prepare("SELECT instance, data FROM ship_jobs WHERE task_id = ?").get("t_ship") as { instance: string; data: string } | undefined;
+  const before = recordOf()!;
+  // The plugin restarts mid-ship: the last run's record stays, its last heartbeat a moment ago.
+  e.lifecycle.abort();
+  await until("the ship stopped", () => e.runtime.ships!.running("t_ship") === null);
+  const next = new AbortController();
+  t.after(() => next.abort());
+  const clock = { ahead: 0 };
+  const after = e.jobsFor(next.signal, clock);
+  (e.runtime as { ships: ShipJobs }).ships = after;
+  // Right after the start, before its recovery ran: the new run's registry is empty, but the record isn't.
+  // A new ship (the tool, the CLI, the owner's Ship click) is refused and the record is left as it was.
+  const refused = await e.tool("t_ship");
+  assert.match(refused, /^Not shipped: a ship of this task, started \d\d:\d\d UTC, is still on record from another run of Harbormaster \(a reload or restart\): .* Try again shortly\.$/);
+  assert.match((await e.harness.runCli(["task", "ship", "t_ship"], { threadId: "home-web" })).stdout, /^Not shipped: a ship of this task/);
+  await assert.rejects(e.harness.behavior.callRpc("requestShip", { id: "t_ship" }), /still on record from another run/);
+  assert.deepEqual(recordOf(), before);
+  assert.equal(e.now.checkRuns, 1);
+  assert.equal(after.running("t_ship"), null);
+  assert.equal(await after.recover(), 0);
+  assert.equal(e.told.length, 0);
+  // Once the record stopped beating, the next ship recovers it first (reported interrupted, once), then claims the task.
+  clock.ahead = 60_000;
+  e.open();
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  const interrupted = `[boat] Ship of task t_ship "Sticky header" was interrupted: Harbormaster restarted before it pushed anything. Ship again.`;
+  await until("the leftover was reported", () => e.told.some((entry) => entry.text === interrupted));
+  assert.notEqual(recordOf()?.instance, before.instance);
+  assert.equal(await after.recover(), 0, "nothing left to report twice");
+  await until("the new ship ended", () => after.running("t_ship") === null);
+  assert.deepEqual(e.told.map((entry) => entry.text.slice(0, 40)), [interrupted.slice(0, 40), `[boat] Shipped task t_ship "Sticky header": Shipp`.slice(0, 40)]);
+  assert.deepEqual(e.jobRows(), []);
+  assert.equal(e.env.boat.ships.length, 1);
+});
+
+test("two runs of the plugin at once (a reload's two halves) never both start a ship of the same task", async (t) => {
+  const e = await setup(t);
+  await e.autoOn();
+  await e.task();
+  e.review("t_ship", "t_rev");
+  e.hold();
+  // The first run is shipping it, and still beating.
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the checks started", () => e.now.checkRuns === 1);
+  const first = e.runtime.ships!;
+  const other = new AbortController();
+  t.after(() => other.abort());
+  const second = e.jobsFor(other.signal);
+  // The second run's claim fails at the database: the task's one record is the first run's.
+  const claim = second.begin(e.store.get("t_ship")!, { source: "chat", background: true, threadId: "home-web" });
+  assert.ok("busy" in claim);
+  assert.match(claim.busy.text, /still on record from another run/);
+  assert.equal(second.running("t_ship"), null);
+  assert.equal(await second.recover(), 0, "a record another run still beats for isn't a leftover");
+  assert.deepEqual(e.jobRows(), ["t_ship"]);
+  // When the first run's ship ends, its record goes, and the second run can ship the task.
+  e.open();
+  await until("the first ship ended", () => first.running("t_ship") === null);
+  assert.deepEqual(e.jobRows(), []);
+  const again = second.begin(e.store.get("t_ship")!, { source: "chat", background: true, threadId: "home-web" });
+  assert.ok("job" in again);
+  second.end(again.job);
+  assert.deepEqual(e.jobRows(), []);
+  assert.equal(e.told.filter((entry) => entry.text.includes("interrupted")).length, 0);
 });
