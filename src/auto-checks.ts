@@ -11,7 +11,9 @@
 // tree under it read raw and hashed against their IDs, every tracked file's
 // bytes hashed and its exec bit compared with that tree, in the checkout the
 // checks run in (VERIFY: forged objects, git's index flags, fsmonitor,
-// filters, core.fileMode and core.worktree can't hide an edit), nothing
+// filters, core.fileMode and core.worktree can't hide an edit; a file the
+// commit's own .gitattributes convert on checkout must be exactly what git's
+// checkout writes for its verified blob), nothing
 // untracked (git status), and no exclude rule or untracked .gitignore hiding
 // a file. Every git call names the checkout's
 // own git dir and work tree, with git's environment variables unset, pins
@@ -79,16 +81,16 @@ export const PINNED_GIT_CONFIG = [
 ] as const;
 
 /**
- * Run with the pinned commit, the checkout's path and the fresh index built
- * from the pin (git read-tree) as its arguments, and optionally a file to
- * write the pin's package.json to: exits 0 when the checkout the checks run
- * in is exactly that commit, else prints a kind (worktree, objects,
- * manifest, changed, submodule, excluded, ignorefile, verify) and a detail
- * on two lines and exits 1. It reads the commit and every tree under it raw
- * (git cat-file --batch) and hashes each against its ID itself: git checks
- * a commit's root tree, but not a subtree or blob it reads, so a forged
- * loose object would otherwise pass. The fresh index must hold exactly the
- * files of those verified trees. Every git call
+ * Run with the pinned commit, the checkout's path, the fresh index built
+ * from the pin (git read-tree) and the run's own folder as its arguments,
+ * and optionally a file to write the pin's package.json to: exits 0 when
+ * the checkout the checks run in is exactly that commit, else prints a kind
+ * (worktree, objects, manifest, changed, submodule, excluded, ignorefile,
+ * verify) and a detail on two lines and exits 1. It reads the commit and
+ * every tree under it raw (git cat-file --batch) and hashes each against its
+ * ID itself: git checks a commit's root tree, but not a subtree or blob it
+ * reads, so a forged loose object would otherwise pass. The fresh index must
+ * hold exactly the files of those verified trees. Every git call
  * names the checkout's own .git and work tree, and a core.worktree (or a
  * top level elsewhere) refuses, so git always describes the files the
  * checks run on. It hashes those files itself, relative to the checkout
@@ -97,18 +99,24 @@ export const PINNED_GIT_CONFIG = [
  * answer, filter or core.fileMode in the checkout's own git config can make
  * an edited file look pinned; and git reads only the fresh index, so no
  * index flag, intent-to-add entry or extension in the checkout's own index
- * hides an untracked file or .gitignore. Files git would convert on checkout
- * (eol=crlf, LFS) count as changed, and submodules aren't supported: both
- * refuse.
+ * hides an untracked file or .gitignore. A file whose bytes aren't its
+ * blob's passes only as exactly what git's own checkout writes for that blob
+ * under the commit's own .gitattributes (eol=crlf on *.bat, say): git
+ * checkout-index in a scratch repo in the run's folder, holding only blobs
+ * read raw and hashed here, with the commit's .gitattributes as its only
+ * attributes and no config of the checkout's, the sandbox user's or the
+ * system's, so no filter runs (LFS still counts as changed). Submodules
+ * aren't supported: they refuse.
  */
 const VERIFY = String.raw`
 const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const say = (kind, detail) => { process.stdout.write(kind + "\n" + String(detail).replace(/\s+/g, " ").slice(0, 300) + "\n"); process.exit(1); };
-const [pin, target, index, manifest] = process.argv.slice(1);
-if (!pin || !target || !index) say("verify", "no commit, checkout or index");
+const [pin, target, index, scratch, manifest] = process.argv.slice(1);
+if (!pin || !target || !index || !scratch) say("verify", "no commit, checkout, index or run folder");
 // Every git call names this checkout's own git dir and work tree (no GIT_* variable or core.worktree moves it) and reads the fresh index built from the pin, never the checkout's own.
 const pinned = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
 const env = { ...process.env, GIT_INDEX_FILE: index, GIT_NO_REPLACE_OBJECTS: "1" };
@@ -186,6 +194,9 @@ try {
     const tab = entry.indexOf("\t");
     if (expected.get(entry.slice(tab + 1)) !== entry.slice(0, tab)) say("objects", entry.slice(tab + 1));
   }
+  const blobHash = (body) => crypto.createHash(algorithm).update("blob " + body.length + "\0").update(body).digest("hex");
+  // Files whose bytes aren't their blob's: each must be what git's checkout writes for it (below), or it refuses.
+  const converted = [];
   for (const { mode, sha, file } of files) {
     const changed = file === "package.json" ? "manifest" : "changed";
     if (mode === "160000") say("submodule", file);
@@ -197,10 +208,56 @@ try {
     if (mode === "100755" && (stat.mode & 0o100) === 0) say(changed, file + " isn't executable");
     if (mode === "100644" && (stat.mode & 0o111) !== 0) say(changed, file + " is executable");
     const body = mode === "120000" ? fs.readlinkSync(file, { encoding: "buffer" }) : fs.readFileSync(file);
-    const hash = crypto.createHash(algorithm).update("blob " + body.length + "\0").update(body).digest("hex");
-    if (hash !== sha) say(changed, file);
+    const hash = blobHash(body);
+    if (hash !== sha) {
+      // git never converts a symlink's target.
+      if (mode === "120000") say(changed, file);
+      converted.push({ mode, sha, file, hash, changed });
+      continue;
+    }
     // The manifest the required checks come from: these bytes, just hashed against the verified tree.
     if (file === "package.json" && manifest && mode !== "120000") fs.writeFileSync(manifest, body, { flag: "wx", mode: 0o600 });
+  }
+  if (converted.length > 0) {
+    // What git's own checkout writes for each of them: git checkout-index of the verified blobs, under the commit's own
+    // .gitattributes (eol, ident, working-tree-encoding) and nothing else, in a scratch repo of the run's that git sees
+    // only through objects written here from bytes hashed against their IDs. No config of the checkout's, the sandbox
+    // user's or the system's, no template, no info/attributes, no system attributes: so no filter (LFS) ever runs there.
+    const attributes = files.filter(({ mode, file }) => (mode === "100644" || mode === "100755") && path.posix.basename(file) === ".gitattributes");
+    const written = new Map();
+    let blobs = new Map();
+    if (attributes.length > 0) {
+      const entries = [...attributes, ...converted.filter(({ file }) => !attributes.some((entry) => entry.file === file))];
+      const oids = [...new Set(entries.map(({ sha }) => sha))];
+      blobs = new Map(objects(oids).map(({ type, body }, i) => (type === "blob" ? [oids[i], body] : say("objects", oids[i] + " isn't a blob"))));
+      const dir = fs.mkdtempSync(path.join(scratch, "checkout-"));
+      try {
+        const repo = path.join(dir, "git");
+        const work = path.join(dir, "work");
+        fs.mkdirSync(work);
+        const clean = { PATH: process.env.PATH || "/usr/bin:/bin", HOME: dir, XDG_CONFIG_HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_INDEX_FILE: path.join(dir, "index") };
+        const run = (args, input) => execFileSync("git", args, { cwd: work, env: clean, input, maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "pipe"] });
+        run(["init", "--quiet", "--bare", "--template=", ...(algorithm === "sha256" ? ["--object-format=sha256"] : []), repo]);
+        fs.rmSync(path.join(repo, "info"), { recursive: true, force: true });
+        for (const [oid, body] of blobs) {
+          fs.mkdirSync(path.join(repo, "objects", oid.slice(0, 2)), { recursive: true });
+          fs.writeFileSync(path.join(repo, "objects", oid.slice(0, 2), oid.slice(2)), zlib.deflateSync(Buffer.concat([Buffer.from("blob " + body.length + "\0"), body])));
+        }
+        const scratchGit = ["--git-dir=" + repo, "--work-tree=" + work, ...pinned, "-c", "core.eol=lf"];
+        run([...scratchGit, "update-index", "-z", "--index-info"], Buffer.from(entries.map(({ mode, sha, file }) => mode + " " + sha + "\t" + file + "\u0000").join(""), "utf8"));
+        run([...scratchGit, "checkout-index", "--all", "--force"]);
+        for (const { file } of converted) {
+          try { written.set(file, blobHash(fs.readFileSync(path.join(work, file)))); } catch {}
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    // Anything else (an edit, LFS, a conversion the commit's own .gitattributes don't ask for) refuses.
+    for (const { file, hash, changed } of converted) if (written.get(file) !== hash) say(changed, file);
+    // A package.json git's checkout converted: the manifest is its blob, read raw and hashed against the verified tree.
+    const pkg = converted.find(({ file }) => file === "package.json");
+    if (pkg && manifest) fs.writeFileSync(manifest, blobs.get(pkg.sha), { flag: "wx", mode: 0o600 });
   }
   const hidden = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").toString("utf8").split("\0").find((file) => /(^|\/)\.gitignore$/.test(file));
   if (hidden !== undefined) say("ignorefile", hidden);
@@ -252,7 +309,7 @@ pinned() {
   # A fresh index from the pin: no flag, intent-to-add entry or extension in the checkout's own index counts.
   rm -f "$IDX" "$IDX.lock"
   OUT=$(G read-tree "$PIN" 2>&1) || fail ${index} index "$OUT"
-  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" "$IDX" "$@" 2>&1); then
+  if ! VERDICT=$(node -e "$VERIFY" "$PIN" "$T" "$IDX" "$TMP" "$@" 2>&1); then
     KIND=$(printf '%s\n' "$VERDICT" | head -n 1 | tr -cd 'a-z')
     fail ${index} "\${KIND:-verify}" "$(printf '%s\n' "$VERDICT" | sed -n 2p)"
   fi

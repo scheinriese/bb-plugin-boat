@@ -5,7 +5,7 @@
 // the checks it says it ran, for information only.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -523,6 +523,133 @@ test("final review: a forged subtree (git checks a commit's root tree, not the t
   const run = checksAt(forged.worker, forged.head);
   assert.match(reasonOf(run), /a git object of the approved commit doesn't match its ID .*\(tree [0-9a-f]{40} doesn't match its ID\)/);
   assert.equal(run.runs.length, 0, "nothing ran");
+});
+
+/** The pinned commit of these files as git's own checkout writes it (a clone, under `env`'s git config): what its .gitattributes convert is converted. */
+function cloned(files: Record<string, string>, env: NodeJS.ProcessEnv = ENV) {
+  const pinned = pinnedProject(files);
+  const clone = join(mkdtempSync(join(tmpdir(), "boat-clone-")), "w");
+  execFileSync("git", ["clone", "--quiet", pinned.worker, clone], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return { worker: clone, head: pinned.head };
+}
+const checksWith = (path: string, head: string, env: NodeJS.ProcessEnv) => {
+  const targets = [{ path, head }];
+  const result = spawnSync("bash", ["-c", checksScript(targets)], { env, encoding: "utf8" });
+  return parseCheckRun(result.stdout, targets, result.status);
+};
+/** A home whose ~/.gitconfig is `config`: the sandbox user's own git settings. */
+function home(config: string) {
+  const dir = mkdtempSync(join(tmpdir(), "boat-home-"));
+  writeFileSync(join(dir, ".gitconfig"), config);
+  return { ...ENV, HOME: dir };
+}
+const BAT = "@echo off\nrem the build wrapper\n";
+const EOL = { ".gitattributes": "* text=auto eol=lf\n\n*.bat  text eol=crlf\n", "package.json": JSON.stringify({ scripts: { test: PASS } }), "android/gradlew.bat": BAT };
+
+test("auto-ship repro: a file git's own checkout converts under the commit's .gitattributes (eol=crlf on *.bat) passes; a real edit to it still fails", () => {
+  // The repro: git's checkout writes the .bat file with CRLF, so its bytes aren't its blob's.
+  const repro = cloned(EOL);
+  const bat = join(repro.worker, "android/gradlew.bat");
+  assert.equal(readFileSync(bat, "utf8"), BAT.replaceAll("\n", "\r\n"));
+  assert.notEqual(git(repro.worker, "hash-object", "--no-filters", "android/gradlew.bat"), git(repro.worker, "rev-parse", "HEAD:android/gradlew.bat"));
+  const run = checksAt(repro.worker, repro.head);
+  assert.equal(run.ok, true, reasonOf(run));
+  assert.deepEqual(checkStates(run.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "none" }, { name: "build", state: "none" }]);
+  // A real edit to that file, with the line endings git would write, still fails, and so does one hidden from git status.
+  writeFileSync(bat, "@echo off\r\nrem another wrapper\r\n");
+  assert.match(reasonOf(checksAt(repro.worker, repro.head)), /a tracked file isn't the approved commit's .*\(android\/gradlew\.bat\)/);
+  git(repro.worker, "update-index", "--assume-unchanged", "android/gradlew.bat");
+  const hidden = checksAt(repro.worker, repro.head);
+  assert.match(reasonOf(hidden), /\(android\/gradlew\.bat\)/);
+  assert.equal(hidden.runs.length, 0, "nothing ran");
+  // One more byte: a trailing line git's checkout doesn't write.
+  const extra = cloned(EOL);
+  writeFileSync(join(extra.worker, "android/gradlew.bat"), `${BAT.replaceAll("\n", "\r\n")}\r\n`);
+  assert.match(reasonOf(checksAt(extra.worker, extra.head)), /\(android\/gradlew\.bat\)/);
+  // The blob's own bytes (written before the rule existed, say) are the commit's too.
+  const raw = cloned(EOL);
+  writeFileSync(join(raw.worker, "android/gradlew.bat"), BAT);
+  assert.equal(checksAt(raw.worker, raw.head).ok, true);
+  // CRLF where the commit's .gitattributes say LF (eol=lf on everything else) is a change.
+  const crlf = cloned({ ...EOL, "lib/value.js": "module.exports = 1;\n" });
+  writeFileSync(join(crlf.worker, "lib/value.js"), "module.exports = 1;\r\n");
+  assert.match(reasonOf(checksAt(crlf.worker, crlf.head)), /\(lib\/value\.js\)/);
+});
+
+test("a conversion the commit's own .gitattributes don't ask for never passes: the checkout's info/attributes, the sandbox user's autocrlf, a smudge filter in their git config", () => {
+  const SOURCE = { "package.json": JSON.stringify({ scripts: { test: "node -e \"process.exit(require('./lib/value.js') ? 0 : 1)\"" } }), "lib/value.js": "module.exports = false;\n" };
+  // The checkout's own .git/info/attributes, then the file checked out again: CRLF the commit never asked for.
+  const info = cloned({ ...SOURCE, ".gitattributes": "*.bat text eol=crlf\n" });
+  writeFileSync(join(info.worker, ".git/info/attributes"), "*.js text eol=crlf\n");
+  rmSync(join(info.worker, "lib/value.js"));
+  git(info.worker, "checkout", "--", "lib/value.js");
+  assert.equal(readFileSync(join(info.worker, "lib/value.js"), "utf8"), "module.exports = false;\r\n");
+  assert.match(reasonOf(checksAt(info.worker, info.head)), /a tracked file isn't the approved commit's .*\(lib\/value\.js\)/);
+  // core.autocrlf in the sandbox user's own git config, at checkout and during the run: every text file is CRLF,
+  // the commit's own .gitattributes first.
+  const autocrlf = home("[core]\n\tautocrlf = true\n");
+  const converted = cloned({ ...SOURCE, ".gitattributes": "*.bat text eol=crlf\n" }, autocrlf);
+  assert.equal(readFileSync(join(converted.worker, "lib/value.js"), "utf8"), "module.exports = false;\r\n");
+  const crlf = checksWith(converted.worker, converted.head, autocrlf);
+  assert.match(reasonOf(crlf), /a tracked file isn't the approved commit's .*\(\.gitattributes\)/);
+  assert.equal(crlf.runs.length, 0, "nothing ran");
+  // The repro of a filter: the commit names one, the sandbox user's git config defines it, and its smudge turns the
+  // pinned false into true; its clean turns it back, so git status sees the commit. The plugin never runs it.
+  const flip = home('[filter "flip"]\n\tsmudge = sed s/false/true/\n\tclean = sed s/true/false/\n');
+  const filtered = cloned({ ...SOURCE, ".gitattributes": "lib/value.js filter=flip\n" }, flip);
+  assert.equal(readFileSync(join(filtered.worker, "lib/value.js"), "utf8"), "module.exports = true;\n");
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: filtered.worker, env: flip, encoding: "utf8" }), "", "git status sees the pinned commit");
+  const run = checksWith(filtered.worker, filtered.head, flip);
+  assert.match(reasonOf(run), /a tracked file isn't the approved commit's .*\(lib\/value\.js\)/);
+  assert.equal(run.runs.length, 0, "nothing ran");
+  // Without the filter's smudge, the honest commit fails its test as it should.
+  const honest = cloned({ ...SOURCE, ".gitattributes": "lib/value.js filter=flip\n" });
+  assert.match(reasonOf(checksAt(honest.worker, honest.head)), /the checks the plugin ran failed: test exited 1/);
+});
+
+test("a converted file's blob and the commit's .gitattributes are read raw and hashed: forged loose objects refuse, an edited .gitattributes is a change", () => {
+  // The converted file's blob, forged (its CRLF checkout written to match): refused, never compared on git's word.
+  const forged = cloned(EOL);
+  const blob = git(forged.worker, "rev-parse", "HEAD:android/gradlew.bat");
+  forge(forged.worker, blob, "blob", "@echo off\nrem forged\n");
+  writeFileSync(join(forged.worker, "android/gradlew.bat"), "@echo off\r\nrem forged\r\n");
+  git(forged.worker, "update-index", "--assume-unchanged", "android/gradlew.bat");
+  assert.match(reasonOf(checksAt(forged.worker, forged.head)), /a git object of the approved commit doesn't match its ID .*\(blob [0-9a-f]{40} doesn't match its ID\)/);
+  // The commit's .gitattributes blob, forged to convert a file the commit doesn't: refused the same way.
+  const rules = cloned({ ...EOL, "lib/value.js": "module.exports = 1;\n" });
+  forge(rules.worker, git(rules.worker, "rev-parse", "HEAD:.gitattributes"), "blob", "* text=auto eol=crlf\n");
+  writeFileSync(join(rules.worker, "lib/value.js"), "module.exports = 1;\r\n");
+  assert.match(reasonOf(checksAt(rules.worker, rules.head)), /doesn't match its ID/);
+  // The working tree's .gitattributes edited (hidden from git status): a change, whatever it says.
+  const edited = cloned({ ...EOL, "lib/value.js": "module.exports = 1;\n" });
+  writeFileSync(join(edited.worker, ".gitattributes"), "* text=auto eol=crlf\n");
+  writeFileSync(join(edited.worker, "lib/value.js"), "module.exports = 1;\r\n");
+  git(edited.worker, "update-index", "--assume-unchanged", ".gitattributes");
+  assert.match(reasonOf(checksAt(edited.worker, edited.head)), /a tracked file isn't the approved commit's .*\((\.gitattributes|lib\/value\.js)\)/);
+});
+
+test("git's own checkout under the commit's .gitattributes: a converted package.json still decides the required checks, ident expands, a sha256 repo converts too", () => {
+  // package.json itself checked out with CRLF: the required checks come from its verified blob, and they run.
+  const manifest = cloned({ ".gitattributes": "package.json text eol=crlf\n*.txt ident\n", "package.json": JSON.stringify({ scripts: { test: PASS, ...FAILING } }, null, 2), "notes.txt": "$Id$\n" });
+  assert.match(readFileSync(join(manifest.worker, "package.json"), "utf8"), /\r\n/);
+  assert.match(readFileSync(join(manifest.worker, "notes.txt"), "utf8"), /^\$Id: [0-9a-f]{40} \$\n$/);
+  const run = checksAt(manifest.worker, manifest.head);
+  assert.match(reasonOf(run), /the checks the plugin ran failed: typecheck exited 2, build exited 4/);
+  assert.deepEqual(checkStates(run.runs), [{ name: "test", state: "pass (exit 0)" }, { name: "typecheck", state: "fail (exit 2)" }, { name: "build", state: "fail (exit 4)" }]);
+  // sha256: the scratch repo uses the checkout's object format.
+  const source = join(mkdtempSync(join(tmpdir(), "boat-sha256-")), "w");
+  git(tmpdir(), "init", "--quiet", "--object-format=sha256", source);
+  for (const [name, content] of Object.entries(EOL)) {
+    mkdirSync(join(source, name, ".."), { recursive: true });
+    writeFileSync(join(source, name), content);
+  }
+  git(source, "add", ".");
+  git(source, "commit", "--quiet", "-m", "Pinned");
+  const wide = join(mkdtempSync(join(tmpdir(), "boat-sha256-")), "w");
+  git(tmpdir(), "clone", "--quiet", source, wide);
+  assert.match(readFileSync(join(wide, "android/gradlew.bat"), "utf8"), /\r\n/);
+  const wideRun = checksAt(wide, git(wide, "rev-parse", "HEAD"));
+  assert.equal(wideRun.ok, true, reasonOf(wideRun));
 });
 
 test("strict heads: the same commits on the same branch and the same base", () => {
