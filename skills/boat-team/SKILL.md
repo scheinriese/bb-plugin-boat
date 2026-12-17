@@ -114,6 +114,11 @@ what it approves.
   - `action: "auto-ship-on"` with `targets` (project names) or `all: true`
     for "Turn on auto-ship for all projects"; `auto-ship-off` needs no
     words.
+  - `action: "checks"` with `targets` (the one project) for "Approve checks
+    for Web app": it applies exactly the checks proposed for that project
+    (`bb boat project set <id> --check name=command`), as they were when the
+    owner wrote. You're told of each proposal here, with its commands: show
+    them to the owner, and never approve them without their own words.
   Never use it to throw work away: `action: "discard"` is refused. Tell the
   owner to discard in the task's lead chat or with Close on the overview.
   Never call it for a question, a maybe, a negation, a quoted or forwarded

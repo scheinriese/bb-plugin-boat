@@ -18,22 +18,36 @@
 - **A check run counts only if it ends on its own.** The run must end with
   its marker and exit 0, so lines a check's process writes into the run's
   output before killing it no longer pass a ship.
-- **A project's own checks.** When package.json's scripts aren't a
-  project's real gates (a full build that can't run in a sandbox, tests
-  that need other tooling), set the checks yourself, from your terminal:
+- **A project's own checks, proposed by anyone, applied only by you.**
+  When package.json's scripts aren't a project's real gates (a full build
+  that can't run in a sandbox, tests that need other tooling), a project
+  can have checks of its own: ships the plugin checks itself then run
+  exactly those, in order, with bash in the approved checkout, after the
+  same checks of the checkout as before and with the same limits (20
+  minutes each; the run has 20 minutes per check and 5 more). Projects
+  without them are unchanged. Anyone proposes them, an agent included:
   `bb boat project set <id> --check unit="pnpm test:unit" --check
-  lint="pnpm lint"`. Ships the plugin checks itself then run exactly those,
-  in order, with bash in the approved checkout, after the same checks of
-  the checkout as before and with the same limits (20 minutes each; the
-  run has 20 minutes per check and 5 more). `--check none` goes back to
-  package.json's; projects without them are unchanged. `bb boat project
-  list` shows them, and a backup carries them. Only you set them: an
-  agent's chat is refused, the settings page and agent tools can't, auto-ship
-  covers exactly the checks it was turned on with (a change turns it off
-  and tells you, and words written before it don't turn it on), an OK in
-  the chief's chat covers the checks of every project on that base as they
-  were when you wrote, and every change, a removal included, sends "Checks
-  changed for <project>" with the commands.
+  lint="pnpm lint"` (`--check none`: back to package.json's). Nothing
+  changes until you approve that exact proposal, with its commands in front
+  of you in Your move, the tray of the chief's chat, a message there and a
+  notice on your devices: **Approve checks** (it applies after 30 seconds,
+  with **Cancel**), or tell the chief "Approve checks for <project>" (at
+  once). A new proposal replaces the one waiting, so an approval of the
+  old one never applies it. From your phone, no terminal needed. `bb boat
+  project list` shows the checks in effect. Auto-ship covers exactly the
+  checks it was turned on with (a change turns it off and tells you, and
+  words written before it don't turn it on), and every change, a removal
+  included, sends "Checks changed for <project>" with the commands.
+- **An OK in the chief's chat to ship a task is bound to its checks.** It
+  carries a hash of the checks the ship runs (every project's on that base,
+  as they were when you wrote), and the plugin compares it after every step
+  it waits on, the check run included, and last right before the push, in
+  the step that uses your OK. A change of the checks in between refuses the
+  ship and spends nothing; before, a change during the run still used it.
+- **No import sets a project's checks.** A backup lists them, but an
+  import, from bb's CLI or the settings page (which any bb client can
+  call), keeps the project's own and says "Checks not restored"; propose
+  them again and approve them.
 - **Manage tasks from this chat** replaces Coordinate from this chat. The
   strip under the composer ("Coordinate their work from here?") is gone: a
   chat that started two or more tasks now ends its task strip with **Manage

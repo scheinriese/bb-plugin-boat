@@ -240,35 +240,48 @@ base branch.
 
 **A project's own checks.** Where package.json's scripts aren't the right
 gates (a repo whose real checks need other tooling, or whose full build
-can't run in a sandbox), you can give the project checks of its own, from
-your own terminal: `bb boat project set <id> --check unit="pnpm test:unit"
---check lint="pnpm lint"` (repeat it, in order; `--check none` goes back to
-package.json's). Ships the plugin checks itself then run exactly those,
-each with bash in the approved checkout (in each repo's, for a task across
-several), every one of them, in order, after
-the same verification as above and with the same limits and output;
-package.json isn't read. They're yours alone to set:
+can't run in a sandbox), a project can have checks of its own. Ships the
+plugin checks itself then run exactly those, each with bash in the approved
+checkout (in each repo's, for a task across several), every one of them, in
+order, after the same verification as above and with the same limits and
+output; package.json isn't read. Anyone may propose them, an agent
+included: `bb boat project set <id> --check unit="pnpm test:unit" --check
+lint="pnpm lint"` (in order; `--check none` proposes going back to
+package.json's). Only you apply them:
 
-- No project input carries them: the settings page, `saveProject`, agent
-  tools and Team can't set or change them. Removing a project removes
-  them, and one added again under its id is a new project. The CLI refuses
-  `--check`, and a config import that would change them, when bb says the
-  call came from an agent's chat. That's a guard, not a boundary: bb
-  forwards which chat a CLI call came from, and an agent able to run bb's
-  CLI outside its chat, or to call the plugin's `importConfig` handler
-  (which restores your backups), could still change them, or remove the
-  project and add it again. What holds is this:
+- A proposal changes nothing by itself. It waits, with its exact commands
+  and what they replace, in Your move and in the tray of the chief's chat,
+  the chief's chat gets a message with them, and your devices get a notice.
+  It applies only when you approve exactly that proposal (its id and a hash
+  of its project and commands): **Approve checks** on it, which applies
+  after a 30-second hold with **Cancel** and a notice on your devices,
+  always; or your own message in the chief's chat, "Approve checks for
+  <project>", which applies at once, and only to a proposal made before you
+  wrote. A new proposal for the project replaces the one waiting, so an
+  approval of the old one never applies the new one.
+- Nothing else sets them: no project input carries them (the settings page,
+  `saveProject`, agent tools and Team can't), and no import does, from bb's
+  CLI or the settings page's `importConfig`: a backup lists them, the
+  import keeps the project's own, and says so. Removing a project removes
+  them, and one added again under its id is a new project.
+- **Approve checks** reaches the plugin through a UI handler, and bb can't
+  tell its app from a client using its CLI, so an agent with bb's CLI
+  could approve its own proposal, as it could press Ship (above). That's
+  what the hold and the notice are for, and what binds whatever happens:
 - Auto-ship covers exactly the checks it was turned on with ("Auto-ship
   turned on" says which, with their commands), and your words turn it on
   only if you wrote them after the project was added and its checks last
   changed. A change turns it off at once, stops a ship on its way, and
   sends "Auto-ship turned off for <project>" with every reason; only your
   new words turn it on again.
-- Your OK in the chief's chat runs the checks of every project on the base
-  branch the ship lands on (its own project's included) as they were when
-  you wrote. If one of them changed after that, a project there was added
-  after or the task's project is gone, or projects there have different
-  checks, that ship refuses and you OK it again.
+- Your OK in the chief's chat to ship a task is bound to a hash of the
+  checks it runs: those of every project on the base branch the ship lands
+  on (its own project's included), as they were when you wrote. The plugin
+  compares that hash after every step it waits on, the check run included,
+  and last right before the push, in the same step that uses your OK. If
+  the checks changed, a project there was added after you wrote or the
+  task's project is gone, or projects there have different checks, the
+  ship refuses, nothing is spent, and you OK it again.
 - Every change, a removal included, sends "Checks changed for <project>"
   with the checks and their commands, always.
 

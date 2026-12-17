@@ -1686,41 +1686,63 @@ orchestrator chat:
   are (the CLI itself exits 0). `parseChecks` takes the run only with its
   end marker and exit code 0, so lines a check's process writes into the
   run's output (`/proc/<pid>/fd/1`) before killing it never pass.
-- **A project's own checks.** The owner can give a project checks of its
-  own (`projectChecksSchema`: up to 8, each a name of letters, digits,
-  dots, dashes and underscores and a one-line command, in order). The run
-  then executes exactly those instead of package.json's: each one with
-  `bash -c <command>` (shell-quoted) in the checkout (each repo's, for a
-  task across several), after `pinned` like
-  any check and with the same limit and output; the script prints their
-  names as `BOAT_CHECK_REQUIRED`, and `parseChecks`, given the same list,
-  accepts only that list in that order, one result each and never "none";
-  package.json isn't read and npm isn't needed. Without them the script is
-  what it was. Only the owner's paths set them: no project input schema
-  (the server's or the contract's) has the field, so `saveProject`, agent
-  tools, the settings form and Team can't; `ProjectStore.save(input,
-  { checks })` takes them as a separate argument, passed only by `bb boat
-  project add|set --check name=command` (`--check none` clears them) and a
-  config import (a backup carries them; absent means none). Both refuse
-  with `owner_only` when bb says the CLI call came from an agent's chat
-  (`ctx.threadId`), a dry run excepted. That's a guard: an agent with bb's
-  CLI could call outside its chat, call `importConfig`, or remove the
-  project and add it again. What binds is: the policy records the checks it
+- **A project's own checks.** A project can have checks of its own
+  (`projectChecksSchema`: up to 8, each a name of letters, digits, dots,
+  dashes and underscores and a one-line command, in order). The run then
+  executes exactly those instead of package.json's: each one with `bash -c
+  <command>` (shell-quoted) in the checkout (each repo's, for a task across
+  several), after `pinned` like any check and with the same limit and
+  output; the script prints their names as `BOAT_CHECK_REQUIRED`, and
+  `parseChecks`, given the same list, accepts only that list in that order,
+  one result each and never "none"; package.json isn't read and npm isn't
+  needed. Without them the script is what it was.
+
+  **Proposed by anyone, applied only by the owner**
+  (`src/check-proposals.ts`). `bb boat project add|set --check
+  name=command` (`--check none`: back to package.json's), from a terminal
+  or an agent's chat alike, only proposes: `CheckProposals.propose` stores
+  one proposal per project (`auto_ship_state` `checks-proposal:<project>`:
+  an id, the checks, `hash` = sha256 of the project id and the checks, and
+  when), replacing the one waiting, and tells the owner with the exact
+  commands: Your move (`kind: "checks"`), the tray above the chief's
+  composer (`TeamState.checkProposals`), a `[boat]` message in the chief's
+  current home chat, and a push notice. Nothing changes until the owner
+  approves exactly that proposal, with a consent minted for `{kind:
+  "checks", projectId, proposalId, hash}`:
+  - a tap, **Approve checks** (`approveChecks`, a UI handler through
+    `ownerHandler`): `CheckProposals.hold` checks the consent and the
+    proposal, then applies it after 30 seconds unless **Cancel**
+    (`cancelChecks`, anyone), a new proposal or **Not now**
+    (`declineChecks`, anyone) comes first; the owner's devices hear of it at
+    once, always ("Checks for <project> apply in 30 s"). The hold lives in
+    memory: a restart drops it, and the proposal stays waiting. Any bb
+    client can call a UI handler (§5.11), so this is the Team grant's hold
+    and notice again;
+  - the owner's words in the chief's chat, "Approve checks for <project>"
+    (`team_owner_approve`, `action: "checks"`, §5.13), for a proposal made
+    before they wrote: applied at once, after the final gate, with nothing
+    awaited between.
+  `CheckProposals.approve` is the only caller of `ProjectStore.save(input,
+  { checks })`, and refuses a proposal that's gone or hashes differently.
+  No project input schema (the server's or the contract's) has the field,
+  so `saveProject`, agent tools, the settings form and Team can't set them,
+  and no config import does (a backup lists them; the import keeps the
+  project's own and says "Checks not restored"). A structural test keeps it
+  so. What binds whatever reaches the tap: the policy records the checks it
   was turned on with and a change revokes it (Scope, above; the reason names
   every change), and its ships run the policy's `checks`; `enableFromChat`
   refuses words written before the project was added or its checks last
-  changed (`createdAt`, `checksAt`), from either chat; a ship the owner
-  OK'd in the chief's chat (§5.13) runs the checks of every project on the
-  repos and base branches it lands on, its own project's included, only if
-  each of those existed and had its checks before the owner wrote
-  (`createdAt`, `checksAt` before the approval's `writtenAt`) and they all
-  agree, else refuses ("…'s checks changed after the owner's OK in the
-  chief's chat", "… land on the same base branch with different checks");
-  and every change, a removal included, sends "Checks changed for
-  <project>" with the checks and their commands
-  (`ProjectStore.onChecksChanged`), always; "Auto-ship turned on" says
-  which checks too. A structural test keeps no project input schema naming them and
-  only the CLI and the config import passing them to `save`.
+  changed (`createdAt`, `checksAt`), from either chat; a ship the owner OKs
+  in the chief's chat (§5.13) is bound to `checksHash` of the checks of
+  every project on the repos and base branches it lands on, its own
+  project's included, as they were when the owner wrote (each existed and
+  had its checks before, `createdAt` and `checksAt`, and they all agree,
+  else it isn't covered), and `approvedShip` compares that hash in
+  `still()` (after every await), right after the run, and in the last word
+  right before the push, in the step that spends the approval; and every
+  change, a removal included, sends "Checks changed for <project>" with the
+  checks and their commands (`ProjectStore.onChecksChanged`), always;
+  "Auto-ship turned on" says which checks too.
 - **Then it holds 30 seconds**, shown in Delivery ("Shipping in N s"), and
   checks the review and heads again.
 - **The push is pinned** (`ShipTarget.expect`): the sandbox fetches, and
@@ -1937,6 +1959,7 @@ and a Cancel in its hold is a stop the message predates.
 | "Approve k_…", "Answer k_… with <option>" | `action: answer, ask_id` (`option`) | The ask is answered with the owner's words as both tap and confirm (`owner words`), and its assignment carries on; a scoped one gets a grant carrying the record. A ship ask for one task ships it as above and gets no grant; one for several tasks is approved by naming them, which also answers it |
 | "Discard t_…" | `action: discard` | Refused, before any words are read: throwing work away isn't approved in the chief's chat. The owner does it in the task's lead chat or with Close on the overview |
 | "Turn on auto-ship for all projects" (or a named project) | `action: auto-ship-on` | As in the orchestrator chat (§5.12): the 30-second hold, the notice, Cancel, Undo, a new message after the last Pause; each message counts once per project. The words cover the projects as they were when written: not one added or changed (its repos re-pointed, say) since |
+| "Approve checks for <project>" | `action: checks, targets: [project]` | Applies exactly the checks proposed for that project (§5.12), as they were when the owner wrote: a proposal made or replaced after their message isn't covered. At once, after the final gate; the project's other bindings follow (auto-ship off until new words) |
 | (anything) | `action: auto-ship-off` | Off needs no words: it's stricter |
 
 **A ship or merge under it** is an automatic ship's guard with the owner's
@@ -1946,9 +1969,11 @@ live, the task's latest approving independent review is the one it names,
 the head and fetched base are the ones that review recorded, and the checks
 the plugin runs at that head pass (GitHub's on a pull request's head).
 Those are the own checks of every project on the base branches it lands on
-as they were when the owner wrote (§5.12): if one changed after
-(`checksAt`), one was added after or the task's project is gone, or they
-differ, the ship refuses before any check runs, and the owner OKs it again.
+as they were when the owner wrote (§5.12), and the approval's subject
+carries their hash (`checks`): if one changed after (`checksAt`), one was
+added after or the task's project is gone, they differ, or they no longer
+hash the same, the ship refuses, at any step up to the last word right
+before the push, spends nothing, and the owner OKs it again.
 The push is pinned to that head, and the approval is spent in its last
 word, right before the push or merge, through the final gate (below). A
 pause while the checks run stops it and retires the approval: nothing is
