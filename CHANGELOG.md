@@ -10,6 +10,8 @@
   rebase, or heads it can't read, shows "Changed since the last review".
   While the turn runs, nothing ships on the approval, and a ship already on
   its way (in its checks or hold) stops if a turn starts before its push.
+  A task chat's ship pushes only after a fresh reading that the chat is
+  idle; one it can't read stops the ship and uses nothing.
   `boat_ship` still refuses a head that isn't the approved one.
 - **A ship renews an expired sandbox GitHub login.** boat.dev puts a fresh
   login into a sandbox only at a start or resume, and `boat env upgrade`

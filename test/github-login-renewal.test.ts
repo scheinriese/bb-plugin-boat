@@ -325,6 +325,33 @@ async function finishedChatTask() {
   return { env, task, threadId };
 }
 
+test("a task chat that can't be read right before the push stops the ship, even while a turn runs there; a later ship goes once it reads idle", async () => {
+  const { env, task, threadId } = await finishedChatTask();
+  const state = env.chat.state.bind(env.chat);
+  await assert.rejects(
+    env.service.shipTask(task.id, {
+      approval: "test",
+      // The user writes in the worker chat, and bb doesn't answer the chat read.
+      beforeShip: async () => {
+        env.chat.states.get(threadId)!.status = "active";
+        env.chat.state = async () => { throw new Error("bb: connection reset"); };
+        return {};
+      },
+    }),
+    (error: unknown) =>
+      error instanceof TaskError && error.code === "ship_check_failed" && new RegExp(`couldn't read task ${task.id}'s chat right before the push, so it can't tell that no turn runs there, and nothing was pushed`).test(error.message),
+  );
+  assert.equal(env.boat.ships.length, 0);
+  // bb answers again; the turn ends: the next ship goes.
+  env.chat.state = state;
+  env.chat.finish(threadId, REPORT);
+  await env.service.sweep();
+  assert.equal(env.store.get(task.id)!.status, "idle");
+  const shipped = await env.service.shipTask(task.id, { approval: "test", keepOpen: true });
+  assert.equal(shipped.shipped.length, 1);
+  assert.equal(env.boat.ships.length, 1);
+});
+
 test("a build that starts during the disk trim keeps the sandbox up: the processes are read after the trim, right before the stop", async () => {
   const { env, task, sandboxId, lifecycle } = await finishedTask();
   const order: string[] = [];

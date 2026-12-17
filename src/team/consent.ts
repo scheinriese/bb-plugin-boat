@@ -509,7 +509,9 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
         live: () => {
           engine.store.transaction(() => {
             if (!engine.holding(ask.id, until)) throw cancelled();
-            recheck();
+            // The head this use may ship, again: a review approval that a turn put on hold, or a newer review, spends nothing.
+            const last = approvedHeads(runtime.service.store, recheck(), task.id);
+            if (!last.ok || !sameHeads(approved.heads, last.heads)) throw new TaskError(`Not shipped: ${last.ok ? "the approved commits changed" : last.reason}. The grant's use wasn't spent.`, "approval_required", scopedAskHint(member, task));
             engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
           });
           spent = true;

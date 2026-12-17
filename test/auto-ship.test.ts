@@ -356,6 +356,20 @@ test("a follow-up that starts while auto-ship's checks run, or in its hold, stop
   }
 });
 
+test("auto-ship's last word reads the review approval again: a newer review that lands during the last head read stops the push", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  await e.task();
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  // The head reads: before the checks, then after the hold. The second one is the last await before the push.
+  e.now.onHeadRead = (n) => {
+    if (n === 2) e.store.addEvent("t_ship", "review", "Review t_rev2: request-changes");
+  };
+  await assert.rejects(e.ship("t_ship"), /the task's latest independent review hasn't approved it, and nothing was pushed/);
+  assert.equal(e.env.boat.ships.length, 0);
+  assert.equal(e.now.headReads, 2);
+});
+
 test("a turn whose head moved while a ship waited keeps the approval away after it ends", async (t) => {
   const e = await setup(t);
   await e.enable();

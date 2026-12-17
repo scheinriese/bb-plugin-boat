@@ -267,6 +267,25 @@ test("a ship's hold ends: the head is read again, then the use is spent", async 
   await assert.rejects(e.rpc("cancelHeldSend", { askId: ask.id, revision: e.engine.store.get("ask", ask.id).revision }), /already started or changed/);
 });
 
+test("a standing grant's last word reads the review approval again: one a newer review replaced during the hold spends nothing", async (t) => {
+  const e = await setup(t);
+  setEffectHoldForTests(300);
+  t.after(() => setEffectHoldForTests(25));
+  await insertShipTask(e.env, "t_one", "home-web", "Sticky header");
+  await insertShipTask(e.env, "t_two", "home-web", "Footer links");
+  e.env.store.addEvent("t_one", "review-head", JSON.stringify({ reviewId: "t_rev1", heads: [{ path: PATH, head: HEAD_A, base: "c".repeat(40), branch: "boat/sticky-header", commits: 2 }], reason: null }));
+  e.env.store.addEvent("t_one", "review", "Review t_rev1: approve");
+  const ask = await e.create(["t_one", "t_two"], 2);
+  await e.tray(ask.id);
+  const shipping = e.ship("t_one");
+  shipping.catch(() => undefined);
+  await until(() => !!e.engine.store.get("ask", ask.id).after.heldUntil);
+  // During the hold, with the same head: a newer review asks for changes.
+  e.env.store.addEvent("t_one", "review", "Review t_rev2: request-changes");
+  await assert.rejects(shipping, /the task's latest independent review hasn't approved it\. The grant's use wasn't spent/);
+  assert.equal(e.grantOf(ask.id).usesLeft, 2);
+});
+
 test("a ship or merge hold left from before a reload ends; a held send's stays", async (t) => {
   const e = await setup(t);
   await insertShipTask(e.env, "t_sticky", "home-web");

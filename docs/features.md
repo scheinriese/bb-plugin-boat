@@ -656,8 +656,9 @@ commits can't be read when it ends, shows "Changed since the last review".
 While a turn runs (a follow-up, someone writing in the worker chat), the
 approval can't be used: nothing ships on it until the turn ends with the
 approved commits unchanged. A ship already on its way stops if a turn
-starts before its push. Every ship still checks the head right before its
-push.
+starts before its push, and a task chat's ship pushes only after a fresh
+reading that its chat is idle. Every ship still checks the head right
+before its push.
 
 A running chat-backed review nests under the task it reviews. After a
 verdict lands, that review chat is archived and its result stays in the

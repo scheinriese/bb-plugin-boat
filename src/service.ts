@@ -87,7 +87,7 @@ import {
   type Tier,
   type TierMap,
 } from "./tiers.ts";
-import { CHAT_PROVIDER, PERSONAL_PROJECT, type ChatRunner, type ChatSpawn, type ChatWhere, type ComposerRequest } from "./chat.ts";
+import { CHAT_PROVIDER, PERSONAL_PROJECT, type ChatRunner, type ChatSpawn, type ChatState, type ChatWhere, type ComposerRequest } from "./chat.ts";
 import { NO_PROJECT_SOURCE, type OwnProjectSource } from "./project-sources.ts";
 import type { WorkspaceInfo } from "./briefs.ts";
 import type { AgentQuota, QuotaReader } from "./quota.ts";
@@ -707,6 +707,11 @@ function loginLeft(login: { valid: boolean | null }, expiresAt: string | null): 
   if (login.valid === false) return 0;
   const at = expiresAt === null ? Number.NaN : Date.parse(expiresAt);
   return Number.isFinite(at) ? at - Date.now() : Number.POSITIVE_INFINITY;
+}
+
+/** A task chat at work: a turn, queued messages (a follow-up, a provider retry), background agents or bb workflows. */
+function chatBusy(state: ChatState): boolean {
+  return (state.status !== "idle" && state.status !== "error") || state.queued > 0 || state.backgroundAgents > 0 || (state.workflows ?? 0) > 0;
 }
 
 /** "14:05" for an ISO time, in UTC. */
@@ -5830,6 +5835,34 @@ export class BoatService {
     this.sizes.assertNotResizing(task, "ship"); // sizes
   }
 
+  /**
+   * A task chat's ship, right before its push: a fresh reading of the chat
+   * must say it's idle. A reading that fails or says nothing refuses the
+   * ship (nothing is spent: the approval's last word comes after this, so a
+   * later ship can go). A chat at work is recorded as the turn it is (its
+   * approval on hold) and refuses too. Not syncChat: that one counts a failed
+   * reading as nothing new.
+   */
+  private async assertChatIdle(task: Task, signal?: AbortSignal): Promise<void> {
+    const current = this.store.get(task.id) ?? task;
+    if (current.runner !== "chat") return;
+    const state = current.threadId === null || this.hooks.chat === undefined ? null : await this.hooks.chat.state(current.threadId).catch(() => null);
+    signal?.throwIfAborted();
+    if (state !== null && !state.archived && !chatBusy(state)) return;
+    if (state !== null && current.threadId !== null) {
+      // At work (or archived): record what the chat shows, as the sweep would.
+      if (await this.syncChat(current, Date.now()).catch(() => false)) this.hooks.changed([task.id]);
+      this.assertSameTurn(task, "right before the push");
+    }
+    throw new TaskError(
+      state === null
+        ? `Not shipped: Harbormaster couldn't read task ${task.id}'s chat right before the push, so it can't tell that no turn runs there, and nothing was pushed.`
+        : `Not shipped: task ${task.id}'s chat ${state.archived ? "was closed" : "is at work"} right before the push, and nothing was pushed.`,
+      state === null ? "ship_check_failed" : "task_running",
+      state === null ? "Ship it again in a moment: its approval wasn't used." : "Ship it again once the chat's turn has ended: its approval counts again only if the turn left the approved commits as they were.",
+    );
+  }
+
   /** Start a ship's stopped sandbox: a task chat's machine through bb (its retry plan kept), else a paced resume. */
   private async wakeForShip(sandboxId: string, signal?: AbortSignal): Promise<void> {
     const hostId = this.hooks.chat === undefined ? null : this.store.hostForSandbox(sandboxId);
@@ -5866,11 +5899,12 @@ export class BoatService {
       // before any irreversible push. A rejected guard leaves the work intact.
       const checked = await options.beforeShip?.(this.store.get(task.id) ?? task, this.shipTargets(task));
       this.assertSameTurn(task, "while the ship was checked");
-      // Someone writing in a task chat shows as a turn only once the chat is read: read it now.
-      const chatTask = this.store.get(task.id);
-      if (chatTask !== null && chatTask.runner === "chat" && chatTask.threadId !== null && this.hooks.chat !== undefined && (await this.syncChat(chatTask, Date.now()))) this.hooks.changed([task.id]);
-      // Nothing awaited from here to the push.
+      // Someone writing in a task chat shows as a turn only once the chat is read: read it now, and push only on a reading that it's idle.
+      await this.assertChatIdle(task, options.signal);
+      // Nothing awaited from here to the push: the turn, a move or resize, then the approval's last word.
       this.assertSameTurn(task, "right before the push");
+      this.assertNotMoving(task.id);
+      this.sizes.assertNotResizing(task, "ship");
       // A pinned ship (an approval bound to a head) pushes exactly that
       // commit, never a rebased one, or nothing.
       const pin = checked ? checked.pin : undefined;
@@ -6678,7 +6712,7 @@ export class BoatService {
     }
     // Queued messages (a follow-up, a provider retry), background agents and
     // bb workflows mean the work isn't over even when the chat reads idle.
-    const busy = (state.status !== "idle" && state.status !== "error") || state.queued > 0 || state.backgroundAgents > 0 || (state.workflows ?? 0) > 0;
+    const busy = chatBusy(state);
     if (busy) {
       this.chatTurnSeen.add(task.id);
       if (task.sandboxId !== null) this.observedSandboxStates.set(task.sandboxId, "running");

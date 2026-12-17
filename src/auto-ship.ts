@@ -648,9 +648,12 @@ export class AutoShip {
           await verify(current, () => live());
           return {
             pin: review.heads.map((repo) => ({ path: repo.path, head: repo.head, base: repo.base })),
-            // The last word, with nothing awaited before the push.
+            // The last word, with nothing awaited before the push: the policy, the turn, and the review approval again.
             live: () => {
               live();
+              const last = this.reviewedPush(this.deps.service.store.get(current.id) ?? current);
+              if (!last.ok || last.review.reviewId !== review.reviewId)
+                throw new TaskError(`Not shipped: ${last.ok ? `a newer review (${last.review.reviewId}) replaced ${review.reviewId}` : last.reason}, and nothing was pushed.`, "approval_stale", REREVIEW);
               submitted = true;
               this.endFlight(own);
             },
