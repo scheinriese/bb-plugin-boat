@@ -1697,40 +1697,45 @@ orchestrator chat:
   one result each and never "none"; package.json isn't read and npm isn't
   needed. Without them the script is what it was.
 
-  **Proposed by anyone, applied only by the owner**
+  **Proposed by anyone, applied only by the owner's words**
   (`src/check-proposals.ts`). `bb boat project add|set --check
   name=command` (`--check none`: back to package.json's), from a terminal
   or an agent's chat alike, only proposes: `CheckProposals.propose` stores
   one proposal per project (`auto_ship_state` `checks-proposal:<project>`:
-  an id, the checks, `hash` = sha256 of the project id and the checks, and
-  when), replacing the one waiting, and tells the owner with the exact
-  commands: Your move (`kind: "checks"`), the tray above the chief's
-  composer (`TeamState.checkProposals`), a `[boat]` message in the chief's
-  current home chat, and a push notice. Nothing changes until the owner
-  approves exactly that proposal, with a consent minted for `{kind:
-  "checks", projectId, proposalId, hash}`:
-  - a tap, **Approve checks** (`approveChecks`, a UI handler through
-    `ownerHandler`): `CheckProposals.hold` checks the consent and the
-    proposal, then applies it after 30 seconds unless **Cancel**
-    (`cancelChecks`, anyone), a new proposal or **Not now**
-    (`declineChecks`, anyone) comes first; the owner's devices hear of it at
-    once, always ("Checks for <project> apply in 30 s"). The hold lives in
-    memory: a restart drops it, and the proposal stays waiting. Any bb
-    client can call a UI handler (§5.11), so this is the Team grant's hold
-    and notice again;
-  - the owner's words in the chief's chat, "Approve checks for <project>"
-    (`team_owner_approve`, `action: "checks"`, §5.13), for a proposal made
-    before they wrote: applied at once, after the final gate, with nothing
-    awaited between.
+  the checks, `hash` = sha256 of the project id and the checks, its `id`,
+  and when), replacing the one waiting. Its id is `c_` and the start of the
+  hash: six hex digits, or more when those were already given to other
+  commands. Every id ever given is kept with its hash
+  (`checks-proposal-id:<id>`), so an id names one set of commands for good:
+  an agent that tries commands until their hash starts like the id the
+  owner read gets a longer id, never that one. A stored proposal whose id
+  doesn't name its hash, or whose checks don't hash to it, doesn't count.
+  The owner is told, with the id and the exact commands: Your move (`kind:
+  "checks"`, to read; Open goes to the chief's chat), the tray above the
+  chief's composer (`TeamState.checkProposals`, to read), a `[boat]` message
+  in the chief's current home chat, and a push notice. It applies only with
+  the owner's own message there naming the id, "Approve checks c_3f9a2b"
+  (`team_owner_approve`, `action: "checks"`, `targets: [id]`, §5.13): the
+  words checked as for any approval there, then the command's grammar
+  (`chiefAffirmative` kind `checks`: one id, the whole message; "Approve
+  checks for <project>" is refused with the ids waiting, since another
+  proposal could be waiting under a project's name by then), the proposal
+  with that id made before the owner wrote, and at the final gate, with
+  nothing awaited between, the proposal waiting still has that id and hash.
+  Only then is the consent minted (`{kind: "checks", projectId, proposalId,
+  hash}`, channel `chief-chat`) and `CheckProposals.approve` applies it;
+  `approve` refuses any other channel. There's no tap: bb can't tell its
+  app from a client using its CLI (§5.11), so no UI handler applies or
+  approves checks, and the structural test keeps it so. Anyone may
+  withdraw a proposal (`--withdraw-checks`): nothing changes.
   `CheckProposals.approve` is the only caller of `ProjectStore.save(input,
-  { checks })`, and refuses a proposal that's gone or hashes differently.
-  No project input schema (the server's or the contract's) has the field,
-  so `saveProject`, agent tools, the settings form and Team can't set them,
-  and no config import does (a backup lists them; the import keeps the
-  project's own and says "Checks not restored"). A structural test keeps it
-  so. What binds whatever reaches the tap: the policy records the checks it
-  was turned on with and a change revokes it (Scope, above; the reason names
-  every change), and its ships run the policy's `checks`; `enableFromChat`
+  { checks })`. No project input schema (the server's or the contract's)
+  has the field, so `saveProject`, agent tools, the settings form and Team
+  can't set them, and no config import does (a backup lists them; the
+  import keeps the project's own and says "Checks not restored"). What
+  binds whatever happens: the policy records the checks it was turned on
+  with and a change revokes it (Scope, above; the reason names every
+  change), and its ships run the policy's `checks`; `enableFromChat`
   refuses words written before the project was added or its checks last
   changed (`createdAt`, `checksAt`), from either chat; a ship the owner OKs
   in the chief's chat (§5.13) is bound to `checksHash` of the checks of
@@ -1959,7 +1964,7 @@ and a Cancel in its hold is a stop the message predates.
 | "Approve k_…", "Answer k_… with <option>" | `action: answer, ask_id` (`option`) | The ask is answered with the owner's words as both tap and confirm (`owner words`), and its assignment carries on; a scoped one gets a grant carrying the record. A ship ask for one task ships it as above and gets no grant; one for several tasks is approved by naming them, which also answers it |
 | "Discard t_…" | `action: discard` | Refused, before any words are read: throwing work away isn't approved in the chief's chat. The owner does it in the task's lead chat or with Close on the overview |
 | "Turn on auto-ship for all projects" (or a named project) | `action: auto-ship-on` | As in the orchestrator chat (§5.12): the 30-second hold, the notice, Cancel, Undo, a new message after the last Pause; each message counts once per project. The words cover the projects as they were when written: not one added or changed (its repos re-pointed, say) since |
-| "Approve checks for <project>" | `action: checks, targets: [project]` | Applies exactly the checks proposed for that project (§5.12), as they were when the owner wrote: a proposal made or replaced after their message isn't covered. At once, after the final gate; the project's other bindings follow (auto-ship off until new words) |
+| "Approve checks c_3f9a2b" | `action: checks, targets: [id]` | Applies exactly the proposal with that id (§5.12): its id names one set of commands for good, it was proposed before the owner wrote, and it's still the one waiting at the final gate. At once; the project's other bindings follow (auto-ship off until new words). "Approve checks for <project>" approves nothing: the chief is told the id to ask for |
 | (anything) | `action: auto-ship-off` | Off needs no words: it's stricter |
 
 **A ship or merge under it** is an automatic ship's guard with the owner's

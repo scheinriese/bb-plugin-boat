@@ -249,25 +249,33 @@ included: `bb boat project set <id> --check unit="pnpm test:unit" --check
 lint="pnpm lint"` (in order; `--check none` proposes going back to
 package.json's). Only you apply them:
 
-- A proposal changes nothing by itself. It waits, with its exact commands
-  and what they replace, in Your move and in the tray of the chief's chat,
-  the chief's chat gets a message with them, and your devices get a notice.
-  It applies only when you approve exactly that proposal (its id and a hash
-  of its project and commands): **Approve checks** on it, which applies
-  after a 30-second hold with **Cancel** and a notice on your devices,
-  always; or your own message in the chief's chat, "Approve checks for
-  <project>", which applies at once, and only to a proposal made before you
-  wrote. A new proposal for the project replaces the one waiting, so an
-  approval of the old one never applies the new one.
+- A proposal changes nothing by itself. It gets an id from a hash of its
+  project and exact commands (`c_3f9a2b`), and waits, with that id, its
+  commands and what they replace, in Your move and the tray of the chief's
+  chat (to read; there's nothing to tap); the chief's chat gets a message
+  with them, and your devices get a notice. It applies only when your own
+  message in the chief's chat names that id, "Approve checks c_3f9a2b", and
+  only if you wrote it after the proposal was made. The chief passes your
+  words to `team_owner_approve`, which checks them as for any approval
+  there, and right before applying them, with nothing in between, that the
+  proposal waiting still has that id. "Approve checks for <project>" approves
+  nothing (by then another proposal could be waiting under that name); the
+  chief tells you the id instead.
+- Each id names one set of commands for good. A new proposal replaces the
+  one waiting and gets another id, so words naming the old one never apply
+  it. Six hex digits are few enough that an agent could try commands until
+  their hash starts the same, so an id is never reused for other commands:
+  those get a longer one (`c_3f9a2b4c`).
+- There's no tap for them. bb can't tell its app from a client using its
+  CLI, so a tap could be an agent's, and a hold and a notice don't make it
+  yours. Only your typed words, which bb records as yours, apply checks.
 - Nothing else sets them: no project input carries them (the settings page,
   `saveProject`, agent tools and Team can't), and no import does, from bb's
   CLI or the settings page's `importConfig`: a backup lists them, the
   import keeps the project's own, and says so. Removing a project removes
-  them, and one added again under its id is a new project.
-- **Approve checks** reaches the plugin through a UI handler, and bb can't
-  tell its app from a client using its CLI, so an agent with bb's CLI
-  could approve its own proposal, as it could press Ship (above). That's
-  what the hold and the notice are for, and what binds whatever happens:
+  them, and one added again under its id is a new project. Anyone may
+  withdraw a proposal (`bb boat project set <id> --withdraw-checks`):
+  nothing changes.
 - Auto-ship covers exactly the checks it was turned on with ("Auto-ship
   turned on" says which, with their commands), and your words turn it on
   only if you wrote them after the project was added and its checks last

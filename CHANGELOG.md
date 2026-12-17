@@ -18,22 +18,23 @@
 - **A check run counts only if it ends on its own.** The run must end with
   its marker and exit 0, so lines a check's process writes into the run's
   output before killing it no longer pass a ship.
-- **A project's own checks, proposed by anyone, applied only by you.**
-  When package.json's scripts aren't a project's real gates (a full build
-  that can't run in a sandbox, tests that need other tooling), a project
-  can have checks of its own: ships the plugin checks itself then run
-  exactly those, in order, with bash in the approved checkout, after the
-  same checks of the checkout as before and with the same limits (20
+- **A project's own checks, proposed by anyone, applied only by your
+  words.** When package.json's scripts aren't a project's real gates (a
+  full build that can't run in a sandbox, tests that need other tooling), a
+  project can have checks of its own: ships the plugin checks itself then
+  run exactly those, in order, with bash in the approved checkout, after
+  the same checks of the checkout as before and with the same limits (20
   minutes each; the run has 20 minutes per check and 5 more). Projects
   without them are unchanged. Anyone proposes them, an agent included:
   `bb boat project set <id> --check unit="pnpm test:unit" --check
-  lint="pnpm lint"` (`--check none`: back to package.json's). Nothing
-  changes until you approve that exact proposal, with its commands in front
-  of you in Your move, the tray of the chief's chat, a message there and a
-  notice on your devices: **Approve checks** (it applies after 30 seconds,
-  with **Cancel**), or tell the chief "Approve checks for <project>" (at
-  once). A new proposal replaces the one waiting, so an approval of the
-  old one never applies it. From your phone, no terminal needed. `bb boat
+  lint="pnpm lint"` (`--check none`: back to package.json's;
+  `--withdraw-checks` withdraws one). A proposal gets an id from its
+  commands (`c_3f9a2b`) and waits, with that id and its exact commands, in
+  Your move and the tray of the chief's chat (to read), a message there and
+  a notice on your devices. Nothing changes until you tell the chief
+  "Approve checks c_3f9a2b", from your phone too; "Approve checks for
+  <project>" doesn't, and a changed proposal has another id. There's no tap
+  for it: bb can't tell its app from a client using its CLI. `bb boat
   project list` shows the checks in effect. Auto-ship covers exactly the
   checks it was turned on with (a change turns it off and tells you, and
   words written before it don't turn it on), and every change, a removal

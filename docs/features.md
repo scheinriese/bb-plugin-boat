@@ -608,11 +608,11 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     itself run instead, in order, with bash in the approved checkout. Anyone
     proposes them, an agent included: `bb boat project set web-app --check
     unit="pnpm test:unit" --check lint="pnpm lint"` (`--check none`: back
-    to package.json's). You see the exact commands in Your move and the
-    chief's tray, and approve them with **Approve checks** (it applies after
-    30 seconds, with **Cancel**) or by telling the chief "Approve checks for
-    Web app". Nothing changes before; any change sends "Checks changed for
-    <project>" (SECURITY.md has the details).
+    to package.json's). You see the proposal's id and exact commands in
+    Your move and the chief's tray, and apply them by telling the chief
+    "Approve checks c_3f9a2b" (its id; a project's name alone doesn't).
+    Nothing changes before; any change sends "Checks changed for <project>"
+    (SECURITY.md has the details).
   - **Pause**, **Turn off** and **Pause all auto-ships** in Delivery stop
     it at once, even a ship running its checks or in its 30 seconds; say
     "stop auto-ship" in the chat to turn it off. To resume, send "Resume auto-ship"
