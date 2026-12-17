@@ -240,7 +240,8 @@ can't run in a sandbox), you can give the project checks of its own, from
 your own terminal: `bb boat project set <id> --check unit="pnpm test:unit"
 --check lint="pnpm lint"` (repeat it, in order; `--check none` goes back to
 package.json's). Ships the plugin checks itself then run exactly those,
-each with bash in the approved checkout, every one of them, in order, after
+each with bash in the approved checkout (in each repo's, for a task across
+several), every one of them, in order, after
 the same verification as above and with the same limits and output;
 package.json isn't read. They're yours alone to set:
 
@@ -252,9 +253,10 @@ package.json isn't read. They're yours alone to set:
   or to call the plugin's `importConfig` handler (which restores your
   backups), could still change them. What holds is this:
 - Auto-ship covers exactly the checks it was turned on with ("Auto-ship
-  turned on" names them). A change turns it off at once, stops a ship on
-  its way, and sends "Auto-ship turned off for <project>"; only your new
-  words turn it on again.
+  turned on" names them), and your words turn it on only if you wrote them
+  after the checks last changed. A change turns it off at once, stops a
+  ship on its way, and sends "Auto-ship turned off for <project>"; only
+  your new words turn it on again.
 - Your OK in the chief's chat covers the checks as they were when you
   wrote. If they changed after that, or the project was added after or is
   gone, that ship refuses and you OK it again.

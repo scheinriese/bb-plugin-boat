@@ -493,9 +493,15 @@ test("a project's own checks: the policy covers exactly them, its ships run exac
     return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${names.join(" ")}\n${names.map((name) => `BOAT_CHECK 0 ${name} ${codes[name] ?? 0}`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
   };
   // The owner sets them (bb boat project set --check, from their terminal); they hear of it, whoever did.
+  const early = e.say("Turn on auto-ship");
+  await sleep(2);
   e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT, E2E] });
   assert.equal(e.notices.at(-1)?.title, "Checks changed for Web app");
   assert.match(e.notices.at(-1)!.body, /now run Web app's own checks: unit, e2e\. If that wasn't you, set them again from your terminal \(bb boat project set web --check\)/);
+  // Words written before they changed don't cover them.
+  assert.throws(() => e.turnOn(early), /Web app's checks changed after the owner wrote that, so their words don't cover them/);
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
+  await sleep(2);
   // Turned on, the policy covers exactly them, and the notice names them.
   const on = e.turnOn();
   assert.deepEqual(on.policy?.checks, [UNIT, E2E]);

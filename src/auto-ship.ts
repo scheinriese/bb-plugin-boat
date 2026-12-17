@@ -274,6 +274,9 @@ export class AutoShip {
     const stopped = this.lastStop(words.projectId);
     if (stopped !== null && !(words.at > stopped))
       throw new TaskError("Auto-ship is still off: the owner wrote that before it was last paused or turned off. Only a new message of theirs, after that, turns it on again.", "approval_stale");
+    // The policy covers the project's checks as they are now: the owner's words must have come after them.
+    if (project.checksAt !== undefined && !(Date.parse(project.checksAt) < words.at))
+      throw new TaskError(`Auto-ship is still off: ${project.name}'s checks changed after the owner wrote that, so their words don't cover them. Only a new message of theirs, after that, turns it on.`, "approval_stale");
     // Used now even when it's already on, so it can't undo a later Pause.
     this.log.useMessage(words.threadId, key);
     const state = this.stateOf(project);

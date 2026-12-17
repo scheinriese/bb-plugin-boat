@@ -1686,7 +1686,8 @@ orchestrator chat:
   own (`projectChecksSchema`: up to 8, each a name of letters, digits,
   dots, dashes and underscores and a one-line command, in order). The run
   then executes exactly those instead of package.json's: each one with
-  `bash -c <command>` (shell-quoted) in the checkout, after `pinned` like
+  `bash -c <command>` (shell-quoted) in the checkout (each repo's, for a
+  task across several), after `pinned` like
   any check and with the same limit and output; the script prints their
   names as `BOAT_CHECK_REQUIRED`, and `parseChecks`, given the same list,
   accepts only that list in that order, one result each and never "none";
@@ -1701,7 +1702,9 @@ orchestrator chat:
   (`ctx.threadId`), a dry run excepted. That's a guard: an agent with bb's
   CLI could call outside its chat, or call `importConfig`. What binds is:
   the policy records the checks it was turned on with and a change revokes
-  it (Scope, above), and its ships run the policy's `checks`; a ship the
+  it (Scope, above), and its ships run the policy's `checks`;
+  `enableFromChat` refuses words written before the checks last changed
+  (`checksAt`), from either chat; a ship the
   owner OK'd in the chief's chat (§5.13) runs the project's checks only if
   they changed before the owner wrote (`checksAt` before the approval's
   `writtenAt`) and the project existed then, else refuses ("…'s checks
