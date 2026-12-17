@@ -20,7 +20,7 @@ import {
 } from "./format.ts";
 import { ConfigError, applyImport, changeCount, exportConfig, planImport, summarize, summaryText } from "./config.ts";
 import { listLocalProjects } from "./local-projects.ts";
-import { alwaysProtectedBranches, projectInput, protectedBranches, toOrchestratorProject, type BoatProject } from "./projects.ts";
+import { alwaysProtectedBranches, projectChecksSchema, projectInput, protectedBranches, toOrchestratorProject, type BoatProject, type ProjectCheck } from "./projects.ts";
 import { keptDelivery } from "../contract.ts";
 import { parseProjectRef, type Runtime } from "./runtime.ts";
 import { TaskError, type ProjectAccess } from "./service.ts";
@@ -1554,11 +1554,13 @@ export function buildCli(runtime: Runtime) {
             description: "Sandbox size for this project's new tasks and their reviews (small, default, large, xlarge); default: the Default sandbox size setting. xlarge from an agent's chat needs --user-approved",
           },
           "user-approved": { type: "boolean", description: "The user approved XLarge sandboxes for this project" },
+          check: { type: "string", repeatable: true, description: CHECK_OPTION },
           json,
         },
         async run({ options }, ctx) {
           return guard(async () => {
             assertProjectSizeAllowed(options.size, options["user-approved"] === true, ctx.threadId);
+            const checks = projectChecksArg(options.check, ctx.threadId);
             const repos = options.repo.map((entry) => {
               const at = entry.lastIndexOf("@");
               if (at <= 0) {
@@ -1583,7 +1585,7 @@ export function buildCli(runtime: Runtime) {
                 ...(instructions !== undefined ? { instructions } : {}),
                 // Leaving the flag out keeps the project's size.
                 ...(options.size ? { machineType: options.size as MachineType } : {}),
-              });
+              }, { checks });
             } catch (error) {
               throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
             }
@@ -1594,7 +1596,7 @@ export function buildCli(runtime: Runtime) {
         },
       }),
       "project set": cliCommand({
-        summary: "Change one project's settings (how work lands, task chats, snapshot, environment, protected branches, instructions, paid Claude)",
+        summary: "Change one project's settings (how work lands, task chats, snapshot, environment, protected branches, instructions, paid Claude, checks)",
         positionals: [{ name: "id", description: "Project id", required: true }],
         options: {
           delivery: { type: "enum", values: ["pr", "push"], description: "pr: draft pull requests; push: approved work ships to the base branch" },
@@ -1617,11 +1619,13 @@ export function buildCli(runtime: Runtime) {
           },
           "user-approved": { type: "boolean", description: "The user approved XLarge sandboxes for this project" },
           "runs-on": { type: "enum", values: [...PROVIDER_IDS], description: "Where its new tasks' sandboxes run: boat (boat.dev, the default) instabox or scaleway (Mac task chats)" },
+          check: { type: "string", repeatable: true, description: `${CHECK_OPTION}; "none" goes back to package.json's` },
           json,
         },
         async run({ positionals, options }, ctx) {
           return guard(async () => {
             assertProjectSizeAllowed(options.size, options["user-approved"] === true, ctx.threadId);
+            const checks = projectChecksArg(options.check, ctx.threadId);
             const existing = runtime.projects.get(positionals.id);
             if (existing === null) throw new PluginCliError(`No project "${positionals.id}".`, { code: "project_not_found" });
             const value = (next: string | undefined, current: string | null) => (next === undefined ? current : next === "none" ? null : next);
@@ -1644,7 +1648,7 @@ export function buildCli(runtime: Runtime) {
                 ...(options.size !== undefined ? { machineType: options.size === "none" ? null : (options.size as MachineType) } : {}),
                 ...(options["paid-claude"] !== undefined ? { neverPaidClaude: options["paid-claude"] === "never" } : {}),
                 ...(options["runs-on"] !== undefined ? { sandboxProvider: options["runs-on"] as ProviderId, sandboxSystem: projectSystem(options["runs-on"], existing.sandboxSystem) } : {}),
-              });
+              }, { checks });
             } catch (error) {
               throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
             }
@@ -1851,8 +1855,16 @@ export function buildCli(runtime: Runtime) {
               plan = await planImport(runtime.config, text, { replaceProjects: options["replace-projects"] === true });
               // A dry run refuses the same files the import does.
               if (plan.problems.length > 0) throw new ConfigError(plan.problems);
+              // A project's own checks are the owner's to set, as with --check: not from an agent's chat.
+              const checks = plan.projects.save.filter((entry) => entry.fields.includes("checks") || (entry.change === "added" && entry.checks.length > 0));
+              if (!dryRun && ctx.threadId && checks.length > 0)
+                throw new PluginCliError(`This backup changes the checks of ${checks.map((entry) => entry.input.id).join(", ")}, and only the owner sets a project's checks, from their own terminal: not from an agent's chat.`, {
+                  code: "owner_only",
+                  hint: "Tell the owner the command to run in their terminal, or import a backup that leaves the checks as they are.",
+                });
               if (!dryRun) await applyImport(runtime.config, plan);
             } catch (error) {
+              if (error instanceof PluginCliError) throw error;
               if (error instanceof ConfigError) throw new PluginCliError(error.message, { code: "invalid_backup" });
               throw new PluginCliError(`The import failed: ${error instanceof Error ? error.message : String(error)}`, { code: "import_failed" });
             }
@@ -1876,7 +1888,39 @@ export function buildCli(runtime: Runtime) {
 
 function projectLine(project: BoatProject): string {
   const repos = project.repos.map((entry) => `${entry.repo}@${entry.baseBranch}`).join(" + ");
-  return `${project.id}  ${project.name}  ${repos}  env ${project.environment ?? "default"}${project.snapshot ? `  snapshot ${project.snapshot}` : ""}${project.protocolPath ? `  protocol ${project.protocolPath}` : ""}  ${project.workerMode === "boat" ? "tasks in boat only" : "tasks as chats allowed"}  ${project.delivery === "push" ? "ships after approval" : "draft PRs"}${project.machineType ? `  ${SIZE_SPECS[project.machineType].label.toLowerCase()} sandboxes` : ""}${project.protectedBranches.length > 0 ? `  protects ${project.protectedBranches.join(", ")}` : ""}${project.instructions ? "  has instructions" : ""}${project.neverPaidClaude ? "  never continues on paid Claude" : ""}`;
+  return `${project.id}  ${project.name}  ${repos}  env ${project.environment ?? "default"}${project.snapshot ? `  snapshot ${project.snapshot}` : ""}${project.protocolPath ? `  protocol ${project.protocolPath}` : ""}  ${project.workerMode === "boat" ? "tasks in boat only" : "tasks as chats allowed"}  ${project.delivery === "push" ? "ships after approval" : "draft PRs"}${project.machineType ? `  ${SIZE_SPECS[project.machineType].label.toLowerCase()} sandboxes` : ""}${project.protectedBranches.length > 0 ? `  protects ${project.protectedBranches.join(", ")}` : ""}${project.instructions ? "  has instructions" : ""}${project.neverPaidClaude ? "  never continues on paid Claude" : ""}${project.checks?.length ? `  checks ${project.checks.map((check) => `${check.name}=${check.command}`).join("; ")}` : ""}`;
+}
+
+const CHECK_OPTION =
+  "A check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout; repeat it, in order. Replaces the approved commit's package.json scripts (test, typecheck, build). Only the owner sets them, from their own terminal: refused in an agent's chat. A change turns auto-ship off until the owner turns it on again";
+
+/**
+ * --check name=command (repeated, in order), or --check none: the
+ * project's own checks, or back to the approved commit's package.json
+ * scripts; undefined when not given. Only the owner sets them, from their own
+ * terminal: never from an agent's chat (bb forwards the chat a CLI call came
+ * from). A change also turns auto-ship off until the owner's new words turn it
+ * on, and the owner always hears of it (src/projects.ts, src/auto-ship.ts).
+ */
+function projectChecksArg(values: readonly string[] | undefined, threadId: string | null | undefined): ProjectCheck[] | undefined {
+  if (values === undefined || values.length === 0) return undefined;
+  if (threadId)
+    throw new PluginCliError("Only the owner sets a project's checks, from their own terminal: not from an agent's chat.", {
+      code: "owner_only",
+      hint: "Tell the owner the command to run in their terminal.",
+    });
+  if (values.some((value) => value.trim().toLowerCase() === "none")) {
+    if (values.length > 1) throw new PluginCliError('--check none clears the checks: give it alone.', { code: "invalid_value" });
+    return [];
+  }
+  const checks = values.map((value) => {
+    const at = value.indexOf("=");
+    if (at <= 0) throw new PluginCliError(`"${value}" needs a name and a command, like unit="npm run test:unit".`, { code: "invalid_value" });
+    return { name: value.slice(0, at).trim(), command: value.slice(at + 1).trim() };
+  });
+  const parsed = projectChecksSchema.safeParse(checks);
+  if (!parsed.success) throw new PluginCliError(parsed.error.issues[0]?.message ?? "Those checks aren't valid.", { code: "invalid_value" });
+  return parsed.data;
 }
 
 /**

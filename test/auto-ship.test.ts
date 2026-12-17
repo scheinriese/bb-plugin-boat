@@ -741,6 +741,11 @@ test("structural: only the owner's words in the orchestrator chat or the chief's
   // No project input takes auto.
   for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
     assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /"auto"/, source.path);
+  // A project's own checks: no project input carries them, and only the owner's paths name them in a save (the CLI,
+  // which refuses them from an agent's chat, and a config import); no agent tool or UI handler does.
+  for (const source of sources.filter((s) => /projectInputSchema = z\.object/.test(s.text)))
+    assert.doesNotMatch(source.text.slice(source.text.indexOf("projectInputSchema = z.object")).split("});")[0]!, /checks/, source.path);
+  assert.deepEqual(callers(/\.save\([^;]*\{ checks/), ["src/cli.ts", "src/config.ts"]);
 });
 
 const PR_URL = "https://github.com/acme/web/pull/7";

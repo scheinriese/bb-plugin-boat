@@ -668,6 +668,45 @@ test("a project's Never continue on paid Claude: a backup turns it on, and one t
   assert.match(again.stdout, /Projects: 0 added, 0 updated, 3 unchanged/);
 });
 
+test("a project's own checks: a backup carries them, the owner's import restores them, and an agent's chat can't import a change to them", async (t) => {
+  const { harness, files, cli, exported, importFile } = await setup();
+  t.after(() => harness.lifecycle.dispose());
+  // The agent's chat runs on the bb machine, where the file is.
+  harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => ({ id: threadId, environmentId: "env_1", deletedAt: null, archivedAt: null }));
+  harness.sdk.stub("environments.get", async () => ({ hostId: "host_1" }));
+  assert.equal((await importFile(ownerFile())).exitCode, 0);
+  const none = await exported();
+  assert.equal(none.projects.some((project) => "checks" in project), false, "none: not even written down");
+  const CHECKS = [{ name: "unit", command: "pnpm test:unit" }, { name: "lint", command: "pnpm lint" }];
+  files.set("/work/backup.json", JSON.stringify({ format: CONFIG_FORMAT, version: 2, projects: PROJECTS.map((project) => (project.id === "web" ? { ...project, checks: CHECKS } : project)) }));
+  // From an agent's chat: refused, and nothing changes; a dry run still shows what would.
+  const refused = await cli(["config", "import", "backup.json", "--json"], { cwd: "/work", threadId: "thr_orch" });
+  assert.equal(JSON.parse(refused.stdout).error.code, "owner_only", refused.stdout);
+  assert.match(JSON.parse(refused.stdout).error.message, /changes the checks of web, and only the owner sets a project's checks/);
+  const shown = await cli(["config", "import", "backup.json", "--dry-run"], { cwd: "/work", threadId: "thr_orch" });
+  assert.equal(shown.exitCode, 0, shown.stderr);
+  assert.match(shown.stdout, /Update web \(Web app\): checks/);
+  assert.equal((await exported()).projects.some((project) => "checks" in project), false, "nothing changed");
+  // From the owner's terminal: restored as the file has them, as a change of that field.
+  const restored = await cli(["config", "import", "backup.json"]);
+  assert.equal(restored.exitCode, 0, restored.stderr);
+  assert.match(restored.stdout, /Update web \(Web app\): checks/);
+  const backup = await exported();
+  assert.deepEqual(backup.projects.find((project) => project.id === "web")?.checks, CHECKS);
+  // Its own backup changes nothing, so an agent's chat may import it.
+  files.set("/work/backup.json", JSON.stringify({ format: CONFIG_FORMAT, version: 2, projects: backup.projects }));
+  const same = await cli(["config", "import", "backup.json"], { cwd: "/work", threadId: "thr_orch" });
+  assert.equal(same.exitCode, 0, same.stderr);
+  assert.match(same.stdout, /nothing changed/);
+  // A backup without them (taken before they were set) clears them: the owner's restore.
+  assert.equal((await importFile({ format: CONFIG_FORMAT, version: 2, projects: none.projects })).exitCode, 0);
+  assert.equal((await exported()).projects.some((project) => "checks" in project), false);
+  // Malformed checks are that project's problem, named.
+  const bad = await importFile({ format: CONFIG_FORMAT, version: 2, projects: PROJECTS.map((project) => (project.id === "web" ? { ...project, checks: [{ name: "two words", command: "x" }] } : project)) });
+  assert.notEqual(bad.exitCode, 0);
+  assert.match(bad.stderr, /Project "Web app": .*Name each check with letters, digits/);
+});
+
 test("local bb project links survive backup roundtrip and unrelated legacy imports", async (t) => {
   const { harness, exported, importFile } = await setup();
   t.after(() => harness.lifecycle.dispose());
