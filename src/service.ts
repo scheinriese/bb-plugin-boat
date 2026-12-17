@@ -97,6 +97,7 @@ import { renderBoatTranscript, transcriptDir, transcriptPath } from "./transcrip
 import type { PreflightInput } from "./providers/boat/setup.ts";
 import { governingProject, type PlanSize, type SizedProject } from "./memory.ts";
 import { wakeIds, type WakePacer, type WakePermit } from "./wake-pacer.ts";
+import { startCheck } from "./sandbox-wake.ts";
 import { SandboxSizes } from "./sandbox-size.ts";
 import { markResize } from "./disk-trim.ts";
 import { completedReview, isReady, resolveTaskStatus, reviewState, type StatusContext, type TaskPublicStatus } from "./board.ts";
@@ -627,6 +628,14 @@ export function resumable(sandbox: Pick<Sandbox, "state" | "error">): boolean {
 }
 /** How long a turn may look finished in one endpoint but not the other. */
 const SETTLE_MS = 30_000;
+/**
+ * A sandbox GitHub login with less than this left is renewed before a ship
+ * (where a resume renews it): the ship's checks and hold run before its push.
+ * Work that needs GitHub checks it with this much left too (a turn runs a while).
+ */
+const GITHUB_LOGIN_MARGIN_MS = 45 * 60_000;
+/** A stop to renew a sandbox's GitHub login is waited for this long, then the resume follows. */
+const RENEW_STOP_WAIT_MS = 5 * 60_000;
 /** How long a `boat ps` reading of a sandbox is reused. */
 const PROCESS_CHECK_MS = 5 * 60_000;
 /** How often the sweep looks for project sources Boat added that nothing needs (the first sweep after a start always does). */
@@ -691,6 +700,18 @@ class DispatchCancelled extends Error {
     super("The task was closed while it was being dispatched.");
     this.name = "DispatchCancelled";
   }
+}
+
+/** How long a sandbox's GitHub login has left (ms): 0 when GitHub refuses it, Infinity when nothing says when it ends. */
+function loginLeft(login: { valid: boolean | null }, expiresAt: string | null): number {
+  if (login.valid === false) return 0;
+  const at = expiresAt === null ? Number.NaN : Date.parse(expiresAt);
+  return Number.isFinite(at) ? at - Date.now() : Number.POSITIVE_INFINITY;
+}
+
+/** "14:05" for an ISO time, in UTC. */
+function utcClock(iso: string): string {
+  return new Date(iso).toUTCString().slice(17, 22);
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1901,7 +1922,11 @@ export class BoatService {
 
   /**
    * Before work that needs GitHub (a push, a PR, a ship): an expired sandbox
-   * token is caught here, with what to do, instead of failing mid-turn.
+   * token is caught here, with what to do, instead of failing mid-turn. A
+   * ship asks the sandbox every time (its push is next), and where a stop and
+   * resume gives a sandbox a fresh login (boat.dev), it renews one that ran
+   * out or would run out before its checks and hold end (renewGithubLogin).
+   * Nothing here touches the checkouts: the approved commits stay as they are.
    */
   private async assertGithubLogin(task: Task, options: { signal?: AbortSignal; resume?: boolean; forShip?: boolean } = {}): Promise<void> {
     let recorded = this.githubExpiry(task);
@@ -1910,37 +1935,145 @@ export class BoatService {
       const expiry = await provider.refreshGithubLogin(task.sandboxId, options.signal);
       if (expiry) { if (expiry !== recorded) this.store.addEvent(task.id, "github-token", expiry); recorded = expiry; }
     }
-    if (recorded === null || task.sandboxId === null) return;
+    if (task.sandboxId === null) return;
     // A turn can run a while: a token running out within it is checked too.
-    if (Date.parse(recorded) - Date.now() > 45 * 60_000) return;
+    if (!options.forShip && (recorded === null || Date.parse(recorded) - Date.now() > GITHUB_LOGIN_MARGIN_MS)) return;
     // Ask the sandbox (boat may have given it a fresh login). A stopped one is
     // woken first when the work is about to run there anyway.
-    let sandbox = await this.sandboxProvider(task).findInfo(task.sandboxId, options.signal).catch(() => null);
+    const sandbox = await this.sandboxProvider(task).findInfo(task.sandboxId, options.signal).catch(() => null);
     if (sandbox === null) return;
     if (!ACTIVE_STATES.has(sandbox.state)) {
       if (!options.resume) return;
-      sandbox = await this.resumeSandbox(task.sandboxId, options.signal);
+      await this.resumeSandbox(task.sandboxId, options.signal);
     }
-    const login = await this.repos.githubLogin(this.sandboxProvider(task), task.sandboxId, options.signal).catch(() => ({ valid: null, expiresAt: null }));
+    let login = await this.readGithubLogin(task, options.signal);
+    let expiresAt = login.expiresAt ?? recorded;
+    // Why a ship's renewal didn't happen or didn't work (null: none was needed); stopped: the sandbox stayed stopped.
+    let renewal: { why: string; stopped: boolean } | null = null;
+    if (options.forShip && provider.caps.githubLoginOnResume === true && loginLeft(login, expiresAt) < GITHUB_LOGIN_MARGIN_MS) {
+      renewal = await this.renewGithubLogin(task, options.signal);
+      if (renewal === null) {
+        login = await this.readGithubLogin(task, options.signal);
+        expiresAt = login.expiresAt;
+        if (loginLeft(login, expiresAt) >= 10 * 60_000) {
+          this.store.addEvent(task.id, "sandbox", `Renewed the sandbox's GitHub login with a stop and resume of sandbox ${task.sandboxId}${expiresAt ? ` (it runs out at ${utcClock(expiresAt)} UTC)` : ""}`);
+          return;
+        }
+        renewal = { why: "the sandbox still had the old login after the resume", stopped: false };
+      }
+    }
+    if (!renewal?.stopped && loginLeft(login, expiresAt) >= 10 * 60_000) return;
+    throw this.expiredGithubLogin(task, expiresAt, { forShip: options.forShip === true, renewal });
+  }
+
+  /**
+   * An expired sandbox GitHub login, with exactly what fixes it: the
+   * sandbox named, and the commands. `renewal`: why a ship's renewal didn't
+   * happen or didn't work; `refused`: GitHub refused the ship's fetch or push.
+   */
+  private expiredGithubLogin(task: Task, expiresAt: string | null, how: { forShip: boolean; renewal?: { why: string; stopped: boolean } | null; refused?: "fetch" | "push" }): TaskError {
+    const provider = this.sandboxProvider(task);
+    const id = task.sandboxId!;
+    const remedy = provider.caps.githubLoginOnResume === true
+      ? `Stop and resume sandbox ${id} (\`bb boat sandbox stop ${id}\`, then \`bb boat sandbox wake ${id}\`) to give it a fresh login`
+      : "Refresh this machine’s GitHub credential source in bb settings";
+    const ended = expiresAt !== null && Number.isFinite(Date.parse(expiresAt)) ? `this one ${Date.parse(expiresAt) <= Date.now() ? "ran out" : "runs out"} at ${utcClock(expiresAt)} UTC` : null;
+    const about = [provider.id === "boat" ? "boat's GitHub tokens last about 8 hours" : null, ended].filter((part) => part !== null).join("; ");
+    const expired = `Task ${task.id}'s sandbox ${id} has an expired GitHub login${about ? ` (${about})` : ""}`;
+    const keep = "Don't close this task or delete its sandbox: the approved commits exist only there.";
+    if (how.renewal?.stopped) {
+      return new TaskError(
+        `${expired}, so it can't push the approved work. Harbormaster stopped the sandbox to renew the login, but couldn't start it again: ${how.renewal.why}.`,
+        "github_token_expired",
+        `Start it with \`bb boat sandbox wake ${id}\` (that gives it a fresh login), then ship again. ${keep}`,
+      );
+    }
+    if (!how.forShip) {
+      return new TaskError(
+        `${expired}, so the agent can't push or open pull requests from it.`,
+        "github_token_expired",
+        `${remedy} and try again; if that doesn't help, start the work again in a new sandbox (boat_dispatch with context_from ${task.id}).`,
+      );
+    }
+    const why = how.refused ? `, so GitHub refused the ship's ${how.refused} and nothing was pushed` : ", so it can't push the approved work";
+    const renewal = how.renewal ? ` Harbormaster didn't renew it with a stop and resume of the sandbox: ${how.renewal.why}.` : "";
+    return new TaskError(`${expired}${why}.${renewal}`, "github_token_expired", `${remedy}, then ship again. ${keep}`);
+  }
+
+  /** The sandbox's GitHub login now, its expiry recorded (never the token: only whether GitHub accepts it, and until when). */
+  private async readGithubLogin(task: Task, signal?: AbortSignal): Promise<{ valid: boolean | null; expiresAt: string | null }> {
+    const login = await this.repos.githubLogin(this.sandboxProvider(task), task.sandboxId!, signal).catch(() => ({ valid: null, expiresAt: null }));
     if (login.expiresAt) this.store.addEvent(task.id, "github-token", login.expiresAt);
-    const expiresAt = login.expiresAt ?? recorded;
-    const expired = login.valid === false || (login.valid !== true && Date.parse(expiresAt) <= Date.now()) || Date.parse(expiresAt) - Date.now() < 10 * 60_000;
-    if (!expired) return;
-    const settings = await this.settings();
-    const environment = task.environment ?? sandbox.environment ?? (settings.environment || null);
-    const upgrade = environment ? `\`boat env upgrade ${environment}\`` : "`boat env upgrade <its environment>`";
-    const remedy = provider.id === "boat" ? `Run ${upgrade} to give sandboxes fresh credentials` : "Refresh this machine’s GitHub credential source in bb settings";
-    const duration = provider.id === "boat" ? "boat's GitHub tokens last about 8 hours; " : "";
-    const when = new Date(expiresAt).toUTCString().slice(17, 22);
-    throw new TaskError(
-      options.forShip
-        ? `Task ${task.id}'s sandbox has an expired GitHub login (${duration}this one ${Date.parse(expiresAt) <= Date.now() ? "ran out" : "runs out"} at ${when} UTC), so it can't push the approved work.`
-        : `Task ${task.id}'s sandbox has an expired GitHub login (${duration}this one ${Date.parse(expiresAt) <= Date.now() ? "ran out" : "runs out"} at ${when} UTC), so the agent can't push or open pull requests from it.`,
-      "github_token_expired",
-      options.forShip
-        ? `${remedy}, then ship again. Don't close this task or delete its sandbox: the approved commits exist only there.`
-        : `${remedy} and try again; if that doesn't help, start the work again in a new sandbox (boat_dispatch with context_from ${task.id}).`,
-    );
+    return login;
+  }
+
+  /**
+   * Renew a sandbox's GitHub login the way a stop and resume does: boat.dev
+   * puts a fresh login into a sandbox only when it pushes the sandbox's
+   * environment config, at a start or a resume. (`boat env upgrade` re-pins
+   * only sandboxes behind their environment's latest version, so one already
+   * on it isn't touched: "0 sandboxes upgraded".) For a ship, which holds
+   * the sandbox's claim: once, and only when nothing else could be cut off
+   * and the resume can use an included boat start. A stop keeps the disk, so
+   * the checkouts and their commits come back exactly as they were; nothing
+   * runs in them. Null when it's back up; otherwise why not (`stopped`: it
+   * stopped the sandbox and couldn't start it again).
+   */
+  private async renewGithubLogin(task: Task, signal?: AbortSignal): Promise<{ why: string; stopped: boolean } | null> {
+    const sandboxId = task.sandboxId!;
+    const provider = this.sandboxProvider(task);
+    const refused = (why: string) => ({ why, stopped: false });
+    const tasks = [task, ...this.store.liveSandboxTasks(sandboxId).filter((other) => other.id !== task.id)];
+    if (tasks.some((other) => other.id !== task.id && (other.status === "running" || other.status === "starting"))) return refused("another task is working in it");
+    if (this.isMovingSandbox(sandboxId) || (await this.hooks.wakes?.moving?.(sandboxId))) return refused("it's being moved");
+    if (await this.machineBusy(tasks)) return refused("a chat or background work runs on its machine");
+    const hostId = this.hooks.chat === undefined ? null : this.store.hostForSandbox(sandboxId);
+    if (hostId === null && (await this.processesBusy(sandboxId)) !== "no") return refused("processes are still working in it");
+    // The resume is a boat start: only an included one, never a paid extra start.
+    const { limits } = await this.capacity(signal, sandboxId).catch(() => ({ limits: null }));
+    const start = startCheck(limits, false);
+    if (!start.ok) {
+      return refused(
+        start.code === "start_blocked" ? "boat won't start a sandbox right now"
+          : start.code === "no_start" ? "no included boat start is left for the resume"
+          : "the resume could be a paid extra start, and Harbormaster never starts one on its own",
+      );
+    }
+    this.store.addEvent(task.id, "sandbox", `Stopping and resuming sandbox ${sandboxId} to renew its expired GitHub login (boat.dev puts a fresh one in at a resume)`);
+    try {
+      if (hostId !== null && this.hooks.chat !== undefined) {
+        await this.hooks.chat.suspendMachine(hostId);
+        this.suspendedHosts.add(hostId);
+        this.hooks.machineSuspended?.(hostId, false);
+      } else {
+        await this.trimBeforeStop(sandboxId, signal);
+        const report = await provider.stop(sandboxId, signal);
+        if (report.error) return refused(`boat didn't stop it (${clip(report.error, 200)})`);
+        this.hooks.sandboxStopped?.(sandboxId);
+      }
+    } catch (error) {
+      return refused(`the stop failed (${clip(errorText(error), 200)})`);
+    }
+    // Up again only once it's stopped: a resume while it's still stopping would leave the old login.
+    const deadline = Date.now() + RENEW_STOP_WAIT_MS;
+    for (;;) {
+      const now = await provider.findInfo(sandboxId, signal).catch(() => undefined);
+      if (now === null) return { why: "the sandbox is gone", stopped: true };
+      if (now !== undefined && !ACTIVE_STATES.has(now.state) && !TRANSITIONAL_STATES.has(now.state)) break;
+      if (Date.now() >= deadline || signal?.aborted === true) {
+        // Still up: nothing was lost, the ship goes on as if no stop was asked for.
+        if (now !== undefined && ACTIVE_STATES.has(now.state)) return refused("boat didn't stop it in time");
+        return { why: "it didn't finish stopping in time", stopped: true };
+      }
+      await delay(3_000, signal);
+    }
+    this.observedSandboxStates.set(sandboxId, "stopped");
+    try {
+      await this.wakeForShip(sandboxId, signal);
+    } catch (error) {
+      return { why: clip(errorText(error), 300).replace(/\.$/, ""), stopped: true };
+    }
+    return null;
   }
 
   /** The task's sandbox got the uploader (or tried to): its prompts ask for uploads. */
@@ -5630,6 +5763,17 @@ export class BoatService {
     this.sizes.assertNotResizing(task, "ship"); // sizes
   }
 
+  /** Start a ship's stopped sandbox: a task chat's machine through bb (its retry plan kept), else a paced resume. */
+  private async wakeForShip(sandboxId: string, signal?: AbortSignal): Promise<void> {
+    const hostId = this.hooks.chat === undefined ? null : this.store.hostForSandbox(sandboxId);
+    if (hostId !== null) {
+      await this.sandboxAction(sandboxId, "resume", 0, signal, { keepPlan: true });
+      await this.waitForSandbox(sandboxId, signal);
+    } else {
+      await this.ensureRunning(sandboxId, signal);
+    }
+  }
+
   /**
    * Push a worker's commits to the base branch. Only after the user approved
    * it (the caller checks that): the worker itself can't push in these
@@ -5642,17 +5786,10 @@ export class BoatService {
     const release = this.claim(task.sandboxId);
     let result: ShipResult;
     try {
-      const hostId = this.hooks.chat === undefined ? null : this.store.hostForSandbox(task.sandboxId);
       const sandbox = await this.sandboxProvider(task).findInfo(task.sandboxId, options.signal);
       if (sandbox === null) throw new TaskError(`Task ${task.id}'s sandbox is gone, and its unshipped commits with it.`, "sandbox_gone");
-      if (!ACTIVE_STATES.has(sandbox.state)) {
-        if (hostId !== null) {
-          await this.sandboxAction(task.sandboxId, "resume", 0, options.signal, { keepPlan: true });
-          await this.waitForSandbox(task.sandboxId, options.signal);
-        } else {
-          await this.ensureRunning(task.sandboxId, options.signal);
-        }
-      }
+      if (!ACTIVE_STATES.has(sandbox.state)) await this.wakeForShip(task.sandboxId, options.signal);
+      // An expired login is renewed here where it can be (a stop and resume), before the guard and the push.
       await this.assertGithubLogin(task, { signal: options.signal, forShip: true });
       // Recheck a concrete approval while this sandbox is claimed, immediately
       // before any irreversible push. A rejected guard leaves the work intact.
@@ -5685,6 +5822,12 @@ export class BoatService {
         if (error instanceof ProviderError) {
           const conflict = (error as { conflict?: (ShipConflict & { path: string; baseBranch: string }) | null }).conflict ?? null;
           if (error.code === "ship_conflict") this.noteShipConflict(task, error.message, conflict);
+          // GitHub refused the fetch or the push, nothing landed: an expired login says exactly what fixes it.
+          // No retry here: the approval's last word was spent on this push.
+          if (partial.length === 0 && (error.code === "ship_fetch" || error.code === "ship_push")) {
+            const login = await this.readGithubLogin(task, options.signal);
+            if (login.valid === false) throw this.expiredGithubLogin(task, login.expiresAt, { forShip: true, refused: error.code === "ship_fetch" ? "fetch" : "push" });
+          }
           // What landed stays on the error, for the caller's record (auto delivery logs each landed repo with Undo).
           throw Object.assign(new TaskError(error.message, error.code ?? "ship_failed"), { shipped: partial });
         }

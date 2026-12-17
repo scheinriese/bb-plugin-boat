@@ -34,6 +34,10 @@ export const BOAT_CAPABILITIES: SandboxCapabilities = {
   autoStop: { extendable: true, seesBbActivity: false },
   agentBusyState: true,
   pacedWakes: true,
+  // A resume pushes the environment's config, a fresh GitHub login with it.
+  // `boat env upgrade` only re-pins sandboxes behind their environment's
+  // latest version: one already on it keeps its old login.
+  githubLoginOnResume: true,
   previews: "token-link",
   bbEnrollment: true,
   concurrencyUnit: "sandboxes",

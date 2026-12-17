@@ -115,7 +115,7 @@ test("a chat worker's sleeping machine is woken to check an expired login before
     env.boat.sandboxes.get(sandboxId)!.state = "idle";
   };
   env.boat.login = { valid: false, expiresAt: null };
-  await assert.rejects(env.service.followup(task.id, "Fix it."), (error: unknown) => error instanceof TaskError && error.code === "github_token_expired" && /boat env upgrade web/.test(error.hint ?? ""));
+  await assert.rejects(env.service.followup(task.id, "Fix it."), (error: unknown) => error instanceof TaskError && error.code === "github_token_expired" && /`bb boat sandbox stop bx_\w+`, then `bb boat sandbox wake bx_\w+`/.test(error.hint ?? ""));
   assert.equal(env.boat.loginChecks.length, 1);
   assert.ok(env.chat.resumed.length > 0);
   // Refreshed meanwhile: the follow-up goes out.

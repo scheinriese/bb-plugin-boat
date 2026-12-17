@@ -149,7 +149,7 @@ test("a follow-up on a sandbox whose GitHub login expired is stopped with what t
   await harness.runCli(["task", "show", task.id, "--refresh"]);
   const followup = await harness.runCli(["task", "followup", task.id, "--message", "Fix the nit."], { threadId: "thr_orch" });
   assert.notEqual(followup.exitCode, 0);
-  assert.match(`${followup.stdout}${followup.stderr}`, /expired GitHub login \(boat's GitHub tokens last about 8 hours[\s\S]*boat env upgrade/);
+  assert.match(`${followup.stdout}${followup.stderr}`, /expired GitHub login \(boat's GitHub tokens last about 8 hours[\s\S]*`bb boat sandbox stop \S+`, then `bb boat sandbox wake \S+`/);
   // boat refreshed it: the follow-up goes through.
   edit((current) => {
     current.loginExpired = false;

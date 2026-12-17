@@ -127,6 +127,12 @@ export interface SandboxCapabilities {
    * and never take or hold one of boat.dev's.
    */
   pacedWakes?: boolean;
+  /**
+   * A stop and resume gives the sandbox a fresh GitHub login (boat.dev puts
+   * one in when it pushes the sandbox's environment config, at a start or a
+   * resume): a ship renews an expired login that way. Absent: it doesn't.
+   */
+  githubLoginOnResume?: boolean;
   /** How a sandbox port is opened: a link that carries its own token. */
   previews: "token-link";
   /** bb can run its daemon there (task chats and cloud orchestrators). */
