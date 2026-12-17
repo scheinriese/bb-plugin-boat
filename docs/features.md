@@ -910,10 +910,21 @@ own.
   push. The last result per repo shows in the project settings and
   `bb boat status`; the setup checklist shows the newest one.
 - **Expired GitHub logins.** boat gives sandboxes a GitHub token that lasts
-  about 8 hours. Before a follow-up that needs GitHub (a push, a pull
-  request) or a ship, the plugin checks it. An expired one is reported with
-  what to do: `boat env upgrade <name>` to refresh running sandboxes, or a
-  new task.
+  about 8 hours, and puts a fresh one in only when a sandbox starts or
+  resumes. (`boat env upgrade <name>` only moves sandboxes that are behind
+  the environment's latest version, so it doesn't renew the login of one
+  that's already on it.) Before a follow-up that needs GitHub (a push, a
+  pull request) or a ship, the plugin checks the login. Before a ship's
+  checks, it renews a login that ran out, or runs out within 45 minutes,
+  with one stop and resume of the sandbox. A stop keeps the disk, so the
+  approved commits come back as they were, and the ship still pushes
+  exactly the approved head. It doesn't do this when another task or a
+  chat is working there, when processes are still running in the sandbox,
+  or when the resume could be a paid extra start. In those cases, or when
+  the login is still expired afterwards, the ship stops and names the
+  sandbox and the fix: `bb boat sandbox stop <id>`, then
+  `bb boat sandbox wake <id>`, then ship again. A push GitHub refuses
+  because the login ran out says the same, and isn't retried.
 
 ## Screenshots and recordings
 

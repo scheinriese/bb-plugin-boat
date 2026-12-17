@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **An approval survives a follow-up that doesn't change the commits.** A
+  follow-up turn used to reset an approving review as soon as it started,
+  even when the agent only answered a question. Now the plugin compares the
+  heads when the turn ends: in every repo the task touches, unchanged keeps
+  the approval (auto-ship can still go ahead), and any new commit, amend or
+  rebase, or heads it can't read, shows "Changed since the last review".
+  `boat_ship` still refuses a head that isn't the approved one.
+- **A ship renews an expired sandbox GitHub login.** boat.dev puts a fresh
+  login into a sandbox only at a start or resume, and `boat env upgrade`
+  doesn't touch a sandbox already on the latest environment version ("0
+  sandboxes upgraded"). Before a ship's checks, the plugin now stops and
+  resumes the sandbox once to renew a login that ran out, then pushes
+  exactly the approved head. When that isn't safe (other work in the
+  sandbox, or the resume could be a paid start) or doesn't help, the ship
+  stops with the sandbox's id and the commands that fix it:
+  `bb boat sandbox stop <id>`, then `bb boat sandbox wake <id>`.
 - **Auto-ship decides checks per repo, so a repo without package.json no
   longer blocks a ship.** A task across two repos, one of them without a
   package.json (a Python or docs repo, say), was refused with "the
