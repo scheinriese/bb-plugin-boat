@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import plugin from "../server.ts";
-import { createTestHost } from "./fakes.ts";
+import { createTestHost, shipPosted } from "./fakes.ts";
 import { decisionRelay } from "../src/rpc.ts";
 
 const fakeBoat = fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url));
@@ -38,7 +38,12 @@ async function setup(t: { after(fn: () => unknown): void }) {
     await harness.lifecycle.dispose();
   });
   harness.sdk.stub("threads.get", async () => ({ id: "thr_orch", environmentId: null, deletedAt: null, archivedAt: null }));
-  harness.sdk.stub("threads.send", async () => ({ ok: true, delivery: "sent" }));
+  // What the plugin posts into chats: a ship's outcome comes as one of these.
+  const posted: string[] = [];
+  harness.sdk.stub("threads.send", async (args: unknown) => {
+    posted.push(JSON.stringify(args));
+    return { ok: true, delivery: "sent" };
+  });
   harness.sdk.stub("threads.getPluginMetadata", async () => ({ role: "orchestrator" }));
   harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_1" }));
   await plugin(bb);
@@ -56,7 +61,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
         current.sandboxes[convo.sandboxId].state = "idle";
       }
     });
-  return { harness, state, edit, finishAll };
+  return { harness, state, edit, finishAll, posted };
 }
 
 test("snapshots: save, list, start from one, and plain errors", async (t) => {
@@ -141,7 +146,7 @@ test("a reported preview becomes a private boat host link, and Wake brings a sto
 });
 
 test("a project that ships after approval: set it, then ship only on the user's word in chat", async (t) => {
-  const { harness, state, finishAll } = await setup(t);
+  const { harness, state, finishAll, posted } = await setup(t);
   const added = await harness.runCli(["project", "add", "--name", "Storefront", "--repo", "acme/storefront@master", "--environment", "storefront"]);
   assert.equal(added.exitCode, 0, added.stderr);
   const set = await harness.runCli(["project", "set", "storefront", "--delivery", "push"]);
@@ -188,7 +193,9 @@ test("a project that ships after approval: set it, then ship only on the user's 
   assert.match(`${elsewhere.stdout}${elsewhere.stderr}`, /this chat isn't the task's orchestrator/);
   const shipped = await harness.runCli(["task", "ship", task.id], { threadId: "thr_orch" });
   assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
-  assert.match(shipped.stdout, /Shipped 2 commits to master \(abcdef1\)\.\nTask t_[0-9a-f]+ is closed; its sandbox is deleted\./);
+  // It goes on in the background; the orchestrator chat hears the outcome.
+  assert.match(shipped.stdout, /^Ship started, you'll be told the outcome\./);
+  assert.match(await shipPosted(posted, task.id), /\[boat\] Shipped task t_[0-9a-f]+ \\"Sticky header\\": Shipped 2 commits to master \(abcdef1\)\. Task t_[0-9a-f]+ is closed; its sandbox is deleted\./);
   const shipScript = (state().ships as { script: string }[]).at(-1)!.script;
   assert.match(shipScript, /git rebase --quiet 'origin\/master'/);
   assert.match(shipScript, /git push --no-verify --quiet origin 'HEAD:refs\/heads\/master'/);
@@ -226,11 +233,16 @@ test("a ship conflict names the files everywhere, and the work it changed needs 
     ].join("\n");
   });
   const why = "its commits conflict with the latest master in `package.json` (changed by 1a2b3c4 `Add the videos:test suite`). The task's agent must rebase and resolve them.";
+  // The ship goes on in the background: the conflict comes back as its outcome, in the orchestrator chat.
+  let from = sent.length;
   const cli = await harness.runCli(["task", "ship", task.id], { threadId: "thr_orch" });
-  assert.notEqual(cli.exitCode, 0);
-  assert.ok(`${cli.stdout}${cli.stderr}`.includes(why), `${cli.stdout}${cli.stderr}`);
+  assert.match(cli.stdout, /^Ship started, /);
+  const conflict = await shipPosted(sent, task.id, from);
+  assert.ok(conflict.includes(`Not shipped: task ${task.id}`) && conflict.includes(why), conflict);
+  from = sent.length;
   const tool = await harness.callAgentTool("boat_ship", { task_id: task.id }, { threadId: "thr_orch" });
-  assert.ok(JSON.stringify(tool).includes(why), JSON.stringify(tool));
+  assert.match(JSON.stringify(tool), /Ship started, /);
+  assert.ok((await shipPosted(sent, task.id, from)).includes(why));
   // The task page's detail says the same.
   const detail = (await harness.callRpc("task", { id: task.id })) as { task: { shipApproval: { message: string; changes: unknown } | null } };
   assert.ok(detail.task.shipApproval?.message.endsWith(why));
@@ -271,8 +283,10 @@ test("a ship conflict names the files everywhere, and the work it changed needs 
   edit((current) => {
     delete current.shipOutput;
   });
+  from = sent.length;
   const shipped = await harness.runCli(["task", "ship", task.id, "--keep-open"], { threadId: "thr_orch" });
   assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
+  assert.match(await shipPosted(sent, task.id, from), /\[boat\] Shipped task /);
   const after = (await harness.callRpc("task", { id: task.id })) as { task: { shipApproval: unknown } };
   assert.equal(after.task.shipApproval, null);
 
@@ -286,7 +300,7 @@ test("a ship conflict names the files everywhere, and the work it changed needs 
 });
 
 test("a watchdog notice about a task isn't a report of its turn: the user's OK to ship still counts", async (t) => {
-  const { harness, finishAll } = await setup(t);
+  const { harness, finishAll, posted } = await setup(t);
   await harness.runCli(["project", "add", "--name", "Storefront", "--repo", "acme/storefront@master", "--environment", "storefront"]);
   await harness.runCli(["project", "set", "storefront", "--delivery", "push"]);
   const started = await harness.runCli(["task", "start", "--project", "storefront", "--title", "Sticky header", "--brief", "Do it.", "--json"], { threadId: "thr_orch" });
@@ -303,5 +317,5 @@ test("a watchdog notice about a task isn't a report of its turn: the user's OK t
   harness.sdk.stub("threads.conversationOutline", async () => ({ items: outline, maxSeq: outline.length }));
   const shipped = await harness.runCli(["task", "ship", task.id], { threadId: "thr_orch" });
   assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
-  assert.match(shipped.stdout, /Shipped 2 commits to master/);
+  assert.match(await shipPosted(posted, task.id), /Shipped 2 commits to master/);
 });

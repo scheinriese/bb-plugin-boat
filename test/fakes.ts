@@ -58,6 +58,22 @@ export async function createTestHost(options: Omit<CreateFakePluginHostOptions, 
   return host;
 }
 
+/**
+ * A ship boat_ship or `bb boat task ship` started goes on in the background
+ * (src/ship-jobs.ts): wait for the [boat] message that tells its outcome
+ * among the chat posts `sent` records (threads.send's arguments, as JSON or
+ * text), after the first `from` of them, and return it.
+ */
+export async function shipPosted(sent: readonly string[], taskId: string, from = 0): Promise<string> {
+  const told = new RegExp(`\\[boat\\] (Shipped task ${taskId}|Not shipped: task ${taskId}|Shipped part of task ${taskId})`);
+  for (let i = 0; i < 1000; i++) {
+    const found = sent.slice(from).find((entry) => told.test(entry));
+    if (found !== undefined) return found;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`No outcome was posted for the ship of ${taskId}`);
+}
+
 export function memoryStore(): TaskStore {
   const db = new DatabaseSync(":memory:");
   for (const statement of TaskStore.migrations()) db.exec(statement);

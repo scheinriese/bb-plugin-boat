@@ -149,7 +149,7 @@ test("boat_ship returns at once while the checks run in the background; the ship
   e.review("t_ship", "t_rev");
   e.hold();
   const reply = await e.tool("t_ship");
-  assert.equal(reply, startedText(null));
+  assert.equal(reply, startedText({ checks: true }));
   assert.match(reply, /^Ship started: checks running, you'll be told the outcome\./);
   // It returned while the checks still run: nothing pushed yet, and the ship is on record.
   await until("the checks started", () => e.now.checkRuns === 1);
@@ -317,23 +317,48 @@ test("a restart while a ship was pushing says some of it may have landed; one by
   assert.ok(readAutoShips(e.runtime).find((entry) => entry.taskId === "t_ship"), "another task's failure stays");
 });
 
-test("a ship by hand (no checks) still answers in its own call, and is on record only while it runs", async (t) => {
+test("a ship on the owner's own OK in chat (no checks) goes to the background too: it returns at once, is on record until it ends, and its outcome is posted", async (t) => {
   const e = await setup(t);
   await e.task();
-  // The owner's OK in a project that ships after approval: no checks, so no background.
+  // A project that ships after approval: the owner wrote here since the report.
   (e.runtime as { chatApproval: unknown }).chatApproval = async () => ({ ok: true, reason: "" });
+  // The push waits (a sandbox waking, say) until it's let go.
   const before = e.env.boat.ship.bind(e.env.boat);
+  let release!: () => void;
+  const pushing = new Promise<void>((resolve) => { release = resolve; });
   let seen: string[] | null = null;
   e.env.boat.ship = async (...args: Parameters<typeof before>) => {
     seen = e.jobRows();
+    await pushing;
     return before(...args);
   };
   const reply = await e.tool("t_ship");
-  assert.match(reply, /^Shipped 2 commits to main \(abcdef1\)\./);
-  assert.deepEqual(seen, ["t_ship"], "recorded while it pushed");
+  assert.equal(reply, "Ship started, you'll be told the outcome. A [boat] message in this chat brings it: don't poll, and don't ship it again meanwhile.");
+  await until("it pushes", () => seen !== null);
+  assert.deepEqual(seen, ["t_ship"], "recorded while it pushes");
+  assert.equal(e.runtime.ships!.running("t_ship")?.phase, "pushing");
+  assert.equal(e.runtime.ships!.running("t_ship")?.source, "chat");
+  // Another ship of it meanwhile starts nothing, from the CLI too.
+  assert.match(await e.tool("t_ship"), /^Already shipping, started /);
+  const cli = await e.harness.runCli(["task", "ship", "t_ship"], { threadId: "home-web" });
+  assert.match(cli.stdout, /^Already shipping, started /);
+  release();
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  assert.equal(e.env.boat.ships.length, 1);
   assert.deepEqual(e.jobRows(), []);
-  assert.equal(e.runtime.ships!.running("t_ship"), null);
-  assert.equal(e.told.length, 0, "its own call has the outcome");
+  assert.equal(e.told.length, 1);
+  assert.match(e.told[0]!.text, /^\[boat\] Shipped task t_ship "Sticky header": Shipped 2 commits to main \(abcdef1\)\. /);
+  assert.match(e.store.latestEvent("t_ship", "shipped")?.text ?? "", /approved by the user in chat/);
+  // A refusal its own guard makes right before the push (here: the push itself fails) is posted, with Your move.
+  await e.task("t_two");
+  e.env.boat.ship = before;
+  e.env.boat.shipError = new BoatError("Couldn't ship acme/web → main: the push was refused (protected branch).", { code: "ship_push" });
+  assert.match(await e.tool("t_two"), /^Ship started, /);
+  await until("the second ship ended", () => e.runtime.ships!.running("t_two") === null);
+  assert.match(e.told.at(-1)!.text, /^\[boat\] Not shipped: task t_two "Sticky header": Couldn't ship acme\/web → main: the push was refused \(protected branch\)\./);
+  const failed = readAutoShips(e.runtime).find((entry) => entry.taskId === "t_two");
+  assert.deepEqual([failed?.kind, failed?.by], ["failed", "chat"]);
+  assert.equal(e.notices.at(-1)?.title, "Ship failed: Sticky header");
 });
 
 test("the plugin reports a ship its last run left unfinished when it starts, in that ship's chat and in Your move", async (t) => {

@@ -10,7 +10,7 @@ import plugin from "../server.ts";
 import { closeOutcomeText, describeClose } from "../src/close-outcome.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
 import { closeToast, keptSentence, shipOutcome } from "../web/logic.ts";
-import { createTestHost, makeService } from "./fakes.ts";
+import { createTestHost, makeService, shipPosted } from "./fakes.ts";
 
 const REPORT = `Done.
 === REPORT ===
@@ -164,7 +164,12 @@ test("the CLI and the agent tool say a shipped task closed and why its sandbox s
     await harness.lifecycle.dispose();
   });
   harness.sdk.stub("threads.get", async () => ({ id: "thr_orch", environmentId: null, deletedAt: null, archivedAt: null }));
-  harness.sdk.stub("threads.send", async () => ({ ok: true, delivery: "sent" }));
+  // What the plugin posts into chats: a ship's outcome comes as one of these.
+  const sent: string[] = [];
+  harness.sdk.stub("threads.send", async (args: unknown) => {
+    sent.push(JSON.stringify(args));
+    return { ok: true, delivery: "sent" };
+  });
   harness.sdk.stub("threads.getPluginMetadata", async () => ({ role: "orchestrator" }));
   harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_1" }));
   await plugin(bb);
@@ -200,8 +205,11 @@ test("the CLI and the agent tool say a shipped task closed and why its sandbox s
   }));
   const shipped = await harness.runCli(["task", "ship", task.id], { threadId: "thr_orch" });
   assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
-  assert.match(shipped.stdout, new RegExp(`Task ${task.id} is closed; its sandbox is kept: task ${review.id} still uses it\\.`));
-  assert.doesNotMatch(shipped.stdout, /stays open/);
+  assert.match(shipped.stdout, /^Ship started, you'll be told the outcome\./);
+  // The ship goes on in the background; its outcome in the orchestrator chat says the same.
+  const outcome = await shipPosted(sent, task.id);
+  assert.match(outcome, new RegExp(`Task ${task.id} is closed; its sandbox is kept: task ${review.id} still uses it\\.`));
+  assert.doesNotMatch(outcome, /stays open/);
 
   // The review closes through the agent tool: now the sandbox goes.
   const closed = await harness.callAgentTool("boat_close", { task_id: review.id }, { threadId: "thr_orch" });

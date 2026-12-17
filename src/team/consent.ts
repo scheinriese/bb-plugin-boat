@@ -334,6 +334,10 @@ export type ShipConsent =
        * audit, as its own failures are logged (plugin: the auto-ship policy).
        */
       runsChecks?: { by: "plugin" | "chief" };
+      /** It holds this long before the push so the owner can cancel it (a Team grant's hold), in ms. */
+      holdMs?: number;
+      /** The owner's approval in the chief's chat it ships under (AutoShip.approvedShip), if any. */
+      approvalId?: string;
     }
   | { ok: false; reason: string; hint: string | null };
 
@@ -437,6 +441,7 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
   return {
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
+    holdMs: engine.holdMs,
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
       const recheck = () => {

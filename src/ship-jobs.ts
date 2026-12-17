@@ -1,21 +1,25 @@
 // Ships on their way: boat_ship (src/tools.ts), `bb boat task ship`
-// (src/cli.ts) and the owner's Ship click (src/rpc.ts). One ship per task at
-// a time: another one for it says "already shipping" instead of starting a
-// second run. Each is recorded (ship_jobs) until it ends, so a
-// ship a plugin restart cut off is reported at the next start ("interrupted,
-// ship again") instead of leaving its chat waiting for an outcome that never
-// comes.
+// (src/cli.ts), the chief's ship on the owner's words (team_owner_approve,
+// src/team/chief-consent.ts) and the owner's Ship click (src/rpc.ts). One
+// ship per task at a time: another one for it says "already shipping"
+// instead of starting a second run. Each is recorded (ship_jobs) until it
+// ends, so a ship a plugin restart cut off is reported at the next start
+// ("interrupted, ship again") instead of leaving its chat waiting for an
+// outcome that never comes.
 //
-// A ship whose guard runs the checks first (auto-ship, or the owner's OK in
-// the chief's chat: ShipConsent.runsChecks) can take half an hour, longer
-// than an agent's tool call lives. boat_ship checks the guard in the
-// caller's turn, as before, then returns at once: the checks, the hold where
-// it applies and the push run here in the background, on the same path with
-// every gate, final check and consent rule unchanged (the guard's
-// beforeShip, BoatService.shipTask, then its ran or failed), and one more:
-// a task closed or discarded while its checks ran ships nothing. The outcome
-// is posted to the task's orchestrator chat; one that didn't ship also goes
-// to Your move with a push notice, as an auto-ship failure does.
+// A ship can take longer than an agent's tool call lives: waking its
+// sandbox, a Team grant's 30-second hold, the checks the plugin runs first
+// (auto-ship, or the owner's OK in the chief's chat: ShipConsent.runsChecks)
+// for half an hour, the push. So every ship that boat_ship or the chief
+// starts checks its guard in the caller's turn, as before, then goes on
+// here in the background and the call returns at once: the sandbox, the
+// hold, the checks and the push run on the same path with every gate, final
+// check and consent rule unchanged (the guard's beforeShip,
+// BoatService.shipTask, then its ran or failed), and one more: a task closed
+// or discarded meanwhile ships nothing. The outcome is posted to the task's
+// orchestrator chat; one that didn't ship also goes to Your move with a push
+// notice, as an auto-ship failure does. (The owner's Ship click already runs
+// apart from its request, and tells its own outcome in the task's chats.)
 import type Database from "better-sqlite3";
 import { describeClose } from "./close-outcome.ts";
 import type { Runtime } from "./runtime.ts";
@@ -40,6 +44,8 @@ export interface ShipJob {
   background: boolean;
   /** checking: the guard, the checks and the hold, before anything is pushed; pushing: the push has started. */
   phase: "checking" | "pushing";
+  /** The owner's approval in the chief's chat it ships under, if any (the owner's newer words there retire it). */
+  approvalId?: string | null;
   baseBranch: string | null;
   startedAt: string;
 }
@@ -77,9 +83,18 @@ const plural = (n: number) => `${n} commit${n === 1 ? "" : "s"}`;
 /** The audit's `by` for a failed ship: the plugin's own (auto), the chief's chat, else the owner's own OK. */
 const auditBy = (source: ShipSource): "plugin" | "chief" | "chat" => (source === "auto" ? "plugin" : source === "chief" ? "chief" : "chat");
 
+/** A running job's own handles, never recorded: its stop, its end, and why it was replaced (supersede). */
+interface JobControl {
+  cancel: AbortController | null;
+  ended: Promise<void>;
+  end(): void;
+  superseded: string | null;
+}
+
 export class ShipJobs {
   private readonly deps: ShipJobsDeps;
   private readonly jobs = new Map<string, ShipJob>();
+  private readonly controls = new WeakMap<ShipJob, JobControl>();
 
   constructor(deps: ShipJobsDeps) {
     this.deps = deps;
@@ -109,8 +124,12 @@ export class ShipJobs {
     return `Already shipping, started ${when}.${told}`;
   }
 
-  /** Start recording a ship of `task`; null when one is already on its way (running() says which). */
-  begin(task: Task, input: { source: ShipSource; background: boolean; threadId: string | null }): ShipJob | null {
+  /**
+   * Start recording a ship of `task`; null when one is already on its way
+   * (running() says which). `cancel`: what stops it when a newer approval
+   * replaces it (supersede).
+   */
+  begin(task: Task, input: { source: ShipSource; background: boolean; threadId: string | null; approvalId?: string | null; cancel?: AbortController }): ShipJob | null {
     if (this.jobs.has(task.id)) return null;
     const job: ShipJob = {
       taskId: task.id,
@@ -121,7 +140,13 @@ export class ShipJobs {
       phase: "checking",
       baseBranch: task.baseBranch,
       startedAt: new Date(this.now()).toISOString(),
+      ...(input.approvalId ? { approvalId: input.approvalId } : {}),
     };
+    let end!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    this.controls.set(job, { cancel: input.cancel ?? null, ended, end, superseded: null });
     this.jobs.set(task.id, job);
     this.save(job);
     this.deps.changed();
@@ -135,10 +160,30 @@ export class ShipJobs {
     this.save(job);
   }
 
+  /**
+   * Stop a ship whose approval no longer holds (the owner's newer words in
+   * the chief's chat retired it, so it would refuse at its final gate
+   * anyway), and wait for it to end: a ship under their newer OK replaces it.
+   * Its chat is told it was replaced, not that it failed.
+   */
+  async supersede(job: ShipJob, why: string): Promise<void> {
+    const control = this.controls.get(job);
+    if (!control || this.jobs.get(job.taskId) !== job) return;
+    control.superseded = why;
+    control.cancel?.abort(new Error(why));
+    await control.ended;
+  }
+
+  /** Was this job replaced (supersede)? */
+  superseded(job: ShipJob): boolean {
+    return (this.controls.get(job)?.superseded ?? null) !== null;
+  }
+
   /** It ended (shipped, refused or failed). One the plugin's unloading stopped stays recorded: the next start reports it. */
   end(job: ShipJob): void {
     if (this.jobs.get(job.taskId) !== job) return;
     this.jobs.delete(job.taskId);
+    this.controls.get(job)?.end();
     if (!this.deps.lifecycle.aborted) {
       try {
         // Its own row only: on a reload, the next run may have one of its own for this task.
@@ -221,6 +266,14 @@ export class ShipJobs {
     const what = `task ${job.taskId} "${job.title}"`;
     if (outcome.ok) {
       await this.post(job, `[boat] Shipped ${what}: ${outcome.text}`);
+      return;
+    }
+    // Replaced by a ship under the owner's newer OK: not a failure to report.
+    const replaced = this.controls.get(job)?.superseded ?? null;
+    if (replaced !== null) {
+      const text = `The earlier ship of ${what} stopped before it pushed anything: ${replaced}.`;
+      this.deps.event(job.taskId, "ship-replaced", text);
+      await this.post(job, `[boat] ${text}`);
       return;
     }
     const reason = message(outcome.error).replace(/^Not shipped: /, "");
@@ -327,10 +380,17 @@ export function interruptedText(job: Pick<ShipJob, "taskId" | "title" | "phase" 
     : `Ship of ${what} was interrupted: Harbormaster restarted before it pushed anything. Ship again.`;
 }
 
+/** "checks running (about 33 min)", "a 30 s hold first so the owner can cancel it", or nothing: what a ship does before its push. */
+export function startedWhat(kind: { checks: boolean; estimateMs?: number | null; holdMs?: number | null }): string {
+  if (kind.checks) return `checks running${kind.estimateMs ? ` (about ${Math.max(1, Math.round(kind.estimateMs / 60_000))} min)` : ""}`;
+  if (kind.holdMs) return `a ${Math.max(1, Math.round(kind.holdMs / 1000))} s hold first so the owner can cancel it`;
+  return "";
+}
+
 /** What boat_ship says when it starts a ship in the background. */
-export function startedText(estimateMs: number | null): string {
-  const about = estimateMs === null ? "" : ` (about ${Math.max(1, Math.round(estimateMs / 60_000))} min)`;
-  return `Ship started: checks running${about}, you'll be told the outcome. A [boat] message in this chat brings it: don't poll, and don't ship it again meanwhile.`;
+export function startedText(kind: { checks: boolean; estimateMs?: number | null; holdMs?: number | null }): string {
+  const what = startedWhat(kind);
+  return `Ship started${what ? `: ${what}` : ""}, you'll be told the outcome. A [boat] message in this chat brings it: don't poll, and don't ship it again meanwhile.`;
 }
 
 /** What landed, in a line: "2 commits to main (abc1234), 1 commit to main (def5678)". */
@@ -350,10 +410,10 @@ export type ShipCall =
 
 /**
  * boat_ship and `bb boat task ship` on a push task: the guard now, in the
- * caller's turn (src/team/consent.ts shipConsent), then the ship. One that
- * runs the checks first goes on in the background and this returns at once;
- * any other ships in this call, as before. A task already shipping starts
- * nothing.
+ * caller's turn (src/team/consent.ts shipConsent), then the ship, which goes
+ * on in the background while this returns at once. A task already shipping
+ * starts nothing. (Without the registry, in tests that don't wire it, it
+ * ships in this call.)
  */
 export async function shipFromChat(runtime: Runtime, input: { threadId: string | null | undefined; task: Task; keepOpen: boolean; signal?: AbortSignal }): Promise<ShipCall> {
   const { service } = runtime;
@@ -361,12 +421,14 @@ export async function shipFromChat(runtime: Runtime, input: { threadId: string |
   const { task } = input;
   const busy = ships?.running(task.id);
   if (busy) return { kind: "already", text: ships!.busyText(busy), job: busy };
-  // Until it's known whether the ship runs in the background, a stop of the caller's turn stops it, as before.
+  // While the guard is read, a stop of the caller's turn stops it, as before.
   const turn = new AbortController();
   const follow = () => turn.abort(input.signal?.reason);
   if (input.signal?.aborted) follow();
   else input.signal?.addEventListener("abort", follow, { once: true });
-  const signal = ships ? AbortSignal.any([turn.signal, ships.lifecycle]) : turn.signal;
+  // A ship under an approval the owner's newer words retired is stopped for the one under their newer OK (supersede).
+  const cancel = new AbortController();
+  const signal = ships ? AbortSignal.any([turn.signal, cancel.signal, ships.lifecycle]) : turn.signal;
   try {
     const check = await shipConsent(runtime, input.threadId, task, signal);
     if (!check.ok) {
@@ -376,26 +438,24 @@ export async function shipFromChat(runtime: Runtime, input: { threadId: string |
     if (turn.signal.aborted) throw new TaskError("Not shipped: it was stopped before it started, and nothing was pushed.", "cancelled");
     if (ships === null) return await shipHere(runtime, task, check, input.keepOpen, signal, null);
     const source: ShipSource = check.runsChecks ? (check.runsChecks.by === "chief" ? "chief" : "auto") : "chat";
-    const background = check.runsChecks !== undefined;
-    // What would refuse it at once refuses it now, not half an hour later (a chat task's status read fresh, as shipTask reads it).
-    if (background) service.assertShippable(await service.refreshChatTask(task.id));
-    const job = ships.begin(task, { source, background, threadId: task.orchestratorThreadId ?? input.threadId ?? null });
+    const checks = check.runsChecks !== undefined;
+    // What would refuse it at once refuses it now, not later (a chat task's status read fresh, as shipTask reads it).
+    service.assertShippable(await service.refreshChatTask(task.id));
+    const job = ships.begin(task, { source, background: true, threadId: task.orchestratorThreadId ?? input.threadId ?? null, approvalId: check.approvalId ?? null, cancel });
     if (job === null) {
       const other = ships.running(task.id)!;
       return { kind: "already", text: ships.busyText(other), job: other };
     }
-    if (!background) {
-      try {
-        return await shipHere(runtime, task, check, input.keepOpen, signal, job);
-      } finally {
-        ships.end(job);
-      }
-    }
     // From here the ship is the plugin's: the caller's turn ends now, and stopping it no longer stops the ship.
     input.signal?.removeEventListener("abort", follow);
-    const estimate = ships.estimate(task);
-    void shipInBackground(runtime, ships, job, task, check, input.keepOpen, signal);
-    return { kind: "started", text: startedText(estimate), job, estimateMinutes: estimate === null ? null : Math.max(1, Math.round(estimate / 60_000)) };
+    const estimate = checks ? ships.estimate(task) : null;
+    runInBackground(runtime, job, task, check, { keepOpen: input.keepOpen, signal });
+    return {
+      kind: "started",
+      text: startedText({ checks, estimateMs: estimate, holdMs: check.holdMs ?? null }),
+      job,
+      estimateMinutes: estimate === null ? null : Math.max(1, Math.round(estimate / 60_000)),
+    };
   } finally {
     input.signal?.removeEventListener("abort", follow);
   }
@@ -425,22 +485,49 @@ async function shipHere(runtime: Runtime, task: Task, check: Extract<ShipConsent
   return { kind: "shipped", text: [...shippedLines(result.shipped), outcome.text].join("\n"), result, keptBecause: outcome.keptBecause };
 }
 
-async function shipInBackground(runtime: Runtime, ships: ShipJobs, job: ShipJob, task: Task, check: Extract<ShipConsent, { ok: true }>, keepOpen: boolean, signal: AbortSignal): Promise<void> {
+/**
+ * A ship begun as a background job (ShipJobs.begin): run it apart from the
+ * call that started it, which returns at once, and post its outcome when it
+ * ends. `signal`: the one the guard was read with (the plugin's lifetime, and
+ * the job's own stop). `shipped`: more to tell once it shipped (the chief's
+ * push notice).
+ */
+export function runInBackground(
+  runtime: Runtime,
+  job: ShipJob,
+  task: Task,
+  check: Extract<ShipConsent, { ok: true }>,
+  options: { keepOpen: boolean; signal: AbortSignal; shipped?: () => Promise<void> | void },
+): void {
+  void shipInBackground(runtime, runtime.ships!, job, task, check, options);
+}
+
+async function shipInBackground(runtime: Runtime, ships: ShipJobs, job: ShipJob, task: Task, check: Extract<ShipConsent, { ok: true }>, options: { keepOpen: boolean; signal: AbortSignal; shipped?: () => Promise<void> | void }): Promise<void> {
   const started = Date.now();
+  // Only a ship with checks that ran them to the end times them for the next one's estimate.
+  const timed = check.runsChecks !== undefined;
   try {
     let outcome: { ok: true; text: string } | { ok: false; error: unknown };
     try {
-      const result = await shipNow(runtime, task, check, keepOpen, signal, job);
-      ships.noteTime(task, Date.now() - started);
+      const result = await shipNow(runtime, task, check, options.keepOpen, options.signal, job);
+      if (timed) ships.noteTime(task, Date.now() - started);
       const closed = await describeClose(runtime.service, result).catch(() => null);
       outcome = { ok: true, text: [...shippedLines(result.shipped), closed?.text ?? ""].join(" ").trim() };
     } catch (error) {
       // Checks that ran to the end and failed timed the run too.
-      if (error instanceof TaskError && error.code === "checks_failed") ships.noteTime(task, Date.now() - started);
+      if (timed && !ships.superseded(job) && error instanceof TaskError && error.code === "checks_failed") ships.noteTime(task, Date.now() - started);
       outcome = { ok: false, error };
     }
     // Ended before it's told: the outcome may start a turn that ships it again.
     ships.end(job);
+    if (outcome.ok && options.shipped) {
+      // It shipped: nothing said after this makes it "not shipped".
+      try {
+        await options.shipped();
+      } catch (error) {
+        runtime.bb.log.warn(`after shipping ${task.id}: ${message(error)}`);
+      }
+    }
     await ships.settle(job, outcome);
   } catch (error) {
     try {

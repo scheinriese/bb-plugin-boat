@@ -858,6 +858,7 @@ export class AutoShip {
       ok: true,
       approval: `by the owner in the chief's chat (${work.id}; independent review ${bound.reviewId}; checks Harbormaster ran at the reviewed head)`,
       runsChecks: { by: "chief" },
+      approvalId: work.id,
       beforeShip: async (current) => {
         const verify = async () => {
           still(current);

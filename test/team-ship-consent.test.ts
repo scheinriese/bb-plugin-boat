@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import plugin from "../server.ts";
-import { createTestHost } from "./fakes.ts";
+import { createTestHost, shipPosted } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import type { Ask, Grant, Member, TeamState } from "../contract-team.ts";
 import { setEffectHoldForTests } from "../src/team/engine.ts";
@@ -126,7 +126,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const grants = async (askId: string) => (await state()).grants.filter((g: Grant) => g.askId === askId);
   const text = (result: unknown) => JSON.stringify(result);
   return {
-    harness, task, lead, chief, ask, approveInTray, grants, text, state, finishAll, report, reported, edit,
+    harness, task, lead, chief, ask, approveInTray, grants, text, state, finishAll, report, reported, edit, sent,
     setOutline: (items: Item[]) => {
       outline = items;
     },
@@ -174,8 +174,11 @@ test("Team on: one tray tap lets the lead's boat_ship ship once, spends the gran
   assert.equal(confirmed.state, "answered");
   // Only the task's own lead chat can use it.
   assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "home-chief" })), /this chat isn't the task's orchestrator/);
+  // The ship returns at once; its hold and push go on in the background, and the outcome comes to the lead's chat.
+  const from = e.sent.length;
   const shipped = await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" });
-  assert.match(e.text(shipped), /Shipped 2 commits to master \(abcdef1\)/);
+  assert.match(e.text(shipped), /Ship started: a 1 s hold first so the owner can cancel it, you'll be told the outcome\./);
+  assert.match(await shipPosted(e.sent, e.task.id, from), /\[boat\] Shipped task t_[0-9a-f]+ .*: Shipped 2 commits to master \(abcdef1\)/);
   const [grant] = await e.grants(ask.id);
   assert.equal(grant.usesLeft, 0);
   assert.equal(grant.status, "used");
@@ -210,9 +213,11 @@ test("Team on: the chief's ask for a lead lets that lead ship from the CLI; a ne
   const again = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id, "Ship the sticky header again"), { threadId: "home-chief" });
   const { ask: fresh } = JSON.parse((again as { content: { text: string }[] }).content[0].text) as { ask: Ask };
   await e.approveInTray(fresh.id);
+  const from = e.sent.length;
   const shipped = await e.harness.runCli(["task", "ship", e.task.id], { threadId: "thr_orch" });
   assert.equal(shipped.exitCode, 0, shipped.stderr || shipped.stdout);
-  assert.match(shipped.stdout, /Shipped 2 commits to master \(abcdef1\)/);
+  assert.match(shipped.stdout, /^Ship started: a 1 s hold first/);
+  assert.match(await shipPosted(e.sent, e.task.id, from), /Shipped 2 commits to master \(abcdef1\)/);
   assert.equal((await e.grants(fresh.id))[0].usesLeft, 0);
 });
 
@@ -223,8 +228,12 @@ test("Team on: a push that fails after using the grant keeps the use spent and t
   await e.approveInTray(ask.id);
   // The head matches, the use is spent, then the push stops on a conflict.
   e.edit((current) => { current.shipFail = "conflict"; });
+  const from = e.sent.length;
   const failed = await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" });
-  assert.doesNotMatch(e.text(failed), /Shipped/);
+  assert.match(e.text(failed), /"Ship started: a 1 s hold first/);
+  const outcome = await shipPosted(e.sent, e.task.id, from);
+  assert.match(outcome, /\[boat\] Not shipped: task t_[0-9a-f]+ /);
+  assert.doesNotMatch(outcome, /Shipped/);
   const [grant] = await e.grants(ask.id);
   assert.equal(grant.usesLeft, 0, "a failed push still spends the use");
   const after = (await e.state()).asks.find((a) => a.id === ask.id)!;
@@ -242,7 +251,9 @@ test("Team on: a ship refused before its use records no failure", async (t) => {
   await e.approveInTray(ask.id);
   // A commit after the confirm: refused before the use, so nothing failed after it.
   e.edit((current) => { current.head = "3".repeat(40); });
-  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /commits aren't the ones the owner confirmed \(approved 1111111, now 3333333\)/);
+  const from = e.sent.length;
+  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /"Ship started: a 1 s hold first/);
+  assert.match(await shipPosted(e.sent, e.task.id, from), /Not shipped: task t_[0-9a-f]+ .*commits aren't the ones the owner confirmed \(approved 1111111, now 3333333\)/);
   const [grant] = await e.grants(ask.id);
   assert.equal(grant.usesLeft, 1);
   assert.equal((await e.state()).asks.find((a) => a.id === ask.id)!.after.failure, null);
@@ -268,8 +279,10 @@ test("Team on: a ship ask that names its push task (taskId) ships from the tray 
   const confirmed = (await e.harness.callRpc("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken })) as Ask;
   assert.equal(confirmed.state, "answered");
   // The lead ships under the grant, and the ask records the effect.
+  const from = e.sent.length;
   const shipped = await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" });
-  assert.match(e.text(shipped), /Shipped 2 commits to master \(abcdef1\)/);
+  assert.match(e.text(shipped), /"Ship started: a 1 s hold first/);
+  assert.match(await shipPosted(e.sent, e.task.id, from), /Shipped 2 commits to master \(abcdef1\)/);
   const [grant] = await e.grants(ask.id);
   assert.equal(grant.usesLeft, 0);
   const after = (await e.state()).asks.find((a) => a.id === ask.id)!;
@@ -285,4 +298,36 @@ test("Team on: only a ship ask names a task with no pull request; any other ask 
   };
   assert.match(e.text(await e.harness.callAgentTool("team_create_ask", review, { threadId: "thr_orch" })), /taskId is for a pull request review, and t_[0-9a-f]+ has no pull request/);
   assert.equal((await e.state()).asks.filter((a) => a.taskId === e.task.id).length, 0);
+});
+
+test("Team on: a grant's ship returns at once; its 30-second hold runs in the background, deduped, and a Cancel in the tray then is the outcome", async (t) => {
+  setEffectHoldForTests(400);
+  t.after(() => setEffectHoldForTests(25));
+  const e = await setup(t);
+  const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id), { threadId: "thr_orch" });
+  const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  await e.approveInTray(ask.id);
+  let from = e.sent.length;
+  const started = await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" });
+  assert.match(e.text(started), /"Ship started: a 1 s hold first so the owner can cancel it, you'll be told the outcome\./);
+  // The call returned before the hold: the use isn't spent, and a second ship (the tool or the CLI) starts nothing.
+  for (let i = 0; i < 200 && !(await e.state()).asks.find((a) => a.id === ask.id)!.after.heldUntil; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const held = (await e.state()).asks.find((a) => a.id === ask.id)!;
+  assert.ok(held.after.heldUntil, "it's in its hold");
+  assert.equal((await e.grants(ask.id))[0].usesLeft, 1);
+  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /Already shipping, started /);
+  assert.match((await e.harness.runCli(["task", "ship", e.task.id], { threadId: "thr_orch" })).stdout, /^Already shipping, started /);
+  // The owner cancels it in the tray during the hold: nothing ships, the use isn't spent, and the lead's chat hears why.
+  await e.harness.callRpc("cancelHeldSend", { askId: ask.id, revision: held.revision });
+  const outcome = await shipPosted(e.sent, e.task.id, from);
+  assert.match(outcome, /\[boat\] Not shipped: task t_[0-9a-f]+ .*the owner cancelled it in the tray\. The grant's use wasn't spent\./);
+  assert.deepEqual((await e.grants(ask.id)).map((g) => [g.usesLeft, g.status]), [[1, "revoked"]]);
+  from = e.sent.length;
+  // A new tap, and the hold runs out: it ships, and the lead's chat hears that.
+  const again = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id, "Ship the sticky header again"), { threadId: "thr_orch" });
+  const { ask: fresh } = JSON.parse((again as { content: { text: string }[] }).content[0].text) as { ask: Ask };
+  await e.approveInTray(fresh.id);
+  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" })), /"Ship started: a 1 s hold first/);
+  assert.match(await shipPosted(e.sent, e.task.id, from), /\[boat\] Shipped task t_[0-9a-f]+ .*: Shipped 2 commits to master \(abcdef1\)/);
+  assert.equal((await e.grants(fresh.id))[0].usesLeft, 0);
 });
