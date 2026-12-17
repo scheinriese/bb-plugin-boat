@@ -189,3 +189,12 @@ test("a review in its task's sandbox is not refused for a plan that can't start 
   assert.ok(seen.length > 0);
   assert.ok(seen.every((input) => input.newSandbox !== true));
 });
+
+
+test("a flexible follow-up uses confirmed Codex room while Claude usage is unknown", async () => {
+  const { env, meter, task } = await finishedTask();
+  meter.set(11, 10);
+  meter.quotas.delete("claude");
+  env.setSettings({ relay: { enabled: true, preferred: "claude", switchAtPercent: 95, switchBackBelowPercent: 50, quietMinutes: 10, paidClaudeFallback: true } });
+  assert.equal((await env.service.followup(task.id, "Check spacing.")).provider, "codex");
+});

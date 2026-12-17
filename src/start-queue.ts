@@ -1,17 +1,33 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { startQuotaSchema, type QueuedStartDto } from "../contract-start-queue.ts";
-import { TaskError, type BoatService, type StartTaskInput } from "./service.ts";
+import { TaskError, type BoatService, type BoatSettings, type StartTaskInput } from "./service.ts";
 import { StartQueueStore, durableStartInput, queueDigest, type QueuedStart } from "./start-queue-store.ts";
+import { effortAgent, modelAgent } from "./tiers.ts";
 import { reviewGeneration } from "./review-policy.ts";
-import { agentForWork, automaticRoom, onlyAgent } from "./relay.ts";
+import { agentForWork, automaticRoom, onlyAgent, otherAgent } from "./relay.ts";
 import type { Provider, Task } from "./store.ts";
-import type { QuotaReader, Quotas } from "./quota.ts";
+import { quotaStatus, type QuotaReader, type Quotas } from "./quota.ts";
 
 export type StartLaunch = { kind: "started"; task: Task; pending: boolean } | { kind: "queued"; request: QueuedStartDto; pending: true };
 export interface PaidStartQuote { entry: QueuedStart; provider: Provider; quotas: ReturnType<typeof quotaRows>; quotedAt: string; expiresAt: string; policyDigest: string; policyRevision: number; claudePaidContinuation?: boolean }
 export function quotaRows(quotas: Quotas) { return [...quotas.values()].sort((a,b) => a.provider.localeCompare(b.provider)).slice(0,2).map(q => startQuotaSchema.parse(q)); }
 const waitingMessage = "Waiting for a usage reset. No sandbox has been created.";
-const quotaReset = (quotas: Quotas) => quotaRows(quotas).map(q=>q.resetsAt).filter((at): at is string => !!at && Number.isFinite(Date.parse(at))).sort()[0] ?? null;
+function queueAgents(input: QueuedStart["input"], settings: BoatSettings): Provider[] {
+  const choice = modelAgent(input.model?.trim() || null) ?? effortAgent(input.reasoningEffort?.trim() || null);
+  const design = input.role !== "review" && input.purpose === "design" && settings.preferClaudeForDesign && input.provider !== "codex" && choice !== "codex";
+  const preferred = onlyAgent(settings.agents) ?? (design ? "claude" : choice ?? input.provider ?? (input.role === "review" ? settings.reviewProvider : settings.implementProvider));
+  const fixed = input.provider != null && !input.flexibleAgent || !!input.model?.trim() || effortAgent(input.reasoningEffort?.trim() || null) !== null || design;
+  const canSwitch = settings.agents === "both" && !fixed && (settings.relay.enabled || input.role === "review" && !!input.parentTaskId && settings.autoFailover);
+  return canSwitch ? [preferred, otherAgent(preferred)] : [preferred];
+}
+function queueHold(quotas: Quotas, input: QueuedStart["input"], settings: BoatSettings, reason?: string) {
+  const providers = queueAgents(input, settings);
+  const allFull = providers.every(p => (quotas.get(p)?.usedPercent ?? -1) >= settings.relay.switchAtPercent);
+  const resetsAt = allFull ? providers.map(p => quotas.get(p)?.resetsAt).filter((at): at is string => !!at && Number.isFinite(Date.parse(at))).sort()[0] ?? null : null;
+  const unknown = providers.filter(p => !quotas.has(p));
+  const message = allFull ? `${waitingMessage} ${providers.map(p => quotaStatus(quotas, p)).join("; ")}.` : unknown.length ? `Waiting for confirmed usage. ${unknown.map(p => quotaStatus(quotas, p)).join("; ")}. No sandbox has been created.` : reason ?? "Checking subscription room and the saved start policy. No sandbox has been created.";
+  return { resetsAt, message };
+}
 export interface StartQueueDeps {
   bb: Pick<BbPluginApi, "sdk" | "onDispose">; service: BoatService; store: StartQueueStore; quotas?: QuotaReader;
   changed(): void; wake(): void;
@@ -154,7 +170,8 @@ export function createStartQueue(deps: StartQueueDeps) {
         if (current.dto.taskId) { deps.changed(); throw error; }
         const code = error instanceof TaskError ? error.code : "";
         const to = lifecycle.signal.aborted || signal.aborted || code === "agents_at_limit" || code === "paid_start_stale" || code === "queued_policy_changed" || code === "queued_usage_unknown" ? "waiting" : code === "queued_source_changed" ? "cancelled" : "failed";
-        store.transition(entry.dto.id, entry.dto.revision, ["dispatching"], to, to === "waiting" && !paid ? waitingMessage : error instanceof Error ? error.message : "This request could not start.", quotaReset(quotas)); deps.changed();
+        const hold = queueHold(quotas, entry.input, settings, error instanceof Error ? error.message : undefined);
+        store.transition(entry.dto.id, entry.dto.revision, ["dispatching"], to, to === "waiting" && !paid ? hold.message : error instanceof Error ? error.message : "This request could not start.", hold.resetsAt); deps.changed();
         if (to === "waiting" && !paid) return { kind: "queued", request: must(entry.dto.id).dto, pending: true };
         throw error;
       }
@@ -188,7 +205,8 @@ export function createStartQueue(deps: StartQueueDeps) {
         let quotas: Quotas = new Map();
         try { quotas = await fresh(input.signal ?? lifecycle.signal); }
         catch { input.signal?.throwIfAborted(); lifecycle.signal.throwIfAborted(); }
-        const queued = store.enqueue(plain, parentGeneration, waitingMessage, quotaReset(quotas));
+        const hold = queueHold(quotas, plain, await service.settings(), error.message);
+        const queued = store.enqueue(plain, parentGeneration, hold.message, hold.resetsAt);
         deps.changed(); deps.wake(); return { kind: "queued", request: queued.dto, pending: true };
       }
     },
@@ -255,11 +273,11 @@ export function createStartQueue(deps: StartQueueDeps) {
           try {
             await sourceCurrent(entry);
             if (entry.dto.state === "dispatching") {
-              entry = store.transition(entry.dto.id, entry.dto.revision, ["dispatching"], "waiting", "Retrying the queued request after reload.", quotaReset(quotas)) ?? entry;
+              entry = store.transition(entry.dto.id, entry.dto.revision, ["dispatching"], "waiting", "Retrying the queued request after reload.", queueHold(quotas, entry.input, settings).resetsAt) ?? entry;
             }
-            const resetsAt = quotaReset(quotas);
-            if (quotas.size > 0 && entry.dto.resetsAt !== resetsAt) {
-              entry = store.transition(entry.dto.id, entry.dto.revision, ["waiting"], "waiting", entry.dto.message, resetsAt) ?? entry;
+            const hold = queueHold(quotas, entry.input, settings);
+            if (entry.dto.resetsAt !== hold.resetsAt || !entry.dto.message.startsWith("Paid start stopped.") && entry.dto.message !== hold.message) {
+              entry = store.transition(entry.dto.id, entry.dto.revision, ["waiting"], "waiting", entry.dto.message.startsWith("Paid start stopped.") ? entry.dto.message : hold.message, hold.resetsAt) ?? entry;
               deps.changed();
             }
             if (entry.claudeConsent) {
@@ -273,9 +291,8 @@ export function createStartQueue(deps: StartQueueDeps) {
               await dispatch(entry, 0, { entry, provider: "claude", quotas: consent.quotas, quotedAt: consent.quotedAt, expiresAt: consent.expiresAt, policyDigest: consent.policyDigest, policyRevision: deps.policyRevision?.() ?? 0, claudePaidContinuation: true });
               continue;
             }
-            const preferred = entry.input.provider ?? (entry.input.role === "review" ? settings.reviewProvider : settings.implementProvider);
-            const canSwitch = settings.relay.enabled || (entry.input.role === "review" && !!entry.input.parentTaskId && settings.autoFailover);
-            const candidate = canSwitch ? agentForWork(preferred, quotas, settings.relay, settings.agents) : onlyAgent(settings.agents) ?? preferred;
+            const providers = queueAgents(entry.input, settings);
+            const candidate = providers.length === 2 ? agentForWork(providers[0]!, quotas, settings.relay, settings.agents) : providers[0]!;
             if (!candidate || !automaticRoom(candidate, quotas, settings.relay, settings.agents) || settings.notConnectedAgents.includes(candidate)) continue;
             dispatched++;
             await dispatch(entry, 0);

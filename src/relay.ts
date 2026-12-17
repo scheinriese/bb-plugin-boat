@@ -235,6 +235,11 @@ export function agentWithRoom(wanted: Provider, quotas: Quotas, switchAtPercent:
   };
   const only = onlyAgent(agents);
   if (only !== null) return room(only) ? only : null;
+  // Prefer confirmed included room over an unknown reading. Unknown usage
+  // retains its existing behavior when neither agent has confirmed room.
+  for (const provider of [wanted, otherAgent(wanted)]) {
+    if (quotas.has(provider) && room(provider)) return provider;
+  }
   if (room(wanted)) return wanted;
   if (room(otherAgent(wanted))) return otherAgent(wanted);
   return null;
@@ -317,7 +322,7 @@ export function nextForNewWork(quotas: Quotas, settings: NewWorkSettings, now = 
   const wanted = only ?? settings.implementProvider;
   // With switching on (and both agents), either agent's reset frees work.
   const blocking: Provider[] = only !== null ? [only] : relay.enabled ? [wanted, otherAgent(wanted)] : [wanted];
-  const wait: NextStep = { kind: "wait", agent: null, wanted, until: earliestReset(quotas, blocking) };
+  const wait: NextStep = { kind: "wait", agent: null, wanted, until: earliestReset(quotas, blocking.filter(p => (quotas.get(p)?.usedPercent ?? -1) >= relay.switchAtPercent)) };
   let agent = wanted;
   if (relay.enabled || settings.avoidExtraUsage) {
     const pick = startAgent(wanted, quotas, relay, settings.agents, relay.enabled);

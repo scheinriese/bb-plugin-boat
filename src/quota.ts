@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { LimitFlags, LimitWindows } from "./limits.ts";
 import { type LimitWindow, readingText } from "./limit-window.ts";
 import type { Provider } from "./store.ts";
+import { lastUsageRefresh, refreshUsageOnce } from "./usage-refresh.ts";
 
 export interface AgentQuota {
   provider: Provider;
@@ -28,6 +29,8 @@ export interface AgentQuota {
   limitWindow?: LimitWindow;
   /** The usage source the numbers came from (one of USAGE_SOURCES). */
   source?: string;
+  /** Why a cached usage reading is being used, with its original observation time. */
+  reading?: UsageReading;
 }
 
 export type ExtraUsageStatus = "allowed" | "rejected" | "disabled" | "unknown";
@@ -45,10 +48,17 @@ export interface ExtraUsageEvidence {
   pool?: "on" | "off" | "not-routing";
 }
 
-export type Quotas = Map<Provider, AgentQuota>;
+export interface UsageReading {
+  reason: string;
+  observedAt: number | null;
+}
+export type Quotas = Map<Provider, AgentQuota> & { unavailable?: Partial<Record<Provider, UsageReading>> };
+
+/** Maximum age of a Pooler reading used after a failed refresh. */
+export const CACHED_USAGE_MAX_AGE_MS = 30 * 60_000;
 
 export interface QuotaReadOptions {
-  /** Skip the cache and ask each source for a new reading. */
+  /** Request an updated reading; per-account refresh windows and backoff still apply. */
   fresh?: boolean;
   /**
    * With fresh: the Account Pooler's accounts were just refreshed by hand
@@ -79,8 +89,9 @@ const windowSchema = z
 
 const resourceSchema = z
   .object({
+    observedAt: z.union([z.number().finite(), z.string()]).nullable().optional(),
     usage: z
-      .object({ status: z.string(), windows: z.array(windowSchema).optional() })
+      .object({ status: z.string(), windows: z.array(windowSchema).optional(), message: z.string().optional() })
       .passthrough(),
   })
   .passthrough();
@@ -126,12 +137,16 @@ export function createQuotaReader(bb: BbPluginApi, options: QuotaReaderOptions =
   const { sources = USAGE_SOURCES, cacheMs = 60_000 } = options;
   let cache: { at: number; quotas: Quotas } | null = null;
   async function readings(signal?: AbortSignal, fresh = false, poolRefreshed = false): Promise<Quotas> {
-    if (!fresh && cache !== null && Date.now() - cache.at < cacheMs) return cache.quotas;
+    if (!fresh && cache !== null && Date.now() - cache.at < cacheMs && [...cache.quotas.values()].every(q => !q.reading || recentReading(q.reading.observedAt))) return cache.quotas;
     const quotas: Quotas = new Map();
     for (const source of sources) {
       // Each agent's numbers come from the first source that has them.
-      const found = await readSource(bb, source, signal, fresh && !(poolRefreshed && source === "account-pool"));
+      const found = await readSource(bb, source, signal, fresh && !(poolRefreshed && source === "account-pool"), poolRefreshed ? undefined : cache?.quotas);
       for (const [provider, quota] of found) if (!quotas.has(provider)) quotas.set(provider, quota);
+      for (const provider of ["claude", "codex"] as const) {
+        const reason = found.unavailable?.[provider];
+        if (reason && !quotas.unavailable?.[provider]) (quotas.unavailable ??= {})[provider] = reason;
+      }
       if (quotas.size === 2) break;
     }
     // Read after the sources refreshed, so the Pooler's state is its newest.
@@ -158,6 +173,7 @@ export function createQuotaReader(bb: BbPluginApi, options: QuotaReaderOptions =
 export function applyLimitFlags(quotas: Quotas, flags: LimitFlags, windows: LimitWindows = {}): Quotas {
   if (Object.keys(flags).length === 0) return quotas;
   const merged: Quotas = new Map(quotas);
+  merged.unavailable = quotas.unavailable;
   for (const [provider, until] of Object.entries(flags) as [Provider, number][]) {
     const reading = quotas.get(provider);
     const limitWindow = windows[provider];
@@ -420,7 +436,22 @@ function accountUsage(account: PoolAccount): PoolAccountUsage | null {
   };
 }
 
-async function readSource(bb: BbPluginApi, sourcePluginId: string, signal?: AbortSignal, fresh = false): Promise<Quotas> {
+function recentReading(observedAt: number | null): boolean {
+  return observedAt !== null && observedAt <= Date.now() && Date.now() - observedAt <= CACHED_USAGE_MAX_AGE_MS;
+}
+
+function readingTime(raw: number | string | null | undefined): number | null {
+  const at = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN;
+  return Number.isFinite(new Date(at).getTime()) ? at : null;
+}
+
+// Only known, public failure categories leave the usage source. Its raw message
+// may contain account identities or credentials.
+function usageFailure(message: string | undefined, provider: Provider): string {
+  return /rate.limit/i.test(message ?? "") ? `${provider === "claude" ? "Anthropic" : "Provider"} is rate-limiting usage checks` : "Usage check failed";
+}
+
+async function readSource(bb: BbPluginApi, sourcePluginId: string, signal?: AbortSignal, fresh = false, previous?: Quotas): Promise<Quotas> {
   const quotas: Quotas = new Map();
   try {
     // Without the pool's routing state, its readings can't be trusted for either agent.
@@ -432,26 +463,59 @@ async function readSource(bb: BbPluginApi, sourcePluginId: string, signal?: Abor
       outputSchema: listSchema,
       ...(signal ? { signal } : {}),
     } as never);
-    const byProvider = new Map<Provider, { usedPercent: number; resetsAt: string | null; label: string }[]>();
+    const byProvider = new Map<Provider, ({ usedPercent: number; resetsAt: string | null; label: string; reading?: UsageReading })[]>();
     for (const resource of (list as z.infer<typeof listSchema>).resources) {
       const provider = PROVIDER_OF[resource.providerId ?? ""];
       if (!provider || !counts(resource.id, provider)) continue;
-      const detail = (await bb.sdk.plugins
+      const read = async (refresh: boolean) => (await bb.sdk.plugins
         .callRpc({
           pluginId: sourcePluginId,
           method: "provider-usage.v1.getResource",
-          input: { resourceId: resource.id, refresh: fresh },
+          input: { resourceId: resource.id, refresh },
           outputSchema: resourceSchema,
-          ...(signal ? { signal } : {}),
+          // A caller leaving must not cancel the fresh check shared by other
+          // starts and views. Cache lookups still belong to their caller.
+          ...(refresh ? { signal: AbortSignal.timeout(30_000) } : signal ? { signal } : {}),
         } as never)
         .catch(() => null)) as z.infer<typeof resourceSchema> | null;
-      if (detail?.usage.status !== "ok") continue;
+      const refreshed = fresh ? await refreshUsageOnce(bb, sourcePluginId, resource.id, "resource", () => read(true), value => {
+        const detail = value as z.infer<typeof resourceSchema> | null;
+        return detail?.usage.status === "ok" ? null : detail?.usage.message ?? "Usage check failed";
+      }) : lastUsageRefresh(bb, sourcePluginId, resource.id);
+      let detail = fresh && refreshed?.kind === "resource" ? refreshed.value as z.infer<typeof resourceSchema> | null : await read(false);
+      let reading: UsageReading | undefined;
+      const failed = refreshed?.message ?? (detail?.usage.status !== "ok" ? detail?.usage.message ?? "Usage check failed" : null);
+      if (failed) {
+        // A cache lookup never requests a forced refresh or bypasses Pooler backoff.
+        const cached = fresh && refreshed?.kind === "resource" ? await read(false) : detail;
+        const observedAt = readingTime(cached?.observedAt);
+        reading = { reason: usageFailure(failed, provider), observedAt };
+        if (cached?.usage.status !== "ok" || !recentReading(observedAt)) {
+          (quotas.unavailable ??= {})[provider] = reading;
+          continue;
+        }
+        detail = cached;
+      }
+      if (!detail || detail.usage.status !== "ok") continue;
+      // A cache lookup must not give an expired fallback a new lifetime.
+      if (!fresh && sourcePluginId === "account-pool") {
+        const prior = previous?.get(provider)?.reading ?? previous?.unavailable?.[provider];
+        const observedAt = readingTime(detail.observedAt);
+        if (prior || observedAt !== null && !recentReading(observedAt)) {
+          reading = { reason: reading?.reason ?? prior?.reason ?? "Usage reading is stale", observedAt };
+          if (!recentReading(observedAt)) {
+            (quotas.unavailable ??= {})[provider] = reading;
+            continue;
+          }
+        }
+      }
       const binding = bindingWindow(detail.usage.windows ?? []);
-      if (binding) byProvider.set(provider, [...(byProvider.get(provider) ?? []), binding]);
+      if (binding) byProvider.set(provider, [...(byProvider.get(provider) ?? []), { ...binding, ...(reading ? { reading } : {}) }]);
     }
     for (const [provider, accounts] of byProvider) {
       const quota = pickAgentQuota(provider, accounts);
-      if (quota) quotas.set(provider, { ...quota, source: sourcePluginId });
+      const freest = accounts.reduce((min, account) => account.usedPercent < min.usedPercent ? account : min);
+      if (quota) quotas.set(provider, { ...quota, source: sourcePluginId, ...(freest.reading ? { reading: freest.reading } : {}) });
     }
   } catch {
     // This source isn't installed or doesn't answer: try the next one.
@@ -482,15 +546,22 @@ export function weeklyPace(quota: AgentQuota | undefined, now = Date.now(), prev
 }
 
 /** "Claude: 21% of the weekly limit used, resets 2026-11-12 01:00 UTC" */
-export function quotaLine(quota: AgentQuota | undefined, provider: Provider, now = Date.now()): string {
+export function quotaLine(quota: AgentQuota | undefined, provider: Provider, now = Date.now(), unavailable?: UsageReading): string {
   const name = provider === "claude" ? "Claude" : "Codex";
-  if (!quota) return `${name}: usage unknown`;
+  const reading = quota ? quota.reading : unavailable;
+  const time = reading?.observedAt == null ? null : new Date(reading.observedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const explanation = reading ? ` (${reading.reason}; ${quota ? `using the reading from ${time}` : time ? `last reading is from ${time}, too old` : "no dated reading available"})` : "";
+  if (!quota) return `${name}: usage unknown${explanation}`;
   // A recorded limit hit says which window ran out instead of a percentage of a guessed one.
   if (quota.blockedUntil !== undefined && quota.blockedUntil > now) return readingText(provider, quota, now);
   const resets = quota.resetsAt ? `, resets ${new Date(quota.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
   const pace = provider === "claude" ? quota.weeklyAdvice ?? weeklyPace(quota, now) : null;
   const advice = pace?.conserve ? `; weekly pace projects ${Math.round(pace.projectedPercent)}% by reset; keep Claude first by switching to another Claude account (boat ai accounts claude-subscription) before falling back to Codex for flexible implementation, and preserve Claude for orchestration/reviews until the normal cutoff` : "";
-  return `${name}: ${Math.round(quota.usedPercent)}% of the ${quota.window.toLowerCase()} used${resets}${advice}`;
+  return `${name}: ${Math.round(quota.usedPercent)}% of the ${quota.window.toLowerCase()} used${explanation}${resets}${advice}`;
+}
+
+export function quotaStatus(quotas: Quotas, provider: Provider, now = Date.now()): string {
+  return quotaLine(quotas.get(provider), provider, now, quotas.unavailable?.[provider]);
 }
 
 /** What the relay RPC shows: the Pooler's verdict and when it was taken. */

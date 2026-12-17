@@ -22,6 +22,7 @@ import {
   type RelaySettings,
 } from "../src/relay.ts";
 import { TaskError } from "../src/service.ts";
+import { USAGE_REFRESH_INTERVAL_MS } from "../src/usage-refresh.ts";
 import { DEFAULT_TIERS } from "../src/tiers.ts";
 import type { Provider } from "../src/store.ts";
 import { makeService, createTestHost } from "./fakes.ts";
@@ -293,7 +294,7 @@ test("a worker's default agent gives way near its limit; both out stops new work
   );
 });
 
-async function relayHost(t: { after(fn: () => unknown): void }, usage: { claude: number; codex: number }, settings: Record<string, unknown> = {}, pool: { off?: boolean; extraUsage?: () => { status: string; observedAt: number } } = {}) {
+async function relayHost(t: { after(fn: () => unknown): void }, usage: { claude: number; codex: number }, settings: Record<string, unknown> = {}, pool: { off?: boolean; cachedAt?: number; extraUsage?: () => { status: string; observedAt: number } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "boat-relay-test-"));
   const statePath = join(dir, "state.json");
   process.env.FAKE_BOAT_STATE = statePath;
@@ -345,14 +346,15 @@ async function relayHost(t: { after(fn: () => unknown): void }, usage: { claude:
     return { ok: true };
   });
   harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_1" }));
-  harness.sdk.stub("plugins.callRpc", async ({ pluginId, method, input }: { pluginId: string; method: string; input: { resourceId?: string } }) => {
+  harness.sdk.stub("plugins.callRpc", async ({ pluginId, method, input }: { pluginId: string; method: string; input: { resourceId?: string; refresh?: boolean } }) => {
     if (pluginId !== "account-pool" || pool.off) throw new Error("not installed");
     if (method === "status.get") {
       return { routing: { claude: true, codex: true }, accounts: [{ id: "c", provider: "claude", status: "ready", extraUsage: pool.extraUsage?.() ?? {status:"allowed",observedAt:Date.now()} }, { id: "x", provider: "codex", status: "ready" }] };
     }
     if (method.endsWith("listResources")) return { resources: [{ id: "c", providerId: "claude-code" }, { id: "x", providerId: "codex" }] };
+    if (input.resourceId === "c" && input.refresh && pool.cachedAt) return { usage: { status: "error", message: "Anthropic is rate-limiting usage checks for this account." } };
     const usedPercent = input.resourceId === "c" ? usage.claude : usage.codex;
-    return { usage: { status: "ok", windows: [{ label: "Weekly limit", usedPercent, resetsAt: "2026-11-12T00:00:00Z", model: null }] } };
+    return { ...(input.resourceId === "c" && pool.cachedAt ? { observedAt: pool.cachedAt } : {}), usage: { status: "ok", windows: [{ label: "Weekly limit", usedPercent, resetsAt: "2026-11-12T00:00:00Z", model: null }] } };
   });
   await plugin(bb);
   const added = await harness.runCli(["project", "add", "--name", "Storefront", "--repo", "acme/storefront@master", "--environment", "storefront"]);
@@ -656,12 +658,13 @@ test("Auto-detect: while boat.dev can't be read, the relay never moves an orches
 });
 
 test("actual monitor moves exhausted Codex to authorized Claude once, then returns to fresh included quota",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:Date.now()});
  const usage={claude:100,codex:100};const {harness,threads}=await relayHost(t,usage,{paidClaudeFallback:true,agents:"both"});
  await harness.callRpc("startOrchestrator",{project:{kind:"boat",id:"storefront"},prompt:"Coordinate the fixture",title:null,hostId:null,cloud:false});threads.get("thr_old")!.providerId="codex";threads.get("thr_old")!.status="error";
  const moved=await harness.runCli(["relay","check","--json"]);assert.equal(moved.exitCode,0,moved.stderr);assert.equal(harness.inspection.sdk.callsTo("threads.spawn").length,2);const last=harness.inspection.sdk.callsTo("threads.spawn").at(-1)![0] as {providerId:string};assert.equal(last.providerId,"claude-code");
  const state=await harness.callRpc("relay",null) as {paidClaudeFallback:boolean;paidClaudeAvailable:boolean};assert.equal(state.paidClaudeFallback,true);assert.equal(state.paidClaudeAvailable,true);
  await harness.runCli(["relay","check","--json"]);assert.equal(harness.inspection.sdk.callsTo("threads.spawn").length,2,"paid continuation is not repeatedly respawned");
- usage.codex=0;threads.get("thr_new")!.providerId="claude-code";threads.get("thr_new")!.status="error";await harness.runCli(["relay","check","--json"]);assert.equal(harness.inspection.sdk.callsTo("threads.spawn").length,3);assert.equal((harness.inspection.sdk.callsTo("threads.spawn").at(-1)![0] as {providerId:string}).providerId,"codex");
+ usage.codex=0;await harness.runCli(["relay","check","--json"]);assert.equal(harness.inspection.sdk.callsTo("threads.spawn").length,2,"included usage stays shared until the refresh window ends");t.mock.timers.tick(USAGE_REFRESH_INTERVAL_MS);threads.get("thr_new")!.providerId="claude-code";threads.get("thr_new")!.status="error";await harness.runCli(["relay","check","--json"]);assert.equal(harness.inspection.sdk.callsTo("threads.spawn").length,3);assert.equal((harness.inspection.sdk.callsTo("threads.spawn").at(-1)![0] as {providerId:string}).providerId,"codex");
 });
 
 test("active orchestrators queue one handoff request and wait for the actual note without interrupting a long turn",()=>{
@@ -714,4 +717,27 @@ test("relay RPC says unknown, Pooler off, when the Account Pooler doesn't answer
  const {harness}=await relayHost(t,{claude:100,codex:100},{paidClaudeFallback:true,agents:"both"},{off:true});
  const state=await harness.callRpc("relay",null) as {paidClaudeAvailable:boolean;claudeExtraUsage:unknown};
  assert.equal(state.paidClaudeAvailable,false);assert.deepEqual(state.claudeExtraUsage,{status:"unknown",observedAt:null,pool:"off"});
+});
+
+
+test("relay status includes the cached rate-limit reason and reading time after a fresh start check", async t => {
+  const at = Date.now() - 10 * 60_000;
+  const { harness } = await relayHost(t, { claude: 11, codex: 10 }, { paidClaudeFallback: true }, { cachedAt: at });
+  const started = await harness.runCli(["task", "start", "--title", "Header", "--repo", "acme/storefront", "--brief", "Update the header.", "--json"], { threadId: "thr_source" });
+  assert.equal(started.exitCode, 0, started.stderr || started.stdout);
+  assert.equal(JSON.parse(started.stdout).task.provider, "claude");
+  const status = await harness.runCli(["relay", "status"]);
+  assert.match(status.stdout, /Claude: 11% of the weekly limit used.*Anthropic is rate-limiting usage checks; using the reading from/);
+  assert.ok(status.stdout.includes(new Date(at).toISOString().slice(0,16).replace("T", " ")));
+});
+
+test("relay status names an expired cached reading while flexible work starts on Codex", async t => {
+  const at = Date.now() - 45 * 60_000;
+  const { harness } = await relayHost(t, { claude: 11, codex: 10 }, { paidClaudeFallback: true }, { cachedAt: at });
+  const started = await harness.runCli(["task", "start", "--title", "Header", "--repo", "acme/storefront", "--brief", "Update the header.", "--json"], { threadId: "thr_source" });
+  assert.equal(started.exitCode, 0, started.stderr || started.stdout);
+  assert.equal(JSON.parse(started.stdout).task.provider, "codex");
+  const status = await harness.runCli(["relay", "status"]);
+  assert.match(status.stdout, /Claude: usage unknown.*Anthropic is rate-limiting usage checks; last reading is from .*too old/);
+  assert.ok(status.stdout.includes(new Date(at).toISOString().slice(0,16).replace("T", " ")));
 });

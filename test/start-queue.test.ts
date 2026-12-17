@@ -32,7 +32,7 @@ function setup(asChat = false) {
   const { bb, harness } = createFakePluginHost({pluginId:"boat"}); let closed=false, projectValid=true, settings=defaultSettings(asChat ? {workerMode:"chat"} : {}), clock=Date.now(), usage=quotas(), readCount=0;
   let preflight: (()=>Promise<void>) | null=null, onFresh: ((n:number)=>void|Promise<void>)|null=null, afterInsertFailure=false;
   harness.sdk.stub("threads.get", async ({threadId}:{threadId:string})=>({id:threadId,archivedAt:closed?1:null,deletedAt:null}));
-  const reader:QuotaReader={async read(_signal,options){if(options?.fresh){await onFresh?.(++readCount);}return new Map([...usage].map(([k,v])=>[k,{...v}]));}};
+  const reader:QuotaReader={async read(_signal,options){if(options?.fresh){await onFresh?.(++readCount);}return Object.assign(new Map([...usage].map(([k,v])=>[k,{...v}])), { unavailable: usage.unavailable });}};
   const lifecycle = new AbortController();
   const service=new BoatService(boat as unknown as BoatApi,registry,{repos:fakeRepos(boat),settings:async()=>settings,lifecycle:lifecycle.signal,changed(){if(afterInsertFailure){afterInsertFailure=false;throw Error("Simulated reload after registry insertion");}},notify:async()=>{},log:{info(){},warn(){}},...(chat?{chat}:{}),quotas:reader,usageRefused:async provider=>{const q=usage.get(provider);if(q)q.blockedUntil=Date.now()+3600000;},preflight:async()=>{await preflight?.();},checkPreview:async()=>"up"});
   const controllers:ReturnType<typeof createStartQueue>[]=[];
@@ -325,4 +325,25 @@ test("scoped consent cannot bypass concrete account restrictions before admissio
 test("expired scoped intent cannot be downgraded by an older manual-only confirmation",async t=>{
  const e=setup();t.after(()=>e.dispose());const q=await e.queued({provider:"claude",role:"custom"});const quote=await e.queue.quotePaid(q.id,q.revision,"claude");const hold=gate();let entered=false;e.setPreflight(async()=>{entered=true;await hold.promise;});const confirming=e.queue.confirmPaid({...quote,claudePaidContinuation:true},5000);await until(()=>entered);e.queue.dispose();hold.release();await assert.rejects(confirming);e.setPreflight(null);
  const restored=e.start();await assert.rejects(restored.confirmPaid(quote,5000),/older start-only receipt/);assert.equal(e.registry.list().length,0);assert.equal(restored.get(q.id)!.claudePaidContinuation,true);
+});
+
+
+test("unknown Claude never holds flexible work on Codex's 10% weekly reset, initially or queued",async t=>{
+ for(const queued of [false,true]){
+  const e=setup();t.after(()=>e.dispose());e.setSettings({relay:{...e.settings.relay,enabled:true,paidClaudeFallback:true,paidClaudeHeadless:false}});
+  const receipt=queued?await e.queued():null;
+  const usage=quotas(11,10);usage.delete("claude");e.setUsage(usage);
+  if(receipt){await e.queue.tick();await e.settle();assert.equal(e.queue.get(receipt.id)!.state,"started");}
+  else assert.equal((await e.queue.launch(input,5000)).kind,"started");
+  assert.equal(e.registry.list()[0]!.provider,"codex");
+ }
+});
+
+test("an unknown fixed agent's card names the stale reading and has no other agent's reset",async t=>{
+ const e=setup();t.after(()=>e.dispose());e.setSettings({relay:{...e.settings.relay,enabled:true,paidClaudeFallback:true}});
+ const usage=quotas(11,10);usage.delete("claude");usage.unavailable={claude:{reason:"Anthropic is rate-limiting usage checks",observedAt:Date.now()-45*60_000}};e.setUsage(usage);
+ const receipt=await e.queued({provider:"claude"});
+ assert.equal(receipt.resetsAt,null);assert.match(receipt.message,/Waiting for confirmed usage.*Claude: usage unknown.*rate-limiting.*last reading is from .*too old/);
+ assert.doesNotMatch(receipt.message,/Waiting for a usage reset/);
+ await e.queue.tick();assert.equal(e.queue.get(receipt.id)!.resetsAt,null);assert.equal(e.registry.list().length,0);
 });

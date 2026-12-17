@@ -29,6 +29,8 @@
   same advice, and so does the setup checklist. Neither suggests
   `boat env upgrade` for it any more: that only moves sandboxes that are
   behind the environment's latest version.
+- **Usage checks can use a recent cached reading.** When a refresh fails, Harbormaster uses a dated reading for at most 30 minutes and shows why and when it was read. Fresh checks are shared per account for three minutes, concurrent calls are combined, and rate-limited accounts back off for 5, 10, 20, then 30 minutes. Manual refresh uses the same budget. Real usage-limit refusals still block work. Flexible tasks prefer an agent with confirmed room; queued cards name unknown usage instead of waiting for the reset of an agent below the 95% handover cutoff.
+
 - **Auto-ship decides checks per repo, so a repo without package.json no
   longer blocks a ship.** A task across two repos, one of them without a
   package.json (a Python or docs repo, say), was refused with "the

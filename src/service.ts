@@ -90,7 +90,7 @@ import {
 import { CHAT_PROVIDER, PERSONAL_PROJECT, type ChatRunner, type ChatSpawn, type ChatState, type ChatWhere, type ComposerRequest } from "./chat.ts";
 import { NO_PROJECT_SOURCE, type OwnProjectSource } from "./project-sources.ts";
 import type { WorkspaceInfo } from "./briefs.ts";
-import type { AgentQuota, QuotaReader } from "./quota.ts";
+import { quotaStatus, type AgentQuota, type QuotaReader } from "./quota.ts";
 import { AGENT_NAME, agentForWork, checksSubscription, effectiveRelay, onlyAgent, otherAgent, startAgent, subscriptionRoom, type AgentChoice, type RelaySettings } from "./relay.ts";
 import type { ConnectCheck } from "./connect.ts";
 import { renderBoatTranscript, transcriptDir, transcriptPath } from "./transcript.ts";
@@ -1416,7 +1416,7 @@ export class BoatService {
     }
     // The decision itself is shared with the usage view's next step (relay.ts).
     const room = subscriptionRoom(provider, quotas, settings, { runner: options.runner, ...(current ? { current } : {}) });
-    if (room === "unconfirmed") throw new TaskError("Current usage or the saved fallback policy could not be confirmed. This work will wait.", "agents_at_limit");
+    if (room === "unconfirmed") throw new TaskError(`${quotaStatus(quotas, provider)}. Current usage or the saved fallback policy could not be confirmed. This work will wait.`, "agents_at_limit");
     if (room === "wait") throw new TaskError(`${this.limitStatus(provider, quotas)}. This work will wait for the reset.`, "agents_at_limit");
     if (room === "paid" && governingProject(this.hooks.projects?.() ?? [], options.projectId ?? null, options.repo ?? null)?.neverPaidClaude) {
       throw new TaskError("This project does not permit automatic paid Claude. Wait for included allowance to reset.", "agents_at_limit");
@@ -3716,7 +3716,7 @@ export class BoatService {
     if (settings.notConnectedAgents.includes(other)) return null;
     const quotas = await this.hooks.quotas.read().catch(() => null);
     const own = quotas?.get(task.provider);
-    if (quotas == null || own === undefined || own.usedPercent < settings.relay.switchAtPercent) return null;
+    if (quotas == null || own !== undefined && own.usedPercent < settings.relay.switchAtPercent) return null;
     if (agentForWork(task.provider, quotas, settings.relay, settings.agents) !== other) return null;
     return {
       provider: other,

@@ -10,6 +10,7 @@ import { extraUsageDto, poolErrorText, readPoolUsage, type AgentQuota, type Quot
 import { automaticPaidClaude, effectiveRelay, nextForNewWork, onlyAgent, type NewWorkSettings } from "./relay.ts";
 import type { Runtime } from "./runtime.ts";
 import { PROVIDERS } from "./store.ts";
+import { refreshUsageOnce } from "./usage-refresh.ts";
 
 /** A refresh the Pooler doesn't finish in this long is reported, not waited for. */
 export const REFRESH_TIMEOUT_MS = 30_000;
@@ -107,15 +108,17 @@ export async function refreshUsage(bb: BbPluginApi, quotas: QuotaReader | null):
   if (pool.pool === "on") {
     const accounts = pool.accounts.filter((account) => account.enabled);
     const results = await Promise.allSettled(
-      accounts.map((account) =>
-        bb.sdk.plugins.callRpc({
+      accounts.map(async (account) => {
+        const result = await refreshUsageOnce(bb, "account-pool", account.id, "account", () => bb.sdk.plugins.callRpc({
           pluginId: "account-pool",
           method: "account.refreshUsage",
           input: { accountId: account.id },
           outputSchema: z.unknown(),
           signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-        } as never),
-      ),
+        } as never), refreshReplyError);
+        if (result.error) throw result.error;
+        return result.kind === "account" ? result.value : { account: { error: result.message } };
+      }),
     );
     results.forEach((result, index) => {
       const message = result.status === "rejected" ? refreshErrorText(result.reason) : refreshReplyError(result.value);

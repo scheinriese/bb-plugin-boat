@@ -28,7 +28,7 @@ import { TaskError, type ProjectAccess } from "./service.ts";
 import { renderSharedProtocol } from "./protocol.ts";
 import { OPEN_STATUSES, PROVIDERS, TASK_ROLES, TASK_STATUSES, type Provider, type Task, type TaskStatus } from "./store.ts";
 import { EFFORTS, TIERS, type Tier } from "./tiers.ts";
-import { quotaLine } from "./quota.ts";
+import { quotaStatus } from "./quota.ts";
 import { AGENT_NAME, effectiveRelay, onlyAgent, otherAgent, relayNote } from "./relay.ts";
 import { SIZE_SPECS } from "./memory.ts";
 import { wakeText } from "./sandbox-wake.ts";
@@ -1335,8 +1335,8 @@ export function buildCli(runtime: Runtime) {
             return out({ relay, agents: settings.agents, avoidExtraUsage, quotas, orchestrators: status.orchestrators }, options.json, () =>
               [
                 ...(only === null
-                  ? [quotaLine(status.quotas.get("claude"), "claude"), quotaLine(status.quotas.get("codex"), "codex")]
-                  : [quotaLine(status.quotas.get(only), only)]),
+                  ? [quotaStatus(status.quotas, "claude"), quotaStatus(status.quotas, "codex")]
+                  : [quotaStatus(status.quotas, only)]),
                 only !== null
                   ? `Claude ↔ Codex switching off: only ${AGENT_NAME[only]} is set up (Coding agents), so everything runs on it.`
                   : relay.enabled

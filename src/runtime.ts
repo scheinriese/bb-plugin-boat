@@ -1084,7 +1084,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     async paidResumeCheck() {
       const settings = await service.settings();
       if (deps.paidResume === undefined) return [];
-      // The relay's pass keeps the reading fresh each minute; this one only reads it.
+      // The relay requests updates; per-account windows/backoff apply. This pass only reads.
       return paidResumePass(await deps.quotas?.read().catch(() => new Map()) ?? new Map(), settings);
     },
     recentPaidResumes: () => deps.paidResume?.recent() ?? 0,
