@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A waiting request that started another way never starts a second
+  task.** A request queued for usage still fired later, after the owner had
+  OK'd starting it on the other agent and the lead dispatched it again:
+  two tasks for one job. Now every start settles the waiting requests in
+  its chat when it records its task. One it names (`replaces` on
+  `boat_dispatch`, `--replaces` on `bb boat task start`), or one with the
+  same title and brief for the same repository, base branch and parent, is
+  marked started with the new task, and its card says "Started as t_… on
+  Codex". One that only shares the title (or, for such a start, the brief)
+  may be other work, so it isn't dropped on a guess: it waits on its card
+  for the owner's **Same work, cancel** or **Different work, keep queued**.
+  The queue's own start checks all this in the same step that records its
+  task, and two starts of one request, or of two requests for the same
+  work, make one task.
 - **An approval survives a follow-up that doesn't change the commits.** A
   follow-up turn used to reset an approving review as soon as it started,
   even when the agent only answered a question. Now the plugin compares the

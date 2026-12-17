@@ -229,6 +229,12 @@ orchestration keep their routing policy. Check weekly pace advice in
 while Claude orchestrates and reviews. This is an advisory decision, not an
 automatic switch at a fixed weekly percentage.
 
+When the owner asks to start a waiting request another way (for example on
+the other agent), dispatch it with `replaces: "<qs_…>"`: the request is then
+marked started and never runs twice. A dispatch with the same title and brief
+in this chat does that by itself; one that only shares the title or brief
+holds the request until the owner chooses on its card.
+
 A queued request can ask the owner for the native **Start and allow Claude
 continuation for this task** choice. Agents may request that form; never submit
 it on the owner's behalf. `user_approved`, prose and old start-only receipts

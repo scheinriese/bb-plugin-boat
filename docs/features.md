@@ -1007,6 +1007,18 @@ checklist warns and offers **Use Auto-detect**.
   the day unless it's later today or overnight (`starts Thu 1:00 am`).
   Opening the request from the Workbench sidebar or the new-thread summary
   opens that chat and scrolls to the card.
+- A waiting request never starts a second task for work that started
+  another way. A start that names it (`replaces` on `boat_dispatch`,
+  `--replaces` on `bb boat task start`), or that has the same title and
+  brief in the same chat, repository, base branch and parent, marks it
+  started with the new task: its card reads `Started as t_… on Codex`. The
+  overview's New task counts a waiting request in any chat. A start that
+  only shares the title (or a lead's start that only shares the brief)
+  holds the request instead: its card asks **Same work, cancel** or
+  **Different work, keep queued**, and it starts nothing until then. When
+  the queue starts a request itself, it checks again in the step that
+  records the task, so a request consumed, held or cancelled meanwhile, or
+  whose work a task in its chat already does, starts nothing.
 - **Start now on paid usage…** opens an in-thread confirmation for one
   queued request. It defaults to Wait and rechecks the request, project,
   meaningful start policy and provider before insertion. Reset timestamp
