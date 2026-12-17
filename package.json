@@ -69,7 +69,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p .",
     "test": "node --test test/*.test.ts",
-    "build": "bb plugin build && bb plugin build ./harbor",
+    "build": "env -u BB_CLI npx --yes --package=bb-app@0.50.1 -- bb plugin build . && env -u BB_CLI npx --yes --package=bb-app@0.50.1 -- bb plugin build ./harbor",
     "preview:providers": "node scripts/providers-preview-server.mjs"
   },
   "allowScripts": {
