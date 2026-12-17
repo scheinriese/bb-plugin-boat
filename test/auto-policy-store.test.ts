@@ -216,3 +216,108 @@ test("boat_protocol tells an auto project's orchestrator to ship after an approv
   assert.match(composeProtocol("Shared.", { ...project, delivery: "pr" }, null), /# Delivery\n\nWhen the user plainly tells you in this chat/);
   assert.doesNotMatch(composeProtocol("Shared.", null, null), /boat_delivery_policy/);
 });
+
+const UNIT = { name: "unit", command: "pnpm test:unit" };
+const LINT = { name: "lint", command: "pnpm lint" };
+
+test("a project's own checks: only a save that names them sets them; no project input carries them, and the policy covers exactly them", () => {
+  const { projects } = store();
+  const revoked: string[] = [];
+  const changed: string[] = [];
+  projects.onAutoRevoked = (_project, old, reason) => revoked.push(`${old.id}: ${reason}`);
+  projects.onChecksChanged = (project) => changed.push(`${project.id}: ${(project.checks ?? []).map((check) => check.name).join(" ") || "package.json"}`);
+  const web = projects.save({ name: "Web", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" });
+  assert.equal(web.checks, undefined);
+  assert.equal(web.checksAt, undefined);
+  assert.deepEqual(changed, []);
+  // The owner's paths name them (the CLI, a config import): saved in order, with when they changed.
+  const set = projects.save(projectInput(projects.get("web")!), { checks: [UNIT, LINT] });
+  assert.deepEqual(set.checks, [UNIT, LINT]);
+  assert.ok(set.checksAt && !Number.isNaN(Date.parse(set.checksAt)));
+  assert.deepEqual(changed, ["web: unit lint"]);
+  // No project input carries them: the schemas drop them, and a save's input never sets or clears them.
+  for (const schema of [projectInputSchema, contractProjectInput])
+    assert.equal("checks" in schema.parse({ name: "Web", repos: [{ repo: "acme/web", baseBranch: "main" }], environment: null, snapshot: null, protocolPath: null, checks: [{ name: "unit", command: "true" }] }), false);
+  const slipped = projects.save({ ...projectInput(projects.get("web")!), checks: [{ name: "unit", command: "true" }] } as never);
+  assert.deepEqual(slipped.checks, [UNIT, LINT]);
+  assert.equal(slipped.checksAt, set.checksAt, "unchanged, so not changed again");
+  const cleared = projects.save({ ...projectInput(projects.get("web")!), checks: [] } as never);
+  assert.deepEqual(cleared.checks, [UNIT, LINT]);
+  assert.deepEqual(changed, ["web: unit lint"]);
+  // Malformed ones are refused before anything is saved.
+  for (const bad of [[{ name: "two words", command: "x" }], [{ name: "unit", command: "" }], [{ name: "unit", command: "a\nb" }], [UNIT, UNIT], Array.from({ length: 9 }, (_, i) => ({ name: `c${i}`, command: "x" }))])
+    assert.throws(() => projects.save(projectInput(projects.get("web")!), { checks: bad }));
+  assert.deepEqual(projects.get("web")?.checks, [UNIT, LINT]);
+  // A policy covers exactly the checks it was approved with: none of them, or others, can't be stored.
+  assert.throws(() => projects.setAutoPolicy("web", policy("web")), /doesn't cover the project's checks/);
+  assert.throws(() => projects.setAutoPolicy("web", { ...policy("web"), checks: [LINT, UNIT] }), /doesn't cover the project's checks/);
+  projects.setAutoPolicy("web", { ...policy("web"), checks: [UNIT, LINT] });
+  assert.equal(projects.get("web")?.delivery, "auto");
+  // An edit that leaves them alone keeps it; one that changes them turns it off, with the reason.
+  assert.equal(projects.save({ ...projectInput(projects.get("web")!), instructions: "Be brief." }).delivery, "auto");
+  assert.equal(projects.save(projectInput(projects.get("web")!), { checks: [UNIT, LINT] }).delivery, "auto", "the same checks again");
+  const other = projects.save(projectInput(projects.get("web")!), { checks: [UNIT] });
+  assert.deepEqual([other.delivery, other.autoShip], ["push", undefined]);
+  assert.deepEqual(revoked, ["pol_1: its checks changed"]);
+  assert.deepEqual(changed, ["web: unit lint"], "the revocation tells the owner instead");
+  // Back to package.json's (--check none): a change too.
+  projects.setAutoPolicy("web", { ...policy("web"), checks: [UNIT] });
+  const none = projects.save(projectInput(projects.get("web")!), { checks: [] });
+  assert.deepEqual([none.delivery, none.checks], ["push", undefined]);
+  assert.ok(none.checksAt && none.checksAt >= set.checksAt!);
+  assert.deepEqual(revoked, ["pol_1: its checks changed", "pol_1: its checks changed"]);
+  // A project without checks of its own: a policy with none covers it, as before.
+  projects.setAutoPolicy("web", policy("web"));
+  assert.equal(projects.get("web")?.delivery, "auto");
+});
+
+test("a stored policy whose checks aren't the project's reads as its landing, never as auto", () => {
+  const { projects, db } = store();
+  const saved = projects.save({ name: "Web", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" }, { checks: [UNIT] });
+  const write = (data: object) => db.prepare(`UPDATE projects SET data = ? WHERE id = ?`).run(JSON.stringify({ ...saved, ...data }), "web");
+  write({ delivery: "auto", autoShip: { ...policy("web"), checks: [UNIT] } });
+  assert.equal(projects.get("web")?.delivery, "auto");
+  // The project's checks changed by a write that skipped save: the policy no longer covers it.
+  write({ delivery: "auto", autoShip: { ...policy("web"), checks: [UNIT] }, checks: [UNIT, LINT] });
+  assert.equal(projects.get("web")?.delivery, "push");
+  write({ delivery: "auto", autoShip: policy("web"), checks: [UNIT] });
+  assert.equal(projects.get("web")?.delivery, "push");
+  // Checks that don't read as saved count as none: a policy approved with checks doesn't cover them.
+  write({ delivery: "auto", autoShip: { ...policy("web"), checks: [UNIT] }, checks: [{ name: "two words", command: "true" }] });
+  assert.deepEqual([projects.get("web")?.delivery, projects.get("web")?.checks], ["push", undefined]);
+});
+
+test("a config backup carries a project's own checks: restored as the file has them, and a change turns auto off", async () => {
+  const { projects } = store();
+  const revoked: string[] = [];
+  projects.onAutoRevoked = (_project, _old, reason) => revoked.push(reason);
+  projects.save({ name: "Web", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" }, { checks: [UNIT, LINT] });
+  projects.setAutoPolicy("web", { ...policy("web"), checks: [UNIT, LINT] });
+  const deps: ConfigDeps = {
+    settings: { descriptors: {}, get: async () => ({}), set: async () => undefined },
+    projects,
+    protocol: { read: () => ({ text: "", custom: false }) as never, save: () => undefined, reset: () => undefined },
+    modelTiers: async () => ({ tiers: {} as never, custom: false }),
+    saveModelTiers: async () => undefined,
+    removalBlocker: async () => null,
+  };
+  const file = await exportConfig(deps);
+  assert.deepEqual(file.projects[0]?.checks, [UNIT, LINT]);
+  // Its own export changes nothing.
+  const same = await planImport(deps, JSON.stringify(file));
+  assert.deepEqual(same.projects.save.map((entry) => [entry.change, entry.fields, entry.checks]), [["unchanged", [], [UNIT, LINT]]]);
+  // Other checks in the file: an update of its checks, saved with them, and auto is off.
+  const plan = await planImport(deps, JSON.stringify({ ...file, projects: [{ ...file.projects[0], checks: [LINT] }] }));
+  const entry = plan.projects.save[0]!;
+  assert.deepEqual([entry.change, entry.fields, entry.checks], ["updated", ["delivery", "checks"], [LINT]]);
+  projects.save(entry.input, { checks: entry.checks });
+  assert.deepEqual([projects.get("web")?.delivery, projects.get("web")?.checks], ["push", [LINT]]);
+  assert.deepEqual(revoked, ["its checks changed"]);
+  // A file without checks (an older backup, or a project with none): package.json's again.
+  const { checks: _checks, checksAt: _at, ...older } = file.projects[0]!;
+  const back = await planImport(deps, JSON.stringify({ ...file, projects: [older] }));
+  assert.deepEqual([back.projects.save[0]!.fields, back.projects.save[0]!.checks], [["checks"], []]);
+  // Malformed checks in a file are its problem, named.
+  const bad = await planImport(deps, JSON.stringify({ ...file, projects: [{ ...file.projects[0], checks: [{ name: "two words", command: "x" }] }] }));
+  assert.ok(bad.problems.length > 0);
+});

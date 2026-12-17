@@ -18,7 +18,7 @@ import { ownerConsentSchema, type OwnerConsent } from "../contract-consent.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
-import { ProjectStore } from "../src/projects.ts";
+import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
@@ -478,6 +478,65 @@ test("the policy covers the repos and base branches it was approved for: changin
   e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "release" }] });
   assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
   assert.equal(e.autoShip.log.list({ kinds: ["off"] }).length, 2);
+});
+
+test("a project's own checks: the policy covers exactly them, its ships run exactly them, and a change turns auto-ship off and tells the owner", async (t) => {
+  const e = await setup(t);
+  const UNIT = { name: "unit", command: "pnpm test:unit" };
+  const E2E = { name: "e2e", command: "pnpm e2e --grep 'tag pill'" };
+  // The sandbox runs the project's checks honestly: each one the script names, with the exit code in `codes`.
+  const codes: Record<string, number> = {};
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_CHECKS_DONE") || !script.includes("bash -c")) return previous(script);
+    const names = [...script.matchAll(/^echo "BOAT_CHECK 0 (\S+) \$CODE"$/gm)].map((match) => match[1]!);
+    return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${names.join(" ")}\n${names.map((name) => `BOAT_CHECK 0 ${name} ${codes[name] ?? 0}`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  // The owner sets them (bb boat project set --check, from their terminal); they hear of it, whoever did.
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT, E2E] });
+  assert.equal(e.notices.at(-1)?.title, "Checks changed for Web app");
+  assert.match(e.notices.at(-1)!.body, /now run Web app's own checks: unit, e2e\. If that wasn't you, set them again from your terminal \(bb boat project set web --check\)/);
+  // Turned on, the policy covers exactly them, and the notice names them.
+  const on = e.turnOn();
+  assert.deepEqual(on.policy?.checks, [UNIT, E2E]);
+  assert.match(e.notices.at(-1)!.body, /after an independent review approves it and its checks pass \(the project's own: unit, e2e\)\./);
+  await sleep(60);
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1", HEAD_A, BASE_1);
+  await e.ship("t_one");
+  // The run was theirs, every one, in order: never package.json's.
+  const run = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
+  assert.ok(run.includes(`bash -c 'pnpm test:unit'`) && run.includes(`bash -c 'pnpm e2e --grep '\\''tag pill'\\'''`), run);
+  assert.ok(run.indexOf("pnpm test:unit") < run.indexOf("pnpm e2e"));
+  assert.doesNotMatch(run, /npm run --silent/);
+  const [shipped] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual(shipped?.checks, [{ name: "unit", state: "pass (exit 0)" }, { name: "e2e", state: "pass (exit 0)" }]);
+  // A failing one refuses, as any check.
+  codes.e2e = 1;
+  await e.task("t_red");
+  await e.review("t_red", "t_rev2", HEAD_A, BASE_1);
+  await assert.rejects(e.ship("t_red"), /the checks the plugin ran failed: e2e exited 1/);
+  delete codes.e2e;
+  // A change while a ship holds: auto-ship turns off, the ship stops, the owner hears why.
+  await e.task("t_two");
+  await e.review("t_two", "t_rev3", HEAD_A, BASE_1);
+  const ships = e.env.boat.ships.length;
+  const rejected = assert.rejects(e.ship("t_two"), /nothing was pushed/);
+  await inPhase(e, "hold");
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  await rejected;
+  assert.equal(e.env.boat.ships.length, ships);
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
+  const [off] = e.autoShip.log.list({ kinds: ["off"] });
+  assert.deepEqual([off?.by, off?.detail], ["plugin", "Turned off: its checks changed. Only the owner's new words in the chat turn it on for the project as it is now."]);
+  assert.deepEqual([e.notices.at(-1)?.title, e.notices.at(-1)?.body], ["Auto-ship turned off for Web app", "Its checks changed, so the owner's approval no longer covers it."]);
+  // The owner's new words cover the new checks; going back to package.json's (--check none) is a change too.
+  await sleep(5);
+  assert.deepEqual(e.turnOn(e.say("Turn on auto-ship")).policy?.checks, [UNIT]);
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [] });
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
+  await sleep(5);
+  assert.equal(e.turnOn(e.say("Turn on auto-ship")).policy?.checks, undefined);
 });
 
 test("in an auto project a ship by hand needs the owner's own command to ship that item, in the turn it started, pinned to the head it saw; nothing else overrides the guards", async (t) => {

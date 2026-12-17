@@ -149,6 +149,13 @@ export const autoPolicySchema = z.object({
    * to when turned off.
    */
   landing: z.enum(["pr", "push"]),
+  /**
+   * The project's own checks it was approved with, in order (the owner's
+   * `--check`; src/auto-checks.ts runs exactly these); absent: the approved
+   * commit's package.json scripts. A project whose checks differ no longer
+   * ships automatically, as for its scope.
+   */
+  checks: z.array(z.object({ name: z.string(), command: z.string() })).optional(),
 });
 export type AutoPolicy = z.infer<typeof autoPolicySchema>;
 
@@ -162,4 +169,15 @@ export function policyScope(repos: readonly { repo: string; baseBranch: string }
 /** Does the policy still cover exactly these repos and base branches? */
 export function inScope(policy: Pick<AutoPolicy, "scope">, repos: readonly { repo: string; baseBranch: string }[]): boolean {
   return JSON.stringify(policyScope(policy.scope)) === JSON.stringify(policyScope(repos));
+}
+
+/** The same checks, in the same order (none: the approved commit's package.json scripts)? */
+export function sameChecks(a: readonly { name: string; command: string }[] | null | undefined, b: readonly { name: string; command: string }[] | null | undefined): boolean {
+  const plain = (checks: readonly { name: string; command: string }[] | null | undefined) => JSON.stringify((checks ?? []).map(({ name, command }) => [name, command]));
+  return plain(a) === plain(b);
+}
+
+/** Does the policy still cover this project as it is: exactly its repos and base branches, and exactly its own checks? */
+export function covers(policy: Pick<AutoPolicy, "scope" | "checks">, project: { repos: readonly { repo: string; baseBranch: string }[]; checks?: readonly { name: string; command: string }[] | null }): boolean {
+  return inScope(policy, project.repos) && sameChecks(policy.checks, project.checks);
 }

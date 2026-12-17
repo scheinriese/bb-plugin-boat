@@ -42,7 +42,7 @@ import {
 import { providerRegistry, type ProviderRegistry, type ProviderSource } from "./providers/registry.ts";
 import { shellQuote } from "./providers/shell.ts";
 import { SANDBOX_REPOS, type RepoSteps } from "./sandbox-repos.ts";
-import { CHECKS_TIMEOUT_MS, checksScript, parseChecks as parseCheckRun, type CheckTarget, type ChecksOutcome } from "./auto-checks.ts";
+import { checksScript, checksTimeoutMs, parseChecks as parseCheckRun, type CheckTarget, type ChecksOutcome, type ProjectCheck } from "./auto-checks.ts";
 import { checkPreview, previewLink, previewView, type PreviewView } from "./previews.ts";
 import { KEEP_LIMIT_MS, describeWork, hasWork } from "./activity.ts";
 import { aiProxyPrice, type AiProxyState } from "./providers/boat/api.ts";
@@ -5454,12 +5454,14 @@ export class BoatService {
   /**
    * Auto delivery's checks (src/auto-checks.ts), run by the plugin in the
    * task's sandbox at the pinned commits: never an agent's report of them.
+   * `checks`: the project's own, as the owner set them and the approval
+   * covers; null runs the approved commit's package.json scripts.
    */
-  async runChecks(task: Task, targets: readonly CheckTarget[], signal?: AbortSignal): Promise<ChecksOutcome> {
+  async runChecks(task: Task, targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null, signal?: AbortSignal): Promise<ChecksOutcome> {
     if (task.sandboxId === null || targets.length === 0) return { ok: false, reason: "the task has no checkout to run the checks in", runs: [] };
     try {
-      const result = await this.sandboxProvider(task).exec(task.sandboxId, checksScript(targets), { timeoutMs: CHECKS_TIMEOUT_MS, signal });
-      return parseCheckRun(result.stdout, targets, result.exitCode);
+      const result = await this.sandboxProvider(task).exec(task.sandboxId, checksScript(targets, checks), { timeoutMs: checksTimeoutMs(checks), signal });
+      return parseCheckRun(result.stdout, targets, result.exitCode, checks);
     } catch (error) {
       return { ok: false, reason: `the checks couldn't run in the sandbox (${errorText(error)})`, runs: [] };
     }

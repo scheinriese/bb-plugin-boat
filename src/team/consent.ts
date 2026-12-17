@@ -65,6 +65,7 @@ export function approvedWork(runtime: Pick<Runtime, "turnOrigins">, engine: Team
   return {
     id: approval.id,
     subject,
+    writtenAt: ctx.writtenAt,
     problem: () => consentProblem(runtime, engine, ctx, approval.id),
     spend: () => {
       assertConsentStillValid(runtime, engine, ctx, approval.id, not);

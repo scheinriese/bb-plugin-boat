@@ -13,7 +13,7 @@ import type { Ask, Member, TeamState } from "../contract-team.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { chiefConsent, heardFromOwner } from "../src/owner-consent.ts";
-import { ProjectStore } from "../src/projects.ts";
+import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import { TaskStore, type Task } from "../src/store.ts";
 import { TaskError } from "../src/service.ts";
@@ -891,6 +891,52 @@ test("one message approves a ship once, even when it didn't ship; the lead can s
   assert.deepEqual(again.result?.items.map((item) => [item.outcome, item.detail]), [["not done", "That message of the owner's already approved this once; only a new message of theirs approves it again"]]);
   assert.deepEqual(approvals(e).map((p) => p.status), ["active"], "no second approval from the same words");
   assert.equal((await e.leadShips("t_one")).shipped.length, 1);
+});
+
+test("an OK in the chief's chat covers the project's own checks as they were when the owner wrote: they run, and a change after refuses", async (t) => {
+  const e = await setup(t);
+  const UNIT = { name: "unit", command: "pnpm test:unit" };
+  // The sandbox runs the project's checks honestly: each one the script names, with the exit code in `codes`.
+  const codes: Record<string, number> = {};
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_CHECKS_DONE") || !script.includes("bash -c")) return previous(script);
+    const names = [...script.matchAll(/^echo "BOAT_CHECK 0 (\S+) \$CODE"$/gm)].map((match) => match[1]!);
+    return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${names.join(" ")}\n${names.map((name) => `BOAT_CHECK 0 ${name} ${codes[name] ?? 0}`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  await sleep(2);
+  // Set before the owner wrote: the ship runs exactly them.
+  await e.task("t_one");
+  await e.review("t_one", "t_rev1");
+  e.says(CHIEF, "Ship t_one");
+  const shipped = await e.approve({ action: "ship", targets: ["t_one"], quote: "Ship t_one" });
+  assert.deepEqual(shipped.result?.items.map((item) => item.outcome), ["shipped"], shipped.text);
+  const run = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script;
+  assert.ok(run.includes(`bash -c 'pnpm test:unit'`));
+  assert.doesNotMatch(run, /npm run --silent/);
+  // The checks fail: the OK is kept, unused. Then they're changed (by anyone, with bb's CLI say) to ones that pass.
+  codes.unit = 1;
+  await e.task("t_two");
+  await e.review("t_two", "t_rev2");
+  e.says(CHIEF, "Ship t_two");
+  const red = await e.approve({ action: "ship", targets: ["t_two"], quote: "Ship t_two" });
+  assert.match(red.result!.items[0]!.detail, /the checks the plugin ran failed: unit exited 1/);
+  const approval = approvals(e).find((entry) => entry.status === "active");
+  assert.ok(approval, "kept for the lead");
+  await sleep(2);
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [{ name: "unit", command: "true" }] });
+  // The lead's ship under that OK refuses before anything runs: the owner's words don't cover the checks it would run now.
+  const execs = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).length;
+  await assert.rejects(e.leadShips("t_two"), /Web app's checks changed after the owner's OK in the chief's chat, so their OK doesn't cover the checks it would run now/);
+  assert.equal(e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).length, execs, "no check ran");
+  assert.equal(e.shipsOf("t_two").length, 0);
+  // Back to package.json's (--check none) is a change too; so is a project that's gone.
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [] });
+  await assert.rejects(e.leadShips("t_two"), /checks changed after the owner's OK/);
+  e.projects.delete("web");
+  await assert.rejects(e.leadShips("t_two"), /its project web is gone, so their OK doesn't cover the checks it would run now/);
+  assert.equal(e.shipsOf("t_two").length, 0);
 });
 
 test("auto-ship turned on from the chief's chat and cancelled in its hold needs new words", async (t) => {

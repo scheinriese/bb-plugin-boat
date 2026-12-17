@@ -5,7 +5,8 @@ import { z } from "zod";
 import { assertBranch, invalidBranchNames, normalizeRepo, parseBranchList } from "./providers/boat/api.ts";
 import { DEFAULT_PROTECTED_BRANCHES } from "./sandbox-repos.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
-import { autoPolicySchema, inScope, type AutoPolicy } from "../contract-consent.ts";
+import { autoPolicySchema, covers, inScope, sameChecks, type AutoPolicy } from "../contract-consent.ts";
+import { CHECK_NAME, MAX_CHECK_COMMAND, MAX_PROJECT_CHECKS, type ProjectCheck } from "./auto-checks.ts";
 
 /** Longest project instructions (they go into every brief of the project's tasks). */
 export const MAX_PROJECT_INSTRUCTIONS = 10_000;
@@ -43,6 +44,29 @@ export const projectInputSchema = z.object({
   sandboxProvider: z.string().trim().min(1).max(40).regex(/^[a-z0-9-]+$/, "Use a sandbox provider's id, like boat.").nullable().optional(),
 });
 export type ProjectInput = z.infer<typeof projectInputSchema>;
+
+/**
+ * A project's own checks (src/auto-checks.ts), in order: the plugin runs them
+ * instead of the approved commit's package.json scripts before a ship it
+ * checks itself. Only the owner sets them (`bb boat project add|set --check`
+ * from their own terminal, or their backup): no project input carries them,
+ * so saveProject, agent tools and the settings form can't.
+ */
+export const projectChecksSchema = z
+  .array(
+    z.object({
+      name: z.string().trim().regex(CHECK_NAME, "Name each check with letters, digits, dots, dashes or underscores, like unit or e2e."),
+      command: z
+        .string()
+        .trim()
+        .min(1, "Give each check a command.")
+        .max(MAX_CHECK_COMMAND, `A check's command has at most ${MAX_CHECK_COMMAND} characters.`)
+        .refine((command) => !/[\r\n\0]/.test(command), "A check's command is one line."),
+    }),
+  )
+  .max(MAX_PROJECT_CHECKS, `A project has at most ${MAX_PROJECT_CHECKS} checks.`)
+  .refine((checks) => new Set(checks.map(({ name }) => name)).size === checks.length, "Each check needs its own name.");
+export type { ProjectCheck };
 
 export interface ProjectRepo {
   /** owner/name */
@@ -88,6 +112,13 @@ export interface BoatProject {
    */
   sandboxProvider?: string;
   sandboxSystem?: "linux" | "macos";
+  /**
+   * The owner's own checks for the ship checks the plugin runs itself
+   * (projectChecksSchema); absent: the approved commit's package.json scripts.
+   */
+  checks?: ProjectCheck[];
+  /** When its checks last changed: the owner's OK in the chief's chat covers them only if they wrote after it. */
+  checksAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -107,8 +138,12 @@ function clean(value: string | null | undefined): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-/** Validate and normalize user input; throws with a readable message. */
-export function normalizeProject(input: ProjectInput, existing?: BoatProject | null): BoatProject {
+/**
+ * Validate and normalize user input; throws with a readable message.
+ * `checks`: the project's own checks, only from the owner's paths (undefined
+ * keeps them; [] goes back to package.json's).
+ */
+export function normalizeProject(input: ProjectInput, existing?: BoatProject | null, checks?: readonly ProjectCheck[]): BoatProject {
   const parsed = projectInputSchema.parse(input);
   const repos = parsed.repos.map((entry) => ({
     repo: normalizeRepo(entry.repo),
@@ -137,6 +172,8 @@ export function normalizeProject(input: ProjectInput, existing?: BoatProject | n
     protectedList = parseBranchList(text);
   }
   const now = new Date().toISOString();
+  const ownChecks: ProjectCheck[] = checks !== undefined ? projectChecksSchema.parse(checks) : (existing?.checks ?? []);
+  const checksChanged = !sameChecks(ownChecks, existing?.checks);
   return {
     localBbProjectId: parsed.localBbProjectId !== undefined ? parsed.localBbProjectId : (existing?.localBbProjectId ?? null),
     id: existing?.id ?? (clean(parsed.id) ? slugify(parsed.id!) : slugify(parsed.name)),
@@ -147,9 +184,9 @@ export function normalizeProject(input: ProjectInput, existing?: BoatProject | n
     protocolPath,
     workerMode: parsed.workerMode ?? existing?.workerMode ?? "chat",
     // saveProject can't turn auto on (its input has no "auto"); naming pr or
-    // push turns it off, and so does changing the repos or base branches it
-    // was approved for. Leaving delivery out and the repos alone keeps it.
-    ...(parsed.delivery !== undefined || existing?.delivery !== "auto" || !existing.autoShip || !inScope(existing.autoShip, repos)
+    // push turns it off, and so does changing the repos, base branches or
+    // checks it was approved for. Leaving delivery out and those alone keeps it.
+    ...(parsed.delivery !== undefined || existing?.delivery !== "auto" || !existing.autoShip || !covers(existing.autoShip, { repos, checks: ownChecks })
       ? { delivery: parsed.delivery ?? (existing?.delivery === "auto" ? (existing.autoShip?.landing ?? "push") : existing?.delivery) ?? "pr" }
       : { delivery: "auto" as const, autoShip: existing.autoShip }),
     protectedBranches: protectedList,
@@ -161,6 +198,9 @@ export function normalizeProject(input: ProjectInput, existing?: BoatProject | n
     // Likewise only when the project picked a provider of its own.
     ...((parsed.sandboxSystem ?? existing?.sandboxSystem) === "macos" ? { sandboxSystem: "macos" as const } : {}),
     ...providerPick(parsed.sandboxProvider !== undefined ? parsed.sandboxProvider : existing?.sandboxProvider),
+    // Kept only when it has some, so older projects and their backups stay as they were.
+    ...(ownChecks.length > 0 ? { checks: ownChecks } : {}),
+    ...(checksChanged ? { checksAt: now } : existing?.checksAt ? { checksAt: existing.checksAt } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -201,12 +241,12 @@ type Row = Record<string, unknown>;
  * auto only with a well-formed policy of this project's own (anything else
  * falls back to the stricter push); pr and push carry no policy.
  */
-function storedDelivery(project: Pick<BoatProject, "id" | "delivery" | "autoShip" | "repos">): Pick<BoatProject, "delivery" | "autoShip"> {
+function storedDelivery(project: Pick<BoatProject, "id" | "delivery" | "autoShip" | "repos" | "checks">): Pick<BoatProject, "delivery" | "autoShip"> {
   if (project.delivery === "auto") {
     const policy = autoPolicySchema.safeParse(project.autoShip);
-    if (policy.success && policy.data.projectId === project.id && inScope(policy.data, project.repos)) return { delivery: "auto", autoShip: policy.data };
+    if (policy.success && policy.data.projectId === project.id && covers(policy.data, project)) return { delivery: "auto", autoShip: policy.data };
     // A policy that isn't well-formed, isn't this project's, or no longer
-    // covers its repos: back to how its tasks landed, never wider.
+    // covers its repos or checks: back to how its tasks landed, never wider.
     return { delivery: policy.success ? policy.data.landing : "push" };
   }
   return { delivery: project.delivery === "push" ? "push" : "pr" };
@@ -225,14 +265,19 @@ export function projectInput(project: BoatProject): ProjectInput {
 
 /** Projects saved before a field existed get its default. */
 function withDefaults(stored: BoatProject): BoatProject {
-  const { neverPaidClaude, sandboxProvider, autoShip: _autoShip, ...project } = stored;
+  const { neverPaidClaude, sandboxProvider, autoShip: _autoShip, checks: storedChecks, checksAt, ...project } = stored;
+  // Checks that don't read as the owner saved them count as none: a policy approved with them then no longer covers it.
+  const parsed = projectChecksSchema.safeParse(storedChecks ?? []);
+  const checks = parsed.success && parsed.data.length > 0 ? parsed.data : null;
   return {
     ...project,
     ...(neverPaidClaude === true ? { neverPaidClaude: true } : {}),
     ...providerPick(sandboxProvider),
+    ...(checks ? { checks } : {}),
+    ...(typeof checksAt === "string" ? { checksAt } : {}),
     localBbProjectId: typeof project.localBbProjectId === "string" && project.localBbProjectId.length <= 200 ? project.localBbProjectId : null,
     workerMode: project.workerMode === "boat" ? "boat" : "chat",
-    ...storedDelivery(stored),
+    ...storedDelivery({ ...stored, checks: checks ?? [] }),
     protectedBranches: Array.isArray(project.protectedBranches) ? project.protectedBranches.filter((name) => typeof name === "string") : [],
     instructions: typeof project.instructions === "string" ? project.instructions : "",
     machineType: (MACHINE_TYPES as readonly unknown[]).includes(project.machineType) ? project.machineType : null,
@@ -271,13 +316,21 @@ export class ProjectStore {
     return this.list().find((project) => project.repos[0]?.repo.toLowerCase() === lower) ?? null;
   }
 
-  /** Called when a save revoked a project's auto-ship policy (its repos or base branches changed): the audit and kill switch (src/auto-ship.ts). */
+  /** Called when a save revoked a project's auto-ship policy (its repos, base branches or checks changed): the audit and kill switch (src/auto-ship.ts). */
   onAutoRevoked: ((project: BoatProject, policy: AutoPolicy, reason: string) => void) | null = null;
+  /** Called when a save changed a project's checks and revoked no policy: the owner hears of it (src/auto-ship.ts). */
+  onChecksChanged: ((project: BoatProject) => void) | null = null;
 
-  save(input: ProjectInput): BoatProject {
+  /**
+   * Add or update a project. `checks` sets its own checks, and only the
+   * owner's paths pass it (the CLI from their terminal, a config import);
+   * left out, they stay as they are.
+   */
+  save(input: ProjectInput, options: { checks?: readonly ProjectCheck[] } = {}): BoatProject {
     const existing = input.id ? this.get(input.id) : null;
-    let project = normalizeProject(input, existing);
+    let project = normalizeProject(input, existing, options.checks);
     const revoked = existing?.delivery === "auto" && existing.autoShip && project.delivery !== "auto" ? existing.autoShip : null;
+    const checksChanged = !sameChecks(project.checks, existing?.checks);
     if (existing === null) {
       // New project: keep its id unique.
       let id = project.id;
@@ -290,7 +343,9 @@ export class ProjectStore {
          ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
       )
       .run({ id: project.id, data: JSON.stringify(project), created: project.createdAt, updated: project.updatedAt });
-    if (revoked) this.onAutoRevoked?.(project, revoked, input.delivery !== undefined ? `delivery set to ${project.delivery}` : "its repos or base branches changed");
+    if (revoked)
+      this.onAutoRevoked?.(project, revoked, input.delivery !== undefined ? `delivery set to ${project.delivery}` : !inScope(revoked, project.repos) ? "its repos or base branches changed" : "its checks changed");
+    else if (checksChanged) this.onChecksChanged?.(project);
     return project;
   }
 
@@ -307,6 +362,7 @@ export class ProjectStore {
     const parsed = policy === null ? null : autoPolicySchema.parse(policy);
     if (parsed !== null && parsed.projectId !== id) throw new Error("This policy is for another project.");
     if (parsed !== null && !inScope(parsed, existing.repos)) throw new Error("This policy doesn't cover the project's repos and base branches.");
+    if (parsed !== null && !covers(parsed, existing)) throw new Error("This policy doesn't cover the project's checks.");
     const { autoShip: _old, ...rest } = existing;
     const project: BoatProject = parsed === null
       ? { ...rest, delivery: landing(existing), updatedAt: new Date().toISOString() }

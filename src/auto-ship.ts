@@ -20,11 +20,11 @@
 // paid starts, the largest sandboxes) never consult this.
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { inScope, policyScope, type AutoPolicy, type ConsentSubject, type OwnerConsent } from "../contract-consent.ts";
+import { covers, policyScope, type AutoPolicy, type ConsentSubject, type OwnerConsent } from "../contract-consent.ts";
 import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
-import { checkStates, type CheckRun } from "./auto-checks.ts";
+import { checkStates, type CheckRun, type ProjectCheck } from "./auto-checks.ts";
 import { affirmative, chiefAffirmative } from "./owner-intent.ts";
 import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
@@ -152,6 +152,8 @@ const spoken = new WeakSet<object>();
 export interface ApprovedWork {
   readonly id: string;
   readonly subject: Extract<ConsentSubject, { kind: "ship" | "merge" }>;
+  /** When the owner wrote the words it came from (ms): they cover a project's checks only as they were then. */
+  readonly writtenAt: number;
   /** Why it can't be used now, or null. */
   problem(): string | null;
   /** Spend it, the last word before the push or merge; throws if it's no longer live. */
@@ -217,8 +219,10 @@ export class AutoShip {
   constructor(deps: AutoShipDeps) {
     this.deps = deps;
     this.log = new AutoShipLog(deps.db);
-    // A save that changes the repos or base branches revokes the policy: say so, and stop what's on its way.
+    // A save that changes the repos, base branches or checks revokes the policy: say so, and stop what's on its way.
     deps.projects.onAutoRevoked = (project, policy, reason) => this.revoked(project, policy, reason);
+    // A change of a project's own checks is always the owner's to know, whoever made it.
+    deps.projects.onChecksChanged = (project) => this.checksChanged(project);
   }
 
   // ---------------------------------------------------------------- the policy
@@ -226,7 +230,7 @@ export class AutoShip {
   /** off, starting (its hold), on, or paused (Pause or Pause all). */
   stateOf(project: BoatProject, now = Date.now()): AutoShipProject["state"] {
     const policy = project.delivery === "auto" ? project.autoShip : null;
-    if (!policy || !inScope(policy, project.repos)) return "off";
+    if (!policy || !covers(policy, project)) return "off";
     if (policy.pausedAt !== null) return "paused";
     return Date.parse(policy.effectiveAt) > now ? "starting" : "on";
   }
@@ -292,6 +296,8 @@ export class AutoShip {
       effectiveAt: new Date(now + holdMs).toISOString(),
       pausedAt: null,
       landing: landing(project),
+      // The checks it ships on: the project's own as they are now, or (absent) each commit's package.json scripts.
+      ...(project.checks?.length ? { checks: project.checks.map(({ name, command }) => ({ name, command })) } : {}),
     };
     const saved = this.deps.projects.setAutoPolicy(projectId, policy);
     this.log.add({ projectId, kind, by: from.source === "chief-chat" ? "chief" : "chat", policyId: policy.id, ref: from.ref, detail: `“${from.quote.slice(0, 200)}”` });
@@ -299,7 +305,7 @@ export class AutoShip {
     void this.deps
       .notify({
         title: `Auto-ship turned on for ${project.name}`,
-        body: `It starts in ${seconds} s: ${project.name}'s work then ${policy.landing === "pr" ? "merges" : "ships to its base branch"} after an independent review approves it and its checks pass. Cancel or pause it in ${autoSettingsPath(project.name)}.`,
+        body: `It starts in ${seconds} s: ${project.name}'s work then ${policy.landing === "pr" ? "merges" : "ships to its base branch"} after an independent review approves it and its checks pass${policy.landing === "push" && policy.checks?.length ? ` (the project's own: ${policy.checks.map(({ name }) => name).join(", ")})` : ""}. Cancel or pause it in ${autoSettingsPath(project.name)}.`,
         threadId: from.threadId,
       })
       .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
@@ -356,10 +362,22 @@ export class AutoShip {
   /** A save changed what the policy covered (ProjectStore.onAutoRevoked): it's off now. */
   private revoked(project: BoatProject, policy: AutoPolicy, reason: string): void {
     this.stop(project.id);
-    this.log.add({ projectId: project.id, kind: "off", by: "plugin", policyId: policy.id, detail: `Turned off: ${reason}. Only the owner's new words in the chat turn it on for the new repos.` });
+    this.log.add({ projectId: project.id, kind: "off", by: "plugin", policyId: policy.id, detail: `Turned off: ${reason}. Only the owner's new words in the chat turn it on for the project as it is now.` });
     void this.deps
       .notify({ title: `Auto-ship turned off for ${project.name}`, body: `${reason[0]!.toUpperCase()}${reason.slice(1)}, so the owner's approval no longer covers it.`, threadId: policy.threadId })
       .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
+    this.deps.changed();
+  }
+
+  /** A save changed a project's own checks and revoked no policy (ProjectStore.onChecksChanged): a notice, always sent. */
+  private checksChanged(project: BoatProject): void {
+    const own = project.checks?.length ? project.checks.map(({ name }) => name).join(", ") : null;
+    void this.deps
+      .notify({
+        title: `Checks changed for ${project.name}`,
+        body: `${own ? `Ships the plugin checks itself now run ${project.name}'s own checks: ${own}.` : "Ships the plugin checks itself now run the approved commit's package.json scripts again."} If that wasn't you, set them again from your terminal (bb boat project set ${project.id} --check).`,
+      })
+      .catch((error: unknown) => this.deps.warn(`checks notice: ${error instanceof Error ? error.message : String(error)}`));
     this.deps.changed();
   }
 
@@ -605,8 +623,8 @@ export class AutoShip {
         const live = () => this.live(own, project, policy, current, threadId, "ship");
         try {
           await verify(current, live);
-          // The checks, run by the plugin at exactly the commits it will push.
-          const checked = await this.deps.service.runChecks(current, review.heads.map((repo) => ({ path: repo.path, head: repo.head })), own.signal);
+          // The checks, run by the plugin at exactly the commits it will push: the project's own the policy covers, or package.json's.
+          const checked = await this.deps.service.runChecks(current, review.heads.map((repo) => ({ path: repo.path, head: repo.head })), policy.checks ?? null, own.signal);
           live();
           runs = checked.runs;
           if (!checked.ok) {
@@ -809,8 +827,8 @@ export class AutoShip {
           if (why) throw new TaskError(`Not shipped: ${why}.`, "approval_stale", ASK_AGAIN);
         };
         await verify();
-        // The checks, run by the plugin at exactly the commits it will push.
-        const checked = await this.deps.service.runChecks(current, bound.heads.map((repo) => ({ path: repo.path, head: repo.head })), signal);
+        // The checks, run by the plugin at exactly the commits it will push: the project's own, as the owner's words cover them.
+        const checked = await this.deps.service.runChecks(current, bound.heads.map((repo) => ({ path: repo.path, head: repo.head })), this.approvedChecks(current, work), signal);
         runs = checked.runs;
         if (!checked.ok) throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", `Have the task fix it (a follow-up) and request a new review. ${ASK_AGAIN}`);
         await verify();
@@ -839,6 +857,25 @@ export class AutoShip {
         work.settle(`Failed after its use: ${reason}`);
       },
     };
+  }
+
+  /**
+   * The checks a ship the owner OK'd in the chief's chat runs: its project's
+   * own (or, with none, package.json's) as they were when the owner wrote.
+   * Throws when that can't be told: the project is gone, was made after
+   * their words, or its checks changed since they wrote.
+   */
+  private approvedChecks(task: Task, work: ApprovedWork): readonly ProjectCheck[] | null {
+    if (!task.boatProject) return null;
+    const project = this.deps.projects.get(task.boatProject);
+    const after = (at: string | undefined) => at !== undefined && !(Date.parse(at) < work.writtenAt);
+    if (project === null || after(project.createdAt) || after(project.checksAt))
+      throw new TaskError(
+        `Not shipped: ${project === null ? `its project ${task.boatProject} is gone` : after(project.createdAt) ? `${project.name} was added after the owner's OK in the chief's chat` : `${project.name}'s checks changed after the owner's OK in the chief's chat`}, so their OK doesn't cover the checks it would run now.`,
+        "approval_stale",
+        ASK_AGAIN,
+      );
+    return project.checks ?? null;
   }
 
   /**
@@ -997,7 +1034,7 @@ export function autoProjectFor(projects: readonly BoatProject[], task: Pick<Task
   if (task.repo === null || task.baseBranch === null || task.role === "review") return null;
   const repo = task.repo.toLowerCase();
   const owners = projects.filter((project) => project.repos.some((entry) => entry.repo.toLowerCase() === repo && entry.baseBranch === task.baseBranch));
-  if (owners.length === 0 || owners.some((project) => project.delivery !== "auto" || !project.autoShip || !inScope(project.autoShip, project.repos))) return null;
+  if (owners.length === 0 || owners.some((project) => project.delivery !== "auto" || !project.autoShip || !covers(project.autoShip, project))) return null;
   return owners.find((entry) => entry.id === task.boatProject) ?? null;
 }
 
