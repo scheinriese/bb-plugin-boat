@@ -259,13 +259,14 @@ test("a project's own checks: only a save that names them sets them; no project 
   const other = projects.save(projectInput(projects.get("web")!), { checks: [UNIT] });
   assert.deepEqual([other.delivery, other.autoShip], ["push", undefined]);
   assert.deepEqual(revoked, ["pol_1: its checks changed"]);
-  assert.deepEqual(changed, ["web: unit lint"], "the revocation tells the owner instead");
-  // Back to package.json's (--check none): a change too.
+  assert.deepEqual(changed, ["web: unit lint", "web: unit"], "and the owner hears what they are now");
+  // Back to package.json's (--check none): a change too; with delivery named as well, both reasons.
   projects.setAutoPolicy("web", { ...policy("web"), checks: [UNIT] });
-  const none = projects.save(projectInput(projects.get("web")!), { checks: [] });
+  const none = projects.save({ ...projectInput(projects.get("web")!), delivery: "push" }, { checks: [] });
   assert.deepEqual([none.delivery, none.checks], ["push", undefined]);
   assert.ok(none.checksAt && none.checksAt >= set.checksAt!);
-  assert.deepEqual(revoked, ["pol_1: its checks changed", "pol_1: its checks changed"]);
+  assert.deepEqual(revoked, ["pol_1: its checks changed", "pol_1: delivery set to push and its checks changed"]);
+  assert.deepEqual(changed, ["web: unit lint", "web: unit", "web: package.json"]);
   // A project without checks of its own: a policy with none covers it, as before.
   projects.setAutoPolicy("web", policy("web"));
   assert.equal(projects.get("web")?.delivery, "auto");

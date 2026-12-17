@@ -928,15 +928,48 @@ test("an OK in the chief's chat covers the project's own checks as they were whe
   e.projects.save(projectInput(e.projects.get("web")!), { checks: [{ name: "unit", command: "true" }] });
   // The lead's ship under that OK refuses before anything runs: the owner's words don't cover the checks it would run now.
   const execs = e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).length;
-  await assert.rejects(e.leadShips("t_two"), /Web app's checks changed after the owner's OK in the chief's chat, so their OK doesn't cover the checks it would run now/);
+  await assert.rejects(e.leadShips("t_two"), /Web app's checks changed after the owner's OK in the chief's chat, so the owner's OK doesn't cover the checks it would run now/);
   assert.equal(e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).length, execs, "no check ran");
   assert.equal(e.shipsOf("t_two").length, 0);
   // Back to package.json's (--check none) is a change too; so is a project that's gone.
   e.projects.save(projectInput(e.projects.get("web")!), { checks: [] });
   await assert.rejects(e.leadShips("t_two"), /checks changed after the owner's OK/);
   e.projects.delete("web");
-  await assert.rejects(e.leadShips("t_two"), /its project web is gone, so their OK doesn't cover the checks it would run now/);
+  await assert.rejects(e.leadShips("t_two"), /its project web is gone, so the owner's OK doesn't cover the checks it would run now/);
   assert.equal(e.shipsOf("t_two").length, 0);
+});
+
+test("an OK in the chief's chat runs the checks of every project on the base it lands on: another project there without them, or with others, refuses", async (t) => {
+  const e = await setup(t);
+  const UNIT = { name: "unit", command: "pnpm test:unit" };
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_CHECKS_DONE") || !script.includes("bash -c")) return previous(script);
+    const names = [...script.matchAll(/^echo "BOAT_CHECK 0 (\S+) \$CODE"$/gm)].map((match) => match[1]!);
+    return { exitCode: 0, stdout: `BOAT_CHECK_REQUIRED 0 ${names.join(" ")}\n${names.map((name) => `BOAT_CHECK 0 ${name} 0`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+  };
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  // A second project on the same repo and base, without the checks (an agent can add one from its chat).
+  e.projects.save({ id: "web-copy", name: "Web copy", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" });
+  await sleep(2);
+  for (const [id, project] of [["t_copy", "web-copy"], ["t_none", null]] as const) {
+    await e.task(id, { boatProject: project });
+    await e.review(id, `${id}_rev`);
+  }
+  e.says(CHIEF, "Ship t_copy and t_none");
+  const refused = await e.approve({ action: "ship", targets: ["t_copy", "t_none"], quote: "Ship t_copy and t_none" });
+  assert.deepEqual(refused.result?.items.map((item) => item.outcome), ["not done", "not done"], refused.text);
+  for (const item of refused.result!.items) assert.match(item.detail, /Web app and Web copy land on the same base branch with different checks|Web copy and Web app land on the same base branch with different checks/);
+  assert.equal(e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).length, 0, "no check ran");
+  // The same checks everywhere on that base: a task in either project, or in none, runs them.
+  e.projects.delete("web-copy");
+  await sleep(2);
+  await e.task("t_free", { boatProject: null });
+  await e.review("t_free", "t_free_rev");
+  e.says(CHIEF, "Ship t_free");
+  const shipped = await e.approve({ action: "ship", targets: ["t_free"], quote: "Ship t_free" });
+  assert.deepEqual(shipped.result?.items.map((item) => item.outcome), ["shipped"], shipped.text);
+  assert.ok(e.env.boat.execs.filter((exec) => exec.script.includes("BOAT_CHECKS_DONE")).at(-1)!.script.includes(`bash -c 'pnpm test:unit'`));
 });
 
 test("auto-ship turned on from the chief's chat and cancelled in its hold needs new words", async (t) => {

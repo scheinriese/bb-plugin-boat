@@ -20,7 +20,7 @@
 // paid starts, the largest sandboxes) never consult this.
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { covers, policyScope, type AutoPolicy, type ConsentSubject, type OwnerConsent } from "../contract-consent.ts";
+import { covers, policyScope, sameChecks, type AutoPolicy, type ConsentSubject, type OwnerConsent } from "../contract-consent.ts";
 import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
@@ -222,7 +222,7 @@ export class AutoShip {
     // A save that changes the repos, base branches or checks revokes the policy: say so, and stop what's on its way.
     deps.projects.onAutoRevoked = (project, policy, reason) => this.revoked(project, policy, reason);
     // A change of a project's own checks is always the owner's to know, whoever made it.
-    deps.projects.onChecksChanged = (project) => this.checksChanged(project);
+    deps.projects.onChecksChanged = (project, removed) => this.checksChanged(project, removed);
   }
 
   // ---------------------------------------------------------------- the policy
@@ -274,7 +274,10 @@ export class AutoShip {
     const stopped = this.lastStop(words.projectId);
     if (stopped !== null && !(words.at > stopped))
       throw new TaskError("Auto-ship is still off: the owner wrote that before it was last paused or turned off. Only a new message of theirs, after that, turns it on again.", "approval_stale");
-    // The policy covers the project's checks as they are now: the owner's words must have come after them.
+    // The policy covers the project and its checks as they are now: the owner's words must have come after both.
+    // (A project removed and added again is a new one, checks and all.)
+    if (!(Date.parse(project.createdAt) < words.at))
+      throw new TaskError(`Auto-ship is still off: ${project.name} was added after the owner wrote that, so their words don't cover it. Only a new message of theirs, after that, turns it on.`, "approval_stale");
     if (project.checksAt !== undefined && !(Date.parse(project.checksAt) < words.at))
       throw new TaskError(`Auto-ship is still off: ${project.name}'s checks changed after the owner wrote that, so their words don't cover them. Only a new message of theirs, after that, turns it on.`, "approval_stale");
     // Used now even when it's already on, so it can't undo a later Pause.
@@ -308,7 +311,7 @@ export class AutoShip {
     void this.deps
       .notify({
         title: `Auto-ship turned on for ${project.name}`,
-        body: `It starts in ${seconds} s: ${project.name}'s work then ${policy.landing === "pr" ? "merges" : "ships to its base branch"} after an independent review approves it and its checks pass${policy.landing === "push" && policy.checks?.length ? ` (the project's own: ${policy.checks.map(({ name }) => name).join(", ")})` : ""}. Cancel or pause it in ${autoSettingsPath(project.name)}.`,
+        body: `It starts in ${seconds} s: ${project.name}'s work then ${policy.landing === "pr" ? "merges" : "ships to its base branch"} after an independent review approves it and its checks pass.${policy.landing === "push" ? ` ${checksLine(policy.checks)}` : ""} Cancel or pause it in ${autoSettingsPath(project.name)}.`,
         threadId: from.threadId,
       })
       .catch((error: unknown) => this.deps.warn(`auto-ship notice: ${error instanceof Error ? error.message : String(error)}`));
@@ -373,12 +376,13 @@ export class AutoShip {
   }
 
   /** A save changed a project's own checks and revoked no policy (ProjectStore.onChecksChanged): a notice, always sent. */
-  private checksChanged(project: BoatProject): void {
-    const own = project.checks?.length ? project.checks.map(({ name }) => name).join(", ") : null;
+  private checksChanged(project: BoatProject, removed = false): void {
     void this.deps
       .notify({
         title: `Checks changed for ${project.name}`,
-        body: `${own ? `Ships the plugin checks itself now run ${project.name}'s own checks: ${own}.` : "Ships the plugin checks itself now run the approved commit's package.json scripts again."} If that wasn't you, set them again from your terminal (bb boat project set ${project.id} --check).`,
+        body: removed
+          ? `${project.name} was removed, and its own checks with it: ${describeChecks(project.checks ?? [])}. If that wasn't you, add it again from your terminal.`
+          : `${checksLine(project.checks, true)} If that wasn't you, set them again from your terminal (bb boat project set ${project.id} --check).`,
       })
       .catch((error: unknown) => this.deps.warn(`checks notice: ${error instanceof Error ? error.message : String(error)}`));
     this.deps.changed();
@@ -863,22 +867,28 @@ export class AutoShip {
   }
 
   /**
-   * The checks a ship the owner OK'd in the chief's chat runs: its project's
-   * own (or, with none, package.json's) as they were when the owner wrote.
-   * Throws when that can't be told: the project is gone, was made after
-   * their words, or its checks changed since they wrote.
+   * The checks a ship the owner OK'd in the chief's chat runs: the own checks
+   * of the projects on the repos and base branches it lands on, and of its
+   * own project (or, with none, package.json's), as they were when the owner
+   * wrote. Throws when that can't be told: its project is gone, one of them
+   * was added or its checks changed after their words, or they don't agree.
    */
   private approvedChecks(task: Task, work: ApprovedWork): readonly ProjectCheck[] | null {
-    if (!task.boatProject) return null;
-    const project = this.deps.projects.get(task.boatProject);
+    const own = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
+    const refuse = (why: string) => new TaskError(`Not shipped: ${why}, so the owner's OK doesn't cover the checks it would run now.`, "approval_stale", ASK_AGAIN);
+    if (task.boatProject && own === null) throw refuse(`its project ${task.boatProject} is gone`);
+    const lands = [[task.repo, task.baseBranch], ...task.extraRepos.map((extra) => [extra.repo, extra.baseBranch])].filter((pair): pair is [string, string] => pair[0] !== null && pair[1] !== null);
+    const covering = this.deps.projects.list().filter((project) => project.repos.some((entry) => lands.some(([repo, base]) => entry.repo.toLowerCase() === repo.toLowerCase() && entry.baseBranch === base)));
+    const projects = [...(own ? [own] : []), ...covering.filter((project) => project.id !== own?.id)];
     const after = (at: string | undefined) => at !== undefined && !(Date.parse(at) < work.writtenAt);
-    if (project === null || after(project.createdAt) || after(project.checksAt))
-      throw new TaskError(
-        `Not shipped: ${project === null ? `its project ${task.boatProject} is gone` : after(project.createdAt) ? `${project.name} was added after the owner's OK in the chief's chat` : `${project.name}'s checks changed after the owner's OK in the chief's chat`}, so their OK doesn't cover the checks it would run now.`,
-        "approval_stale",
-        ASK_AGAIN,
-      );
-    return project.checks ?? null;
+    for (const project of projects) {
+      if (after(project.createdAt)) throw refuse(`${project.name} was added after the owner's OK in the chief's chat`);
+      if (after(project.checksAt)) throw refuse(`${project.name}'s checks changed after the owner's OK in the chief's chat`);
+    }
+    // Projects on the same repo and base that disagree: no one of their checks gates the base for the others.
+    if (projects.some((project) => !sameChecks(project.checks, projects[0]!.checks)))
+      throw refuse(`${projects.map((project) => project.name).join(" and ")} land on the same base branch with different checks`);
+    return projects[0]?.checks ?? null;
   }
 
   /**
@@ -1039,6 +1049,17 @@ export function autoProjectFor(projects: readonly BoatProject[], task: Pick<Task
   const owners = projects.filter((project) => project.repos.some((entry) => entry.repo.toLowerCase() === repo && entry.baseBranch === task.baseBranch));
   if (owners.length === 0 || owners.some((project) => project.delivery !== "auto" || !project.autoShip || !covers(project.autoShip, project))) return null;
   return owners.find((entry) => entry.id === task.boatProject) ?? null;
+}
+
+/** A project's own checks for a notice: each name with its command, kept short. */
+function describeChecks(checks: readonly ProjectCheck[]): string {
+  const text = checks.map(({ name, command }) => `${name} (${command.length > 80 ? `${command.slice(0, 79)}…` : command})`).join(", ");
+  return text.length > 300 ? `${text.slice(0, 299)}…` : text;
+}
+
+/** Which checks a project's ships run (those the plugin checks itself), for a notice. */
+function checksLine(checks: readonly ProjectCheck[] | null | undefined, now = false): string {
+  return `Its checks are ${now ? "now " : ""}${checks?.length ? `the project's own: ${describeChecks(checks)}` : "the approved commit's package.json scripts (test, typecheck, build)"}.`;
 }
 
 function undoBody(entry: AutoShipEntry): string {

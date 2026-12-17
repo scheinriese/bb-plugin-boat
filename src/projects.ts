@@ -318,8 +318,12 @@ export class ProjectStore {
 
   /** Called when a save revoked a project's auto-ship policy (its repos, base branches or checks changed): the audit and kill switch (src/auto-ship.ts). */
   onAutoRevoked: ((project: BoatProject, policy: AutoPolicy, reason: string) => void) | null = null;
-  /** Called when a save changed a project's checks and revoked no policy: the owner hears of it (src/auto-ship.ts). */
-  onChecksChanged: ((project: BoatProject) => void) | null = null;
+  /**
+   * Called when a save changed a project's own checks, or a project that had
+   * some was removed (`removed`): the owner hears of it, always, whoever did
+   * it (src/auto-ship.ts).
+   */
+  onChecksChanged: ((project: BoatProject, removed?: boolean) => void) | null = null;
 
   /**
    * Add or update a project. `checks` sets its own checks, and only the
@@ -343,9 +347,12 @@ export class ProjectStore {
          ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
       )
       .run({ id: project.id, data: JSON.stringify(project), created: project.createdAt, updated: project.updatedAt });
-    if (revoked)
-      this.onAutoRevoked?.(project, revoked, input.delivery !== undefined ? `delivery set to ${project.delivery}` : !inScope(revoked, project.repos) ? "its repos or base branches changed" : "its checks changed");
-    else if (checksChanged) this.onChecksChanged?.(project);
+    if (revoked) {
+      // Every reason it no longer covers the project, so a change of the checks is never hidden behind another.
+      const reasons = [input.delivery !== undefined ? `delivery set to ${project.delivery}` : null, inScope(revoked, project.repos) ? null : "its repos or base branches changed", checksChanged ? "its checks changed" : null];
+      this.onAutoRevoked?.(project, revoked, reasons.filter((reason) => reason !== null).join(" and ") || "its checks changed");
+    }
+    if (checksChanged) this.onChecksChanged?.(project);
     return project;
   }
 
@@ -372,7 +379,10 @@ export class ProjectStore {
   }
 
   delete(id: string): boolean {
+    const existing = this.get(id);
     const result = this.db().prepare(`DELETE FROM projects WHERE id = ?`).run(id) as { changes: number | bigint };
+    // Its own checks go with it: a project added again under its id is a new one, which earlier approvals don't cover.
+    if (Number(result.changes) > 0 && existing?.checks?.length) this.onChecksChanged?.(existing, true);
     return Number(result.changes) > 0;
   }
 }

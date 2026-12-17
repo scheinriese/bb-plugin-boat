@@ -170,6 +170,8 @@ async function setup(t: { after(fn: () => unknown): void }) {
     await sleep(60);
     return project;
   };
+  // The owner's words come after the project was added (turning on refuses words that don't).
+  await sleep(2);
   return { env, store, projects, autoShip, runtime, notices, api, rpc, task, review, ship, say, turnOn, ownerSays, enable, now, pr, chat, setApi: (fn: (args: string[]) => unknown) => { apiAnswer = fn; } };
 }
 
@@ -497,7 +499,7 @@ test("a project's own checks: the policy covers exactly them, its ships run exac
   await sleep(2);
   e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT, E2E] });
   assert.equal(e.notices.at(-1)?.title, "Checks changed for Web app");
-  assert.match(e.notices.at(-1)!.body, /now run Web app's own checks: unit, e2e\. If that wasn't you, set them again from your terminal \(bb boat project set web --check\)/);
+  assert.equal(e.notices.at(-1)!.body, "Its checks are now the project's own: unit (pnpm test:unit), e2e (pnpm e2e --grep 'tag pill'). If that wasn't you, set them again from your terminal (bb boat project set web --check).");
   // Words written before they changed don't cover them.
   assert.throws(() => e.turnOn(early), /Web app's checks changed after the owner wrote that, so their words don't cover them/);
   assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
@@ -505,7 +507,7 @@ test("a project's own checks: the policy covers exactly them, its ships run exac
   // Turned on, the policy covers exactly them, and the notice names them.
   const on = e.turnOn();
   assert.deepEqual(on.policy?.checks, [UNIT, E2E]);
-  assert.match(e.notices.at(-1)!.body, /after an independent review approves it and its checks pass \(the project's own: unit, e2e\)\./);
+  assert.match(e.notices.at(-1)!.body, /after an independent review approves it and its checks pass\. Its checks are the project's own: unit \(pnpm test:unit\), e2e \(pnpm e2e --grep 'tag pill'\)\. Cancel or pause/);
   await sleep(60);
   await e.task("t_one");
   await e.review("t_one", "t_rev1", HEAD_A, BASE_1);
@@ -535,14 +537,38 @@ test("a project's own checks: the policy covers exactly them, its ships run exac
   assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
   const [off] = e.autoShip.log.list({ kinds: ["off"] });
   assert.deepEqual([off?.by, off?.detail], ["plugin", "Turned off: its checks changed. Only the owner's new words in the chat turn it on for the project as it is now."]);
-  assert.deepEqual([e.notices.at(-1)?.title, e.notices.at(-1)?.body], ["Auto-ship turned off for Web app", "Its checks changed, so the owner's approval no longer covers it."]);
+  // Two notices: why auto-ship is off, and what the checks are now.
+  assert.deepEqual(e.notices.slice(-2).map((notice) => [notice.title, notice.body]), [
+    ["Auto-ship turned off for Web app", "Its checks changed, so the owner's approval no longer covers it."],
+    ["Checks changed for Web app", "Its checks are now the project's own: unit (pnpm test:unit). If that wasn't you, set them again from your terminal (bb boat project set web --check)."],
+  ]);
   // The owner's new words cover the new checks; going back to package.json's (--check none) is a change too.
   await sleep(5);
   assert.deepEqual(e.turnOn(e.say("Turn on auto-ship")).policy?.checks, [UNIT]);
   e.projects.save(projectInput(e.projects.get("web")!), { checks: [] });
   assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
+  assert.match(e.notices.at(-1)!.body, /^Its checks are now the approved commit's package\.json scripts \(test, typecheck, build\)\./);
   await sleep(5);
   assert.equal(e.turnOn(e.say("Turn on auto-ship")).policy?.checks, undefined);
+  assert.match(e.notices.at(-1)!.body, /Its checks are the approved commit's package\.json scripts \(test, typecheck, build\)\. Cancel or pause/);
+  // A change together with another (delivery named, say) still says the checks changed, and what they are now.
+  e.projects.save(projectInput(e.projects.get("web")!), { checks: [UNIT] });
+  await sleep(5);
+  e.turnOn(e.say("Turn on auto-ship"));
+  e.projects.save({ ...projectInput(e.projects.get("web")!), delivery: "push" }, { checks: [{ name: "unit", command: "true" }] });
+  assert.deepEqual(e.notices.slice(-2).map((notice) => [notice.title, notice.body]), [
+    ["Auto-ship turned off for Web app", "Delivery set to push and its checks changed, so the owner's approval no longer covers it."],
+    ["Checks changed for Web app", "Its checks are now the project's own: unit (true). If that wasn't you, set them again from your terminal (bb boat project set web --check)."],
+  ]);
+  // Removed and added again: a new project, whose checks the owner's earlier words don't cover; removing it says so.
+  await sleep(2);
+  const before = e.say("Turn on auto-ship");
+  await sleep(2);
+  e.projects.delete("web");
+  assert.deepEqual([e.notices.at(-1)?.title, e.notices.at(-1)?.body], ["Checks changed for Web app", "Web app was removed, and its own checks with it: unit (true). If that wasn't you, add it again from your terminal."]);
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], delivery: "push" });
+  assert.throws(() => e.turnOn(before), /Web app was added after the owner wrote that, so their words don't cover it/);
+  assert.equal(e.autoShip.state("web").projects[0]?.state, "off");
 });
 
 test("in an auto project a ship by hand needs the owner's own command to ship that item, in the turn it started, pinned to the head it saw; nothing else overrides the guards", async (t) => {
