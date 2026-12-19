@@ -1216,7 +1216,9 @@ export function headCheck(reviewId: string, reviewed: readonly RepoHead[], now: 
     const checkout = checkoutOf(task, repo.path);
     const moved = `${checkout.name} ${checkout.baseBranch ?? "base"} moved since review ${reviewId} (reviewed on ${shortSha(repo.base)}, now ${shortSha(current.base)})`;
     const known = checkout.own || task.extraRepos.some((entry) => entry.path === repo.path);
-    const changed = checkout.own || !known || repo.commits > 0 || current.commits > 0 || current.dirty !== false;
+    // Commits on top of its base, when reviewed or now: a count it doesn't have (an older record, say) counts as some.
+    const ahead = (commits: unknown) => !Number.isSafeInteger(commits) || (commits as number) > 0;
+    const changed = checkout.own || !known || ahead(repo.commits) || ahead(current.commits) || current.dirty !== false;
     if (changed) return { why: moved, moved: checkout, untouched: [] };
     untouched.push({ path: repo.path, note: `${moved}; the task didn't change ${checkout.name}, so it didn't block the ship` });
   }

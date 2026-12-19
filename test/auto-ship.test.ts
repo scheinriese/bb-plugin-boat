@@ -1097,9 +1097,9 @@ test("headCheck: only the task's own repo and the checkouts it changed refuse ov
   const ok = headCheck("t_rev", [web, docs], [web, moved], task);
   assert.equal(ok.why, null);
   assert.deepEqual(ok.untouched, [{ path: DOCS, note: "acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship" }]);
-  // Commits on top of its base now (its base was rewritten under it, say), a dirty tree, or a tree not read: changed.
-  for (const now of [{ ...moved, commits: 1 }, { ...moved, dirty: true }, { ...moved, dirty: undefined }]) {
-    const refused = headCheck("t_rev", [web, docs], [web, now], task);
+  // Commits on top of its base now (its base was rewritten under it, say), a dirty tree, a tree not read, or a review record with no count: changed.
+  for (const [reviewed, now] of [[docs, { ...moved, commits: 1 }], [docs, { ...moved, dirty: true }], [docs, { ...moved, dirty: undefined }], [{ ...docs, commits: undefined as unknown as number }, moved]] as const) {
+    const refused = headCheck("t_rev", [web, reviewed], [web, now], task);
     assert.equal(refused.why, "acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd)");
     assert.deepEqual([refused.moved?.name, refused.moved?.own, refused.untouched], ["acme/docs", false, []]);
   }
