@@ -211,7 +211,7 @@ export interface ImportPlan {
   replaceProjects: boolean;
 }
 
-const PROJECT_FIELDS = ["name", "repos", "environment", "snapshot", "protocolPath", "workerMode", "delivery", "protectedBranches", "instructions", "machineType", "reviewer", "localBbProjectId", "neverPaidClaude"] as const;
+const PROJECT_FIELDS = ["name", "repos", "environment", "snapshot", "protocolPath", "workerMode", "delivery", "protectedBranches", "instructions", "machineType", "reviewer", "localBbProjectId", "neverPaidClaude", "dependencyInstall"] as const;
 
 /**
  * A file's settings by today's keys. Older files: workerMode and
@@ -337,7 +337,8 @@ export async function planImport(deps: ConfigDeps, text: string, options: { repl
     // Its own checks stay as they are, whatever the file says; the summary says when the file's differ.
     const listed = projectChecksSchema.safeParse(fileChecks ?? []);
     if (!listed.success || !sameChecks(listed.data, before?.checks)) checksNotRestored.push(id);
-    const input = { ...rest, id, neverPaidClaude: entry.neverPaidClaude ?? false } as ProjectInput & { id: string };
+    // Likewise its dependency install only when it isn't the default: absent means frozen.
+    const input = { ...rest, id, neverPaidClaude: entry.neverPaidClaude ?? false, dependencyInstall: entry.dependencyInstall ?? "frozen" } as ProjectInput & { id: string };
     // Its own export doesn't turn an auto project off: the file says how it lands.
     if (before?.delivery === "auto" && input.delivery === landing(before)) delete input.delivery;
     let normalized: BoatProject;

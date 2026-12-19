@@ -24,7 +24,7 @@ import { covers, policyScope, sameChecks, type AutoPolicy, type ConsentSubject, 
 import { AUTO_ON_PHRASE, autoSettingsPath, autoShipEntrySchema, type AutoShipEntry, type AutoShipProject, type AutoShipState } from "../contract-auto.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import type { RepoHead } from "../contract-team.ts";
-import { checkLabel, checksHash, checkStates, type CheckRun, type CheckTarget, type ProjectCheck } from "./auto-checks.ts";
+import { checkLabel, checksHash, checkStates, DEFAULT_DEPENDENCY_INSTALL, type CheckRun, type CheckTarget, type DependencyInstall, type InstallRun, type ProjectCheck } from "./auto-checks.ts";
 import { affirmative, chiefAffirmative } from "./owner-intent.ts";
 import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
@@ -601,6 +601,7 @@ export class AutoShip {
     let runs: CheckRun[] = [];
     /** The last head read's untouched checkouts (they push nothing), and its notes for the ship's record. */
     let untouched: Pick<HeadCheck, "untouched" | "notes"> = { untouched: [], notes: [] };
+    let installs: InstallRun[] = [];
     /** One "shipped" entry (with Undo in Your move) per repo the push landed in. */
     const landed = (shipped: readonly ShippedRepo[]) => {
       const detail = shipNote(untouched.notes);
@@ -609,7 +610,7 @@ export class AutoShip {
         const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
         this.log.add({
           projectId: project.id, kind: "shipped", by: "plugin", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
-          head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: review.reviewId, checks: checkStates(runs), policyId: policy.id, ref: policy.ref,
+          head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: review.reviewId, checks: checkStates(runs, installs), policyId: policy.id, ref: policy.ref,
           ...(detail ? { detail } : {}),
         });
       }
@@ -642,11 +643,12 @@ export class AutoShip {
         try {
           await verify(current, live);
           // The checks, run by the plugin at exactly the commits it will push: the project's own the policy covers, or package.json's.
-          const checked = await this.deps.service.runChecks(current, checkTargets(current, review.heads), policy.checks ?? null, own.signal);
+          const checked = await this.deps.service.runChecks(current, checkTargets(current, review.heads), policy.checks ?? null, own.signal, this.dependencyInstall(current));
           live();
           runs = checked.runs;
+          installs = checked.installs ?? [];
           if (!checked.ok) {
-            this.failure(project, current, `Not shipped: ${checked.reason}.`, { reviewTaskId: review.reviewId, policyId: policy.id, head: review.heads[0]?.head ?? null, base: review.heads[0]?.base ?? null, checks: checkStates(checked.runs) });
+            this.failure(project, current, `Not shipped: ${checked.reason}.`, { reviewTaskId: review.reviewId, policyId: policy.id, head: review.heads[0]?.head ?? null, base: review.heads[0]?.base ?? null, checks: checkStates(checked.runs, checked.installs) });
             throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", "Have the task fix it (a follow-up), then request a new review; it ships automatically once that review approves and the checks pass.");
           }
           await this.hold(own);
@@ -681,9 +683,15 @@ export class AutoShip {
         if (!submitted) return;
         // Repos that landed before a later one failed are automatic ships too: each gets its entry, and Undo.
         landed(shipped ?? []);
-        this.failure(project, task, reason, { reviewTaskId: review.reviewId, policyId: policy.id, checks: checkStates(runs) });
+        this.failure(project, task, reason, { reviewTaskId: review.reviewId, policyId: policy.id, checks: checkStates(runs, installs) });
       },
     };
+  }
+
+  /** The dependency install a ship of this task runs before its checks: its project's, as it is now (frozen without one). */
+  private dependencyInstall(task: Task): DependencyInstall {
+    const project = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
+    return project?.dependencyInstall ?? DEFAULT_DEPENDENCY_INSTALL;
   }
 
   /** A failure the owner should hear about: the audit says so, and a notice (the one per-item thing they see). */
@@ -889,6 +897,7 @@ export class AutoShip {
     }
     const project = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
     let runs: CheckRun[] = [];
+    let installs: InstallRun[] = [];
     let spent = false;
     /** The last head read's untouched checkouts (they push nothing), and its notes for the ship's record. */
     let untouched: Pick<HeadCheck, "untouched" | "notes"> = { untouched: [], notes: [] };
@@ -900,7 +909,7 @@ export class AutoShip {
         const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
         this.log.add({
           projectId: project?.id ?? task.boatProject ?? "", kind: "shipped", by: "chief", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
-          head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: bound.reviewId, checks: checkStates(runs), ref: work.id,
+          head: head?.head ?? entry.sha, base: head?.base ?? null, landedSha: entry.sha, reviewTaskId: bound.reviewId, checks: checkStates(runs, installs), ref: work.id,
           ...(detail ? { detail } : {}),
         });
       }
@@ -923,10 +932,11 @@ export class AutoShip {
         };
         await verify();
         // The checks, run by the plugin at exactly the commits it will push: the ones the owner's OK covers.
-        const checked = await this.deps.service.runChecks(current, checkTargets(current, bound.heads), checksNow(current), signal);
+        const checked = await this.deps.service.runChecks(current, checkTargets(current, bound.heads), checksNow(current), signal, this.dependencyInstall(current));
         // A change while they ran: what ran isn't what's covered now.
         checksNow(current);
         runs = checked.runs;
+        installs = checked.installs ?? [];
         if (!checked.ok) throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", `Have the task fix it (a follow-up) and request a new review. ${ASK_AGAIN}`);
         await verify();
         return {
@@ -952,7 +962,7 @@ export class AutoShip {
         }
         // Repos that landed before a later one failed: each gets its entry, and Undo.
         landed(shipped ?? []);
-        this.approvedFailure(task, project?.id ?? task.boatProject ?? "", reason, { reviewTaskId: bound.reviewId, checks: checkStates(runs), ref: work.id });
+        this.approvedFailure(task, project?.id ?? task.boatProject ?? "", reason, { reviewTaskId: bound.reviewId, checks: checkStates(runs, installs), ref: work.id });
         work.settle(`Failed after its use: ${reason}`);
       },
     };

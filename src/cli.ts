@@ -23,6 +23,7 @@ import { ConfigError, applyImport, changeCount, exportConfig, planImport, summar
 import { listLocalProjects } from "./local-projects.ts";
 import { alwaysProtectedBranches, projectChecksSchema, projectInput, protectedBranches, toOrchestratorProject, type BoatProject, type ProjectCheck } from "./projects.ts";
 import { checkLines, type CheckProposal } from "./check-proposals.ts";
+import { DEFAULT_DEPENDENCY_INSTALL, DEPENDENCY_INSTALL_MODES, type DependencyInstall } from "./auto-checks.ts";
 import { keptDelivery } from "../contract.ts";
 import { parseProjectRef, type Runtime } from "./runtime.ts";
 import { TaskError, type ProjectAccess } from "./service.ts";
@@ -1549,6 +1550,7 @@ export function buildCli(runtime: Runtime) {
             description: "Sandbox size for this project's new tasks and their reviews (small, default, large, xlarge); default: the Default sandbox size setting. xlarge from an agent's chat needs --user-approved",
           },
           "user-approved": { type: "boolean", description: "The user approved XLarge sandboxes for this project" },
+          install: { type: "enum", values: [...DEPENDENCY_INSTALL_MODES], description: INSTALL_OPTION },
           check: { type: "string", repeatable: true, description: CHECK_OPTION },
           json,
         },
@@ -1580,6 +1582,8 @@ export function buildCli(runtime: Runtime) {
                 ...(instructions !== undefined ? { instructions } : {}),
                 // Leaving the flag out keeps the project's size.
                 ...(options.size ? { machineType: options.size as MachineType } : {}),
+                // And its dependency install.
+                ...(options.install ? { dependencyInstall: options.install as DependencyInstall } : {}),
               });
             } catch (error) {
               throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
@@ -1593,7 +1597,7 @@ export function buildCli(runtime: Runtime) {
         },
       }),
       "project set": cliCommand({
-        summary: "Change one project's settings (how work lands, task chats, snapshot, environment, protected branches, instructions, paid Claude, checks)",
+        summary: "Change one project's settings (how work lands, task chats, snapshot, environment, protected branches, instructions, paid Claude, checks, dependency install)",
         positionals: [{ name: "id", description: "Project id", required: true }],
         options: {
           delivery: { type: "enum", values: ["pr", "push"], description: "pr: draft pull requests; push: approved work ships to the base branch" },
@@ -1616,6 +1620,7 @@ export function buildCli(runtime: Runtime) {
           },
           "user-approved": { type: "boolean", description: "The user approved XLarge sandboxes for this project" },
           "runs-on": { type: "enum", values: [...PROVIDER_IDS], description: "Where its new tasks' sandboxes run: boat (boat.dev, the default) instabox or scaleway (Mac task chats)" },
+          install: { type: "enum", values: [...DEPENDENCY_INSTALL_MODES], description: INSTALL_OPTION },
           check: { type: "string", repeatable: true, description: `${CHECK_OPTION}; "none" goes back to package.json's` },
           "withdraw-checks": { type: "boolean", description: "Withdraw the checks proposed for it and waiting for the owner (anyone may; nothing changes)" },
           json,
@@ -1636,7 +1641,7 @@ export function buildCli(runtime: Runtime) {
             const value = (next: string | undefined, current: string | null) => (next === undefined ? current : next === "none" ? null : next);
             const instructions = await projectInstructionsArg(runtime, ctx, options.instructions, options["instructions-file"]);
             // Only --check: nothing about the project itself changes, so it isn't saved (its proposal waits for the owner).
-            const settings = (["delivery", "workers", "snapshot", "environment", "protected-branches", "instructions", "instructions-file", "size", "paid-claude", "runs-on"] as const).some((key) => options[key] !== undefined);
+            const settings = (["delivery", "workers", "snapshot", "environment", "protected-branches", "instructions", "instructions-file", "size", "paid-claude", "runs-on", "install"] as const).some((key) => options[key] !== undefined);
             let project = existing;
             if (settings) try {
               project = runtime.projects.save({
@@ -1655,6 +1660,7 @@ export function buildCli(runtime: Runtime) {
                 ...(options.size !== undefined ? { machineType: options.size === "none" ? null : (options.size as MachineType) } : {}),
                 ...(options["paid-claude"] !== undefined ? { neverPaidClaude: options["paid-claude"] === "never" } : {}),
                 ...(options["runs-on"] !== undefined ? { sandboxProvider: options["runs-on"] as ProviderId, sandboxSystem: projectSystem(options["runs-on"], existing.sandboxSystem) } : {}),
+                ...(options.install !== undefined ? { dependencyInstall: options.install as DependencyInstall } : {}),
               });
             } catch (error) {
               throw new PluginCliError(error instanceof Error ? error.message : String(error), { code: "invalid_value" });
@@ -1890,8 +1896,11 @@ export function buildCli(runtime: Runtime) {
 
 function projectLine(project: BoatProject): string {
   const repos = project.repos.map((entry) => `${entry.repo}@${entry.baseBranch}`).join(" + ");
-  return `${project.id}  ${project.name}  ${repos}  env ${project.environment ?? "default"}${project.snapshot ? `  snapshot ${project.snapshot}` : ""}${project.protocolPath ? `  protocol ${project.protocolPath}` : ""}  ${project.workerMode === "boat" ? "tasks in boat only" : "tasks as chats allowed"}  ${project.delivery === "push" ? "ships after approval" : "draft PRs"}${project.machineType ? `  ${SIZE_SPECS[project.machineType].label.toLowerCase()} sandboxes` : ""}${project.protectedBranches.length > 0 ? `  protects ${project.protectedBranches.join(", ")}` : ""}${project.instructions ? "  has instructions" : ""}${project.neverPaidClaude ? "  never continues on paid Claude" : ""}${project.checks?.length ? `  checks ${project.checks.map((check) => `${check.name}${check.repo ? `@${check.repo}` : ""}=${check.command}`).join("; ")}` : ""}`;
+  return `${project.id}  ${project.name}  ${repos}  env ${project.environment ?? "default"}${project.snapshot ? `  snapshot ${project.snapshot}` : ""}${project.protocolPath ? `  protocol ${project.protocolPath}` : ""}  ${project.workerMode === "boat" ? "tasks in boat only" : "tasks as chats allowed"}  ${project.delivery === "push" ? "ships after approval" : "draft PRs"}${project.machineType ? `  ${SIZE_SPECS[project.machineType].label.toLowerCase()} sandboxes` : ""}${project.protectedBranches.length > 0 ? `  protects ${project.protectedBranches.join(", ")}` : ""}${project.instructions ? "  has instructions" : ""}${project.neverPaidClaude ? "  never continues on paid Claude" : ""}  dependency install ${project.dependencyInstall ?? DEFAULT_DEPENDENCY_INSTALL}${project.checks?.length ? `  checks ${project.checks.map((check) => `${check.name}${check.repo ? `@${check.repo}` : ""}=${check.command}`).join("; ")}` : ""}`;
 }
+
+const INSTALL_OPTION =
+  "Before the ship checks Harbormaster runs itself, install each repo's dependencies with its lockfile frozen (pnpm install --frozen-lockfile, npm ci, yarn install --immutable or --frozen-lockfile, bun install --frozen-lockfile; packageManager's version through corepack). frozen: when the lockfile changed since the sandbox's last install, or node_modules is missing (default); always: before every check run; off: never";
 
 const CHECK_OPTION =
   "Propose a check the plugin runs itself before a ship it checks (projects that ship without pull requests), as name=command, run with bash in the approved checkout of the project's first repo, or name@owner/repo=command for another of its repos; repeat it, in order. In each repo it replaces the approved commit's package.json scripts (test, typecheck, build); a repo with neither runs none, though a ship needs at least one checked repo. Nothing changes until the owner's own words in the chief's chat name the proposal's id (\"Approve checks c_…\", shown when it's proposed). Anyone may propose; a change turns auto-ship off until the owner turns it on again";

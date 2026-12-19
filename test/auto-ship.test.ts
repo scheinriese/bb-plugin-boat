@@ -285,6 +285,47 @@ test("a head that isn't the reviewed one or a base that moved refuses; only the 
   assert.equal(e.env.boat.ships.length, 1);
 });
 
+test("the dependency install before the checks: one that fails refuses the ship with its own reason, never as a failing check; the audit and the task's history log each one; the project's setting reaches the run", async (t) => {
+  const e = await setup(t);
+  await e.enable();
+  await e.task();
+  await e.review("t_ship", "t_rev", HEAD_A, BASE_1);
+  const scripts: string[] = [];
+  // What the run reports for the install, before the checks (src/auto-checks.ts): a failure stops the run there.
+  let install = 'BOAT_INSTALL 0 run changed pnpm install --frozen-lockfile\nBOAT_INSTALL_DONE 0 1 4\nBOAT_INSTALL_OUT 0  ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with "frozen-lockfile" because pnpm-lock.yaml is not up to date with <ROOT>/package.json\n';
+  let failing = true;
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_CHECKS_DONE")) return previous(script);
+    scripts.push(script);
+    if (failing) return { exitCode: 3, stdout: `BOAT_CHECK_REQUIRED 0 test typecheck\n${install}`, stderr: "" };
+    const green = previous(script);
+    return { ...green, stdout: green.stdout.replace("BOAT_CHECK 0 test", `${install}BOAT_CHECK 0 test`) };
+  };
+  const refused = await e.ship("t_ship").then(() => null, (error: Error) => error.message);
+  assert.match(refused ?? "", /^Not shipped: dependency install failed \(pnpm install --frozen-lockfile\): lockfile is out of date with package\.json\. \| Have the task fix it/);
+  assert.doesNotMatch(refused ?? "", /test|build/, "never a failing check");
+  assert.match(scripts.at(-1)!, /^INSTALL='frozen'$/m, "frozen by default");
+  assert.equal(e.env.boat.ships.length, 0);
+  const [failed] = e.autoShip.log.list({ kinds: ["failed"] });
+  assert.deepEqual(failed?.checks, [{ name: "dependency install", state: "failed: pnpm install --frozen-lockfile (lockfile changed) after 4 s: lockfile is out of date with package.json" }]);
+  assert.deepEqual(
+    e.store.events("t_ship").filter((event) => event.kind === "dependency-install").map((event) => event.text),
+    ["Dependency install before the ship's checks in acme/web: failed: pnpm install --frozen-lockfile (lockfile changed) after 4 s: lockfile is out of date with package.json"],
+  );
+  // The owner turns it off for the project: the next run doesn't install, and says so; the ship goes on.
+  e.projects.save({ ...projectInput(e.projects.get("web")!), dependencyInstall: "off" });
+  assert.equal(e.projects.get("web")?.delivery, "auto", "the setting doesn't turn auto-ship off");
+  failing = false;
+  install = "BOAT_INSTALL 0 skip off\n";
+  await e.ship("t_ship");
+  assert.match(scripts.at(-1)!, /^INSTALL='off'$/m);
+  assert.equal(e.env.boat.ships.length, 1);
+  const [shipped] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual(shipped?.checks?.map((check) => `${check.name}=${check.state}`), ["dependency install=skipped (off for this project)", "test=pass (exit 0)", "typecheck=pass (exit 0)", "build=none"]);
+  assert.equal(e.store.events("t_ship").filter((event) => event.kind === "dependency-install").at(-1)?.text, "Dependency install before the ship's checks in acme/web: skipped (off for this project)");
+});
+
 test("after a rebase the old approval doesn't match; a new approving review at the new head ships it, with no owner OK", async (t) => {
   const e = await setup(t);
   await e.enable();

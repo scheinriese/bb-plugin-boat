@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import plugin from "../server.ts";
 import {
   CHECKS_TIMEOUT_MS,
   checksScript,
@@ -25,6 +26,8 @@ import {
   type DependencyInstall,
   type ProjectCheck,
 } from "../src/auto-checks.ts";
+import { normalizeProject } from "../src/projects.ts";
+import { createTestHost } from "./fakes.ts";
 
 const ENV: NodeJS.ProcessEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") && name !== "XDG_STATE_HOME" && name !== "FAKE_PM")),
@@ -312,4 +315,65 @@ test("every repo of a ship installs before its own checks, the project's own che
   const refused = run(box, [targets[0]!, { ...targets[1]!, head: behind }], { checks });
   assert.equal(reasonOf(refused), "dependency install failed (npm ci) in acme/api: lockfile is out of date with package.json");
   assert.deepEqual(refused.runs.map((check) => `${check.name}=${check.state}`), ["test=pass", "typecheck=none", "build=pass"]);
+});
+
+test("the setting: frozen by default and not written down; bb boat project set --install changes it, shows it with the project, and a backup restores it", async (t) => {
+  // The project model.
+  const base = { name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }] };
+  assert.equal("dependencyInstall" in normalizeProject(base), false);
+  const off = normalizeProject({ ...base, dependencyInstall: "off" });
+  assert.equal(off.dependencyInstall, "off");
+  assert.equal(normalizeProject(base, off).dependencyInstall, "off", "left out: kept");
+  assert.equal("dependencyInstall" in normalizeProject({ ...base, dependencyInstall: "frozen" }, off), false);
+  assert.throws(() => normalizeProject({ ...base, dependencyInstall: "sometimes" as DependencyInstall }));
+  // Through the CLI and RPC, in bb's fake host.
+  process.env.FAKE_BOAT_STATE = join(mkdtempSync(join(tmpdir(), "boat-deps-cli-")), "state.json");
+  const { bb, harness } = await createTestHost({
+    pluginId: "boat",
+    settings: { boatPath: fileURLToPath(new URL("../src/providers/boat/fixtures/fake-boat.mjs", import.meta.url)), evidenceUploader: "" },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  // The machine the CLI runs on, for config import.
+  const files = new Map<string, string>();
+  harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_1" }));
+  harness.sdk.stub("files.read", async ({ path }: { path: string }) => {
+    const content = files.get(path);
+    if (content === undefined) throw new Error(`ENOENT: no such file ${path}`);
+    return { content, contentEncoding: "utf8", sizeBytes: Buffer.byteLength(content) };
+  });
+  await plugin(bb);
+  const added = await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main"]);
+  assert.equal(added.exitCode, 0, added.stderr);
+  assert.match(added.stdout, /  dependency install frozen/);
+  const project = async () => ((await harness.callRpc("projects", null)) as { projects: { id: string; dependencyInstall?: string }[] }).projects[0]!;
+  assert.equal("dependencyInstall" in (await project()), false);
+  const set = await harness.runCli(["project", "set", "web-app", "--install", "always"]);
+  assert.equal(set.exitCode, 0, set.stderr);
+  assert.match(set.stdout, /  dependency install always/);
+  assert.equal((await project()).dependencyInstall, "always");
+  // Another change leaves it; the list shows it where it shows the checks.
+  assert.equal((await harness.runCli(["project", "set", "web-app", "--delivery", "push"])).exitCode, 0);
+  assert.match((await harness.runCli(["project", "list"])).stdout, /ships after approval.*  dependency install always/);
+  const invalid = await harness.runCli(["project", "set", "web-app", "--install", "sometimes"]);
+  assert.notEqual(invalid.exitCode, 0);
+  // The settings page's saveProject sets it too, and leaving it out keeps it.
+  const saved = (await harness.callRpc("saveProject", { id: "web-app", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], environment: null, snapshot: null, protocolPath: null, dependencyInstall: "off" })) as { project: { dependencyInstall?: string } };
+  assert.equal(saved.project.dependencyInstall, "off");
+  await harness.callRpc("saveProject", { id: "web-app", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], environment: null, snapshot: null, protocolPath: null });
+  assert.equal((await project()).dependencyInstall, "off");
+  // A backup has it and restores it; one without it (older, or frozen) puts back the default.
+  const exported = JSON.parse((await harness.runCli(["config", "export"])).stdout) as { projects: { dependencyInstall?: string }[] };
+  assert.equal(exported.projects[0]!.dependencyInstall, "off");
+  assert.equal((await harness.runCli(["project", "set", "web-app", "--install", "frozen"])).exitCode, 0);
+  assert.equal("dependencyInstall" in (await project()), false);
+  const restore = async (file: unknown) => {
+    files.set("/work/backup.json", JSON.stringify(file));
+    const result = await harness.runCli(["config", "import", "backup.json"], { cwd: "/work" });
+    assert.equal(result.exitCode, 0, result.stderr);
+  };
+  await restore(exported);
+  assert.equal((await project()).dependencyInstall, "off");
+  const { dependencyInstall: _off, ...older } = exported.projects[0]!;
+  await restore({ ...exported, projects: [older] });
+  assert.equal("dependencyInstall" in (await project()), false);
 });
