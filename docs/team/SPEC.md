@@ -1764,19 +1764,24 @@ orchestrator chat:
   the key isn't the one recorded at the last install that passed in that
   checkout (`$XDG_STATE_HOME/harbormaster/installs/`, never in the
   checkout; removed before an install runs), or node_modules (or Yarn's
-  `.pnp.cjs`) is missing; `always` every run; `off` never. The key is the
-  lockfile's hash (a change says `changed`; `npm-shrinkwrap.json` comes
-  before `package-lock.json`, as `npm ci` reads it), then package.json's,
-  each workspace member's (those the lockfile lists: pnpm's `importers`,
-  npm's `packages`, yarn berry's `@workspace:` entries, `bun.lock`'s
-  `workspaces`; for Yarn 1's lockfile and `bun.lockb`, which don't list
-  them, the folders package.json's `workspaces` globs match, never through
-  a link; each member's package.json resolved through links first, and
-  none read that resolves outside the checkout or into node_modules),
-  `packageManager` and the command (a change there says `manifest`), so a
-  dependency added to package.json alone runs the install, which fails as
-  out of date. No package.json or no lockfile
-  skips it. It runs with stdin closed and its own limit
+  `.pnp.cjs`) is missing; `always` every run; `off` never. The key is
+  deliberately more than the install reads, and parses no lockfile or
+  workspace glob: the git blob ID (from `git ls-tree -r` of the pin) of
+  every tracked file, anywhere but under node_modules, named
+  `package.json`, `pnpm-workspace.yaml`, a lockfile's name, `.npmrc`,
+  `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs` or `bunfig.toml`, with
+  `packageManager` and the command. Its first part is the lockfiles' alone
+  (a change says `changed`; the rest says `manifest`). So a dependency
+  added to a package.json, or a workspace member added under a glob, runs
+  the install, which fails as out of date; a package.json that isn't a
+  member's (a test fixture) only installs once more. The blob IDs come from
+  git's object store, which the verification just checked, so a tracked
+  link counts as its own text, never its target. It fails closed: one of
+  those files changed or new and not committed (`dirty`), or git failing
+  (`nokey`), installs and records nothing (the check run refuses such a
+  checkout before the install anyway). The lockfile only picks the command
+  (`npm-shrinkwrap.json` before `package-lock.json`, as `npm ci` reads
+  it). No package.json or no lockfile skips it. It runs with stdin closed and its own limit
   (`INSTALL_LIMIT_SECONDS`, 15 minutes). A failure stops the run
   (`BOAT_INSTALL_DONE` with its code and its last 20 lines): `parseChecks`
   refuses with "dependency install failed (<command>): <cause>" (the

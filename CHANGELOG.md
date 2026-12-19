@@ -41,8 +41,9 @@
   install --immutable` (Yarn 2+) or `--frozen-lockfile` (Yarn 1), or `bun
   install --frozen-lockfile`, from the lockfile it finds, at the version
   `packageManager` pins through corepack. By default (`frozen`) it runs
-  only when the lockfile or package.json (the root's, and each workspace
-  member's) changed since the sandbox's last install
+  only when a tracked lockfile, package.json (any of them, the workspace
+  members' and more) or package manager settings file (`.npmrc`,
+  `pnpm-workspace.yaml` and the like) changed since the sandbox's last install
   that passed, or that record or node_modules is missing; the record is
   kept in the sandbox user's state folder, never in the repo. So a
   dependency added to package.json without updating the lockfile refuses

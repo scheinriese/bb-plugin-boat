@@ -2,8 +2,9 @@
 // sandbox's node_modules from an older snapshot never fails the checks. With
 // real git and bash, and fake package managers (test/fixtures/fake-package-manager.mjs)
 // so nothing touches the network: the lockfile picks the manager and its
-// frozen command, the install runs only when the lockfile changed since the
-// sandbox's last one (frozen), every time (always) or never (off), and one
+// frozen command, the install runs only when a tracked package.json, lockfile
+// or package manager setting changed since the sandbox's last one (frozen),
+// every time (always) or never (off), and one
 // that fails or changes the checkout refuses the ship with that reason,
 // never as a failing check.
 import assert from "node:assert/strict";
@@ -19,6 +20,7 @@ import {
   checksScript,
   checksTimeoutMs,
   checkStates,
+  DEPS,
   INSTALL_LIMIT_SECONDS,
   parseChecks,
   redactSecrets,
@@ -80,6 +82,22 @@ const manifest = (deps: string[], extra: Record<string, unknown> = {}) =>
 const pnpmLock = (deps: string[]) => `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n${deps.map((dep) => `      ${dep}:\n        specifier: ^0.1.1\n`).join("")}`;
 /** An npm lockfile that names these packages. */
 const npmLock = (deps: string[]) => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...Object.fromEntries(deps.map((dep) => [`node_modules/${dep}`, {}])) } });
+/** A bun.lock (text, with the trailing commas bun writes) whose workspaces are the root and these members. */
+const bunLock = (members: string[]) => `{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "acme-web",
+      "dependencies": {
+        "left-pad": "^0.1.1",
+      },
+    },
+${members.map((dir) => `    "${dir}": {\n      "name": "${dir.split("/").at(-1)}",\n    },\n`).join("")}  },
+  "packages": {
+    "left-pad": ["left-pad@0.1.1", "", {}, "sha512-0"],
+  }
+}
+`;
 /** A workspace member's package.json. */
 const member = (name: string, deps: string[] = []) => JSON.stringify({ name, version: "1.0.0", dependencies: Object.fromEntries(deps.map((dep) => [dep, "^0.1.1"])) });
 
@@ -140,7 +158,7 @@ test("an unchanged lockfile skips the install, and says so; node_modules or the 
   // changing installs, and says so; the same commit again doesn't.
   const described = commit(web.path, { "package.json": manifest(["left-pad"], { description: "Web app" }) });
   const manifestChanged = run(box, [{ path: web.path, head: described }]);
-  assert.equal(states(manifestChanged)[0], "dependency install: ran pnpm install --frozen-lockfile (package.json or the package manager changed) in N s");
+  assert.equal(states(manifestChanged)[0], "dependency install: ran pnpm install --frozen-lockfile (package.json or the package manager's settings changed) in N s");
   assert.equal(run(box, [{ path: web.path, head: described }]).installs?.[0]?.why, "unchanged");
   // A packageManager that pins another version does (through corepack, here).
   const pinned = commit(web.path, { "package.json": manifest(["left-pad"], { packageManager: "pnpm@9.12.0" }) });
@@ -171,92 +189,112 @@ test("package.json changed and the lockfile didn't: the frozen install runs, and
   const outcome = run(box, [{ path: web.path, head }]);
   assert.equal(reasonOf(outcome), "dependency install failed (pnpm install --frozen-lockfile): lockfile is out of date with package.json");
   assert.deepEqual(outcome.runs, [], "no check ran: never a test or build failure");
-  assert.equal(states(outcome)[0], "dependency install: failed: pnpm install --frozen-lockfile (package.json or the package manager changed) after N s: lockfile is out of date with package.json");
+  assert.equal(states(outcome)[0], "dependency install: failed: pnpm install --frozen-lockfile (package.json or the package manager's settings changed) after N s: lockfile is out of date with package.json");
   assert.deepEqual(box.installs(), ["pnpm install --frozen-lockfile", "pnpm install --frozen-lockfile"]);
   // It stays refused (a failed install records nothing): the next run installs, and fails, again.
   assert.equal(reasonOf(run(box, [{ path: web.path, head }])), reasonOf(outcome));
   assert.equal(box.installs().length, 3);
 });
 
-test("a workspace's members: the package.json of each one the lockfile lists counts (pnpm, npm, yarn berry, bun.lock), or package.json's workspaces globs match (yarn 1, bun.lockb); none outside the checkout", () => {
+test("every tracked package.json counts: a workspace member's, for each manager and however its glob reads, and one that isn't a member's; none outside the checkout", () => {
   const box = sandbox();
-  // The lockfile names a member outside the checkout and one in node_modules, the globs match one outside: none is read.
   writeFileSync(join(box.dir, "package.json"), member("outside"));
-  const bunLock = `{
-  "lockfileVersion": 1,
-  "workspaces": {
-    "": {
-      "name": "acme-web",
-      "dependencies": {
-        "left-pad": "^0.1.1",
-      },
-    },
-    "packages/ui": {
-      "name": "ui",
-      "dependencies": {
-        "left-pad": "^0.1.1",
-      },
-    },
-    "..": {
-      "name": "up",
-    },
-  },
-  "packages": {
-    "left-pad": ["left-pad@0.1.1", "", {}, "sha512-0"],
-  }
-}
-`;
   const cases: { name: string; files: Record<string, string>; workspaces?: unknown }[] = [
     {
       name: "pnpm",
       files: {
         "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
-        "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\n  packages/ui:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\n  '..':\n    dependencies: {}\n\npackages:\n\n  left-pad@0.1.1:\n    resolution: {}\n`,
+        "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\n  packages/ui:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\npackages:\n\n  left-pad@0.1.1:\n    resolution: {}\n`,
       },
     },
-    { name: "npm", files: { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { workspaces: ["packages/*"] }, "packages/ui": {}, "node_modules/ui": { resolved: "packages/ui", link: true }, "node_modules/left-pad": {}, "../": {} } }) } },
-    { name: "yarn berry", files: { "yarn.lock": '__metadata:\n  version: 8\n\n"acme-web@workspace:.":\n  version: 0.0.0-use.local\n\n"left-pad@npm:^0.1.1":\n  version: 0.1.1\n\n"ui@workspace:^, ui@workspace:packages/ui":\n  version: 0.0.0-use.local\n\n"up@workspace:..":\n  version: 0.0.0-use.local\n' } },
-    { name: "bun.lock", files: { "bun.lock": bunLock } },
-    // Lockfiles that don't list the members: package.json's globs do (none outside the checkout).
-    { name: "yarn 1", files: { "yarn.lock": '# yarn lockfile v1\n\n\nleft-pad@^0.1.1:\n  version "0.1.1"\n' }, workspaces: ["packages/u*", "..", "../*"] },
-    { name: "bun.lockb", files: { "bun.lockb": "binary left-pad lockfile" }, workspaces: { packages: ["**/ui", "../*"] } },
+    { name: "npm", files: { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { workspaces: ["packages/*"] }, "packages/ui": {}, "node_modules/ui": { resolved: "packages/ui", link: true }, "node_modules/left-pad": {} } }) } },
+    { name: "yarn berry", files: { "yarn.lock": '__metadata:\n  version: 8\n\n"acme-web@workspace:.":\n  version: 0.0.0-use.local\n\n"left-pad@npm:^0.1.1":\n  version: 0.1.1\n\n"ui@workspace:^, ui@workspace:packages/ui":\n  version: 0.0.0-use.local\n' } },
+    { name: "bun.lock", files: { "bun.lock": bunLock(["packages/ui"]) } },
+    // A glob the plugin never reads: Yarn 1's braces.
+    { name: "yarn 1, packages/{ui,api}", files: { "yarn.lock": '# yarn lockfile v1\n\n\nleft-pad@^0.1.1:\n  version "0.1.1"\n', "packages/api/package.json": member("api") }, workspaces: ["packages/{ui,api}"] },
+    { name: "bun.lockb", files: { "bun.lockb": "binary left-pad packages/ui lockfile" }, workspaces: { packages: ["packages/*"] } },
   ];
   for (const { name, files, workspaces = ["packages/*"] } of cases) {
-    const repo = checkout(box, { "package.json": manifest(["left-pad"], { workspaces }), "packages/ui/package.json": member("ui", ["left-pad"]), "packages/docs/package.json": member("docs"), ...files }, `workspace-${name.replace(/\W/g, "-")}`);
+    const repo = checkout(box, { "package.json": manifest(["left-pad"], { workspaces }), "packages/ui/package.json": member("ui", ["left-pad"]), "fixtures/app/package.json": member("app"), ...files }, `workspace-${name.replace(/\W+/g, "-")}`);
     const targets = (head: string) => [{ path: repo.path, head }];
     const first = run(box, targets(repo.head));
     assert.equal(first.ok, true, `${name}: ${reasonOf(first)}`);
     // Only a member's package.json changed: it installs.
-    const ui = commit(repo.path, { "packages/ui/package.json": member("ui", ["left-pad", "thumbhash"]) });
+    const ui = commit(repo.path, { "packages/ui/package.json": member("ui") });
     assert.equal(run(box, targets(ui)).installs?.[0]?.why, "manifest", `${name}: packages/ui`);
-    // A package.json it doesn't list, or one outside the checkout, changed: it doesn't.
-    const docs = commit(repo.path, { "packages/docs/package.json": member("docs", ["thumbhash"]) });
+    // A package.json outside the checkout changed: it doesn't.
     writeFileSync(join(box.dir, "package.json"), member("outside", [name]));
-    assert.equal(run(box, targets(docs)).installs?.[0]?.why, "unchanged", `${name}: packages/docs and ../package.json`);
+    assert.equal(run(box, targets(ui)).installs?.[0]?.why, "unchanged", `${name}: ../package.json`);
+    // One that isn't a member's (a test fixture) changed: it installs once more, which never skips one it needed.
+    const app = commit(repo.path, { "fixtures/app/package.json": member("app", ["thumbhash"]) });
+    assert.equal(run(box, targets(app)).installs?.[0]?.why, "manifest", `${name}: fixtures/app`);
+  }
+  // In node_modules, even tracked (added past .gitignore): it doesn't count.
+  const vendored = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) }, "vendored");
+  const vendor = (deps: string[]) => {
+    mkdirSync(join(vendored.path, "node_modules", "left-pad"), { recursive: true });
+    writeFileSync(join(vendored.path, "node_modules", "left-pad", "package.json"), member("left-pad", deps));
+    git(vendored.path, "add", "-f", "node_modules/left-pad/package.json");
+    git(vendored.path, "commit", "--quiet", "-m", "Vendor");
+    return git(vendored.path, "rev-parse", "HEAD");
+  };
+  const vendoredHead = vendor([]);
+  const firstVendored = run(box, [{ path: vendored.path, head: vendoredHead }]);
+  assert.equal(firstVendored.ok, true, reasonOf(firstVendored));
+  assert.equal(run(box, [{ path: vendored.path, head: vendor(["thumbhash"]) }]).installs?.[0]?.why, "unchanged");
+});
+
+test("a workspace member added under an existing glob: the key changes, so the frozen install runs and refuses the ship as out of date (pnpm, bun.lock)", () => {
+  const box = sandbox();
+  const cases: { name: string; command: string; files: Record<string, string>; extra?: Record<string, unknown> }[] = [
+    {
+      name: "pnpm",
+      command: "pnpm install --frozen-lockfile",
+      files: {
+        "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+        "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\n  packages/ui: {}\n\npackages:\n\n  left-pad@0.1.1:\n    resolution: {}\n`,
+      },
+    },
+    { name: "bun", command: "bun install --frozen-lockfile", files: { "bun.lock": bunLock(["packages/ui"]) }, extra: { workspaces: ["packages/*"] } },
+  ];
+  for (const { name, command, files, extra } of cases) {
+    const repo = checkout(box, { "package.json": manifest(["left-pad"], extra), "packages/ui/package.json": member("ui"), ...files }, `added-${name}`);
+    const first = run(box, [{ path: repo.path, head: repo.head }]);
+    assert.equal(first.ok, true, `${name}: ${reasonOf(first)}`);
+    const head = commit(repo.path, { "packages/new/package.json": member("new") });
+    assert.equal(git(repo.path, "diff", "--name-only", repo.head, head), "packages/new/package.json");
+    const outcome = run(box, [{ path: repo.path, head }]);
+    assert.equal(reasonOf(outcome), `dependency install failed (${command}): lockfile is out of date with package.json`, name);
+    assert.equal(outcome.installs?.[0]?.why, "manifest", name);
+    assert.deepEqual(outcome.runs, [], `${name}: no check ran`);
   }
 });
 
-test("a workspace member that resolves outside the checkout or into node_modules, through a link, isn't read: a change there doesn't count", () => {
+test("a tracked link counts as its own text, never its target: a change outside the checkout or in node_modules doesn't count, re-pointing the link does", () => {
   const box = sandbox();
   mkdirSync(join(box.dir, "outside-ws"));
   writeFileSync(join(box.dir, "outside-ws", "package.json"), member("outside-ws"));
   writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg"));
+  writeFileSync(join(box.dir, "other-pkg.json"), member("other-pkg"));
+  writeFileSync(join(box.dir, "outside-npmrc"), "fund=false\n");
   const importers = ["packages/ui", "packages/ext", "packages/mods", "packages/file"].map((dir) => `\n  ${dir}:\n    dependencies: {}\n`).join("");
   const lock = `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n${importers}\npackages:\n\n  left-pad@0.1.1:\n    resolution: {}\n`;
   const repo = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": lock, "packages/ui/package.json": member("ui") }, "links");
-  // Committed links: a member folder to one outside the checkout, one into node_modules, and a member's package.json to a file outside.
+  // Committed links: a member folder to one outside the checkout, one into node_modules, a member's package.json and
+  // the root's .npmrc to files outside.
   symlinkSync("../../outside-ws", join(repo.path, "packages", "ext"));
   symlinkSync("../node_modules/fake", join(repo.path, "packages", "mods"));
   mkdirSync(join(repo.path, "packages", "file"));
   symlinkSync("../../../outside-pkg.json", join(repo.path, "packages", "file", "package.json"));
+  symlinkSync("../outside-npmrc", join(repo.path, ".npmrc"));
   mkdirSync(join(repo.path, "node_modules", "fake"), { recursive: true });
   writeFileSync(join(repo.path, "node_modules", "fake", "package.json"), member("fake"));
   const head = commit(repo.path, {});
-  assert.deepEqual(git(repo.path, "ls-files", "-s", "packages").split("\n").map((line) => line.split(/\s+/).at(0) + " " + line.split("\t").at(1)), [
+  assert.deepEqual(git(repo.path, "ls-files", "-s").split("\n").map((line) => line.split(/\s+/).at(0) + " " + line.split("\t").at(1)).filter((line) => line.startsWith("120000")), [
+    "120000 .npmrc",
     "120000 packages/ext",
     "120000 packages/file/package.json",
     "120000 packages/mods",
-    "100644 packages/ui/package.json",
   ]);
   const targets = (at: string) => [{ path: repo.path, head: at }];
   const first = run(box, targets(head));
@@ -265,14 +303,70 @@ test("a workspace member that resolves outside the checkout or into node_modules
   // The files the links reach changed: the key didn't.
   writeFileSync(join(box.dir, "outside-ws", "package.json"), member("outside-ws", ["thumbhash"]));
   writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["thumbhash"]));
+  writeFileSync(join(box.dir, "outside-npmrc"), "fund=false\nregistry=https://registry.example.com/\n");
   writeFileSync(join(repo.path, "node_modules", "fake", "package.json"), member("fake", ["thumbhash"]));
   assert.equal(run(box, targets(head)).installs?.[0]?.why, "unchanged");
   // A link's target gone: still the same key.
   rmSync(join(box.dir, "outside-ws"), { recursive: true });
   assert.equal(run(box, targets(head)).installs?.[0]?.why, "unchanged");
+  // The link itself pointing elsewhere: its text changed, so it counts.
+  rmSync(join(repo.path, "packages", "file", "package.json"));
+  symlinkSync("../../../other-pkg.json", join(repo.path, "packages", "file", "package.json"));
+  const repointed = commit(repo.path, {});
+  assert.equal(run(box, targets(repointed)).installs?.[0]?.why, "manifest");
   // The member in the checkout still counts.
   const ui = commit(repo.path, { "packages/ui/package.json": member("ui", ["left-pad"]) });
   assert.equal(run(box, targets(ui)).installs?.[0]?.why, "manifest");
+});
+
+test("the key fails closed: a package.json, lockfile or package manager setting that isn't committed, or git failing, installs and records nothing", () => {
+  const box = sandbox();
+  const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
+  const targets = [{ path: web.path, head: web.head }];
+  assert.equal(run(box, targets).ok, true);
+  assert.equal(box.records().length, 1);
+  // DEPS's plan by itself, as the run calls it in the verified checkout.
+  const stateDir = join(box.state, "harbormaster", "installs");
+  const plan = (head = web.head) => {
+    const result = spawnSync("node", ["-e", DEPS, "plan", "frozen", stateDir, "0", head, web.path, join(box.dir, "index")], { cwd: web.path, env: box.env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  assert.match(plan(), /^skip unchanged [0-9a-f]{64}-[0-9a-f]{64} pnpm pnpm-lock\.yaml pnpm install --frozen-lockfile$/);
+  // Edited and not committed, or new and untracked, anywhere but node_modules: no key, so it installs and forgets the record.
+  const edits: [string, string][] = [
+    ["package.json", manifest(["left-pad", "thumbhash"])],
+    ["pnpm-lock.yaml", pnpmLock(["left-pad", "thumbhash"])],
+    ["packages/new/package.json", member("new")],
+    [".npmrc", "fund=false\n"],
+    ["apps/api/pnpm-workspace.yaml", "packages: []\n"],
+  ];
+  for (const [file, content] of edits) {
+    const before = existsSync(join(web.path, file)) ? readFileSync(join(web.path, file), "utf8") : null;
+    mkdirSync(dirname(join(web.path, file)), { recursive: true });
+    writeFileSync(join(web.path, file), content);
+    assert.equal(plan(), "run dirty none pnpm pnpm-lock.yaml pnpm install --frozen-lockfile", file);
+    assert.deepEqual(box.records(), [], `${file}: the record is gone`);
+    if (before === null) rmSync(join(web.path, file));
+    else writeFileSync(join(web.path, file), before);
+  }
+  rmSync(join(web.path, "packages"), { recursive: true });
+  rmSync(join(web.path, "apps"), { recursive: true });
+  // Some other file, or one in node_modules: the key is the commit's.
+  writeFileSync(join(web.path, "notes.txt"), "draft\n");
+  writeFileSync(join(web.path, "node_modules", "package.json"), member("modules"));
+  assert.match(plan(), /^run norecord [0-9a-f]{64}-[0-9a-f]{64} pnpm /);
+  rmSync(join(web.path, "notes.txt"));
+  // git can't read the commit: no key.
+  assert.equal(plan("0".repeat(40)), "run nokey none pnpm pnpm-lock.yaml pnpm install --frozen-lockfile");
+  // An install with no key records none.
+  assert.equal(spawnSync("node", ["-e", DEPS, "record", stateDir, "none", "pnpm", "install"], { cwd: web.path, env: box.env }).status, 0);
+  assert.deepEqual(box.records(), []);
+  // In a check run, a checkout that isn't the commit refuses before any install.
+  const installs = box.installs().length;
+  writeFileSync(join(web.path, "package.json"), manifest(["left-pad", "thumbhash"]));
+  assert.match(reasonOf(run(box, targets)), /isn't the approved commit's/);
+  assert.equal(box.installs().length, installs, "nothing installed");
 });
 
 test("npm-shrinkwrap.json comes before package-lock.json, as npm ci reads it: the shrinkwrap alone changing installs, and refuses when it's out of date", () => {

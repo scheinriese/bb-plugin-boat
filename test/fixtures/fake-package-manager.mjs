@@ -2,9 +2,12 @@
 // A fake package manager for the dependency install before a ship's checks
 // (test/dependency-install.test.ts): `fake-package-manager.mjs <pnpm|npm|yarn|bun|corepack> <args…>`,
 // run through a small wrapper named after the manager. No network: an install
-// "fetches" every dependency package.json names, if its lockfile names them
-// too, into node_modules/<name>/index.js; one the lockfile doesn't name fails
-// as that manager's frozen install does. Every call is logged to FAKE_PM_LOG
+// "fetches" every dependency package.json names (the root's and each workspace
+// member's), if its lockfile names them too, into node_modules/<name>/index.js;
+// one the lockfile doesn't name fails as that manager's frozen install does, and
+// so does a workspace member (a folder with a package.json that a `<dir>/*` glob
+// of package.json's workspaces or pnpm-workspace.yaml's packages matches) the
+// lockfile doesn't name, but for Yarn 1's, which doesn't list them. Every call is logged to FAKE_PM_LOG
 // ("<manager> <args>"). `corepack <manager> <args>` runs as that manager.
 // `npm` with anything but `ci` is the real npm (FAKE_REAL_NPM), so the checks
 // still run with `npm run`. FAKE_PM picks a failure: network (the registry
@@ -12,7 +15,7 @@
 // in its output), touch (the install rewrites the lockfile), litter (it leaves
 // a file git doesn't ignore).
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 let [name, ...args] = process.argv.slice(2);
@@ -39,9 +42,21 @@ if (mode === "login") {
 const LOCKFILES = { pnpm: ["pnpm-lock.yaml"], npm: ["npm-shrinkwrap.json", "package-lock.json"], yarn: ["yarn.lock"], bun: ["bun.lock", "bun.lockb"] };
 const lockfile = (LOCKFILES[name] ?? []).find((file) => existsSync(file));
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
-const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
+const globs = [
+  ...(Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages ?? []),
+  ...(existsSync("pnpm-workspace.yaml") ? [...readFileSync("pnpm-workspace.yaml", "utf8").matchAll(/^\s*-\s*['"]?([^'"\n]+?)['"]?\s*$/gm)].map((match) => match[1]) : []),
+];
+const members = globs
+  .filter((glob) => /^[\w.-]+\/\*$/.test(glob))
+  .flatMap((glob) => {
+    const dir = glob.slice(0, -2);
+    return existsSync(dir) ? readdirSync(dir).filter((name) => existsSync(join(dir, name, "package.json"))).map((name) => `${dir}/${name}`) : [];
+  });
+const manifests = [manifest, ...members.map((member) => JSON.parse(readFileSync(join(member, "package.json"), "utf8")))];
+const deps = [...new Set(manifests.flatMap((each) => Object.keys({ ...each.dependencies, ...each.devDependencies })))];
 const locked = lockfile ? readFileSync(lockfile, "utf8") : "";
-const missing = deps.filter((dep) => !locked.includes(dep));
+const yarn1 = name === "yarn" && !/^__metadata:/m.test(locked);
+const missing = [...deps.filter((dep) => !locked.includes(dep)), ...(yarn1 ? [] : members.filter((member) => !locked.includes(member)))];
 if (missing.length > 0) {
   fail(
     {
