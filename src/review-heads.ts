@@ -3,6 +3,8 @@
 // and for the head an independent review approved (BoatService.settleReview).
 import type { RepoHead } from "../contract-team.ts";
 import { shellQuote } from "./providers/shell.ts";
+import type { ShipPin } from "./providers/types.ts";
+import type { Task } from "./store.ts";
 
 export interface HeadTarget { path: string; baseBranch: string }
 
@@ -83,3 +85,91 @@ export function sameHeads(a: readonly Pick<RepoHead, "path" | "head" | "branch">
 }
 
 export const shortSha = (sha: string) => sha.slice(0, 7);
+
+type CheckoutsOf = Pick<Task, "repo" | "repoPath" | "baseBranch" | "extraRepos">;
+
+/**
+ * A checkout of the task, as a ship names it: the repo it was cloned from
+ * (owner/name, as the task records it: never a remote URL, which can carry a
+ * token), else its folder's name; the branch it lands on; whether it's the
+ * task's own repo (the one it ships); and whether the task lists it at all.
+ */
+export interface Checkout { path: string; name: string; baseBranch: string | null; own: boolean; known: boolean }
+
+export function checkoutOf(task: CheckoutsOf, path: string): Checkout {
+  const folder = path.replace(/\/+$/, "").split("/").at(-1) || path;
+  if (path === task.repoPath) return { path, name: task.repo ?? folder, baseBranch: task.baseBranch, own: true, known: true };
+  const extra = task.extraRepos.find((entry) => entry.path === path);
+  return { path, name: extra?.repo || folder, baseBranch: extra?.baseBranch ?? null, own: false, known: extra !== undefined };
+}
+
+/**
+ * The task left this checkout untouched, as read right before a ship: it's
+ * another repo the task lists (never its own), with no commits on top of its
+ * base when approved nor now, and a clean tree now. Anything that can't be
+ * told (no count, no tree state) counts as touched. An untouched checkout
+ * pushes nothing (ShipPin.untouched), whatever its base did.
+ */
+export function leftUntouched(task: CheckoutsOf, approved: RepoHead, now: HeadRead): boolean {
+  const checkout = checkoutOf(task, approved.path);
+  const none = (commits: unknown) => Number.isSafeInteger(commits) && commits === 0;
+  return !checkout.own && checkout.known && none(approved.commits) && none(now.commits) && now.dirty === false;
+}
+
+/** "acme/docs main", for messages. */
+export function checkoutLabel(checkout: Checkout): string {
+  return `${checkout.name} ${checkout.baseBranch ?? "base"}`;
+}
+
+/** The note a ship records for an untouched checkout whose base moved: `since` says since when, and from where to where. */
+export function untouchedNote(checkout: Checkout, since: string): string {
+  return `${checkoutLabel(checkout)} moved ${since}; the task didn't change ${checkout.name}, so it didn't block the ship`;
+}
+
+/** What a refusal over a moved base tells the task to do: rebase the repo that moved (named when it isn't the task's own), then `after`. */
+export function movedHint(moved: Checkout, after: string): string {
+  return `Have the task rebase ${moved.own ? "" : `${moved.name} `}onto the latest ${moved.baseBranch ?? "base"}, then ${after}`;
+}
+
+/** A ship's record of its notes, one sentence each; null for none. Each starts with the repo's name, as it's spelled. */
+export function shipNote(notes: readonly string[]): string | null {
+  if (notes.length === 0) return null;
+  const text = notes.map((note) => `${note}.`).join(" ");
+  return text.length > 600 ? `${text.slice(0, 599)}…` : text;
+}
+
+/**
+ * The pinned push: each approved head onto `base` (its reviewed base, or null:
+ * any base it descends from), except an untouched checkout, which pushes
+ * nothing (ShipPin.untouched).
+ */
+export function pinsFor(heads: readonly Pick<RepoHead, "path" | "head" | "base">[], untouched: readonly string[], base: "reviewed" | null): ShipPin[] {
+  return heads.map((repo) => ({ path: repo.path, head: repo.head, base: base === "reviewed" ? repo.base : null, ...(untouched.includes(repo.path) ? { untouched: true as const } : {}) }));
+}
+
+/**
+ * A ship pinned to approved heads with no base (the owner's OK in the task's
+ * chat, a Team grant), against the heads read now with a fetch and the tree:
+ * the checkouts the task left untouched (they push nothing, wherever their
+ * base moved), a note for each one whose base moved, and why it can't ship
+ * when a checkout the task did touch is behind its fetched base (its pinned
+ * push would refuse as diverged), naming the repo. The heads must be the
+ * approved ones (sameHeads) already.
+ */
+export function approvedCheck(task: CheckoutsOf, approved: readonly RepoHead[], now: readonly HeadRead[]): { why: string | null; moved: Checkout | null; untouched: string[]; notes: string[] } {
+  const untouched: string[] = [];
+  const notes: string[] = [];
+  for (const repo of approved) {
+    const current = now.find((other) => other.path === repo.path);
+    if (!current) continue;
+    const checkout = checkoutOf(task, repo.path);
+    if (leftUntouched(task, repo, current)) {
+      untouched.push(repo.path);
+      if (current.base !== repo.base) notes.push(untouchedNote(checkout, `since it was approved (approved on ${shortSha(repo.base)}, now ${shortSha(current.base)})`));
+      continue;
+    }
+    if (current.behind !== undefined && current.behind > 0)
+      return { why: `${checkoutLabel(checkout)} moved past the approved commit ${shortSha(repo.head)} (now ${shortSha(current.base)}), and an approved ship pushes exactly that commit, never a rebased one`, moved: checkout, untouched: [], notes: [] };
+  }
+  return { why: null, moved: null, untouched, notes };
+}

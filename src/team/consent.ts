@@ -32,7 +32,7 @@ import type { Runtime } from "../runtime.ts";
 import { TaskError } from "../service.ts";
 import type { Task, TaskStore } from "../store.ts";
 import { reviewState } from "../board.ts";
-import { approvalOnHold, sameHeads, shortSha } from "../review-heads.ts";
+import { approvalOnHold, approvedCheck, movedHint, pinsFor, sameHeads, shipNote, shortSha, type HeadRead } from "../review-heads.ts";
 import type { TeamEngine } from "./engine.ts";
 import { CONSENT } from "./instructions.ts";
 import { grantConsented } from "../../contract-consent.ts";
@@ -346,6 +346,11 @@ export type ShipConsent =
        * guards that log their own ships (auto-ship, the chief's chat) have none.
        */
       ownerOk?: string;
+      /**
+       * What the ship's record adds once it lands, as its last check read it:
+       * an untouched repo whose base moved, which didn't block it (null: nothing).
+       */
+      shipNote?: () => string | null;
     }
   | { ok: false; reason: string; hint: string | null };
 
@@ -417,19 +422,34 @@ async function explicitChatOk(runtime: Runtime, threadId: string | null | undefi
   return { ok: true };
 }
 
+/**
+ * The heads right before an approved ship with no base pinned (the owner's OK
+ * in the task's chat, a Team grant): fetched (the base GitHub has now), with
+ * each tree's state and how far behind its base each head is, for
+ * approvedCheck (the same untouched rule as auto-ship's). Null: unreadable.
+ */
+async function headsToShip(runtime: Runtime, current: Task, signal?: AbortSignal): Promise<HeadRead[] | null> {
+  return runtime.service.readHeads(current, signal, { fetch: true, tree: true });
+}
+
 /** The owner's explicit OK, pinned to the commits in the sandbox when it was checked: those, and only those, ship. */
 async function headBoundChat(runtime: Runtime, task: Task, signal?: AbortSignal): Promise<ShipConsent> {
   const approved = await runtime.service.readHeads(task, signal);
   if (!approved) return { ok: false, reason: "Harbormaster couldn't read the task's commits in its sandbox to bind the owner's OK to them; try again", hint: null };
+  let notes: string[] = [];
   return {
     ok: true,
     approval: `by the user in chat (explicit OK, bound to ${approved.map((repo) => shortSha(repo.head)).join(", ")})`,
     ownerOk: "you OK'd it in its chat",
+    shipNote: () => shipNote(notes),
     async beforeShip(current) {
-      const now = await runtime.service.readHeads(current, signal);
+      const now = await headsToShip(runtime, current, signal);
       if (!now || !sameHeads(approved, now))
         throw new TaskError(`Not shipped: the task's commits changed since the owner's OK (${now ? headChange(approved, now) : "unreadable"}).`, "approval_stale", "Show the owner the new work and ask them to OK it again.");
-      return { pin: approved.map((repo) => ({ path: repo.path, head: repo.head, base: null })) };
+      const checked = approvedCheck(current, approved, now);
+      if (checked.why) throw new TaskError(`Not shipped: ${checked.why}; nothing was pushed.`, "approval_stale", movedHint(checked.moved!, "show the owner the new work and ask them to OK it again."));
+      notes = checked.notes;
+      return { pin: pinsFor(approved, checked.untouched, null) };
     },
   };
 }
@@ -449,11 +469,14 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
   let spent = false;
   /** The hold this use waited out (its end, as Team recorded it), until the use is spent or the ship stops. */
   let held: string | null = null;
+  /** For the ship's record: each untouched repo whose base moved, as the last read before the push saw it. */
+  let notes: string[] = [];
   return {
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
     holdMs: engine.holdMs,
     ownerOk: grant.consent!.channel === "chief-chat" ? "you approved its ask in the chief's chat" : "you approved it in your tray",
+    shipNote: () => shipNote(notes),
     async beforeShip(current) {
       // Recheck against the task as it is now, then spend one use through team_grant_use's path.
       const recheck = () => {
@@ -466,7 +489,7 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
       // sandbox now. A mismatch spends nothing.
       const approved = approvedHeads(runtime.service.store, recheck(), task.id);
       if (!approved.ok) throw new TaskError(`Not shipped: ${approved.reason}. The grant's use wasn't spent.`, "approval_required", scopedAskHint(member, task));
-      const now = await runtime.service.readHeads(current);
+      const now = await headsToShip(runtime, current, signal);
       if (!now) throw new TaskError("Not shipped: Harbormaster couldn't read the task's commits in its sandbox. The grant's use wasn't spent; try again.", "ship_check_failed");
       if (!sameHeads(approved.heads, now))
         throw new TaskError(
@@ -474,6 +497,13 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
           "approval_stale",
           perItem(grant) ? scopedAskHint(member, task) : "Request a new review of these commits; once it approves, ship again under the same grant.",
         );
+      /** Untouched repos push nothing; one the task touched that's behind its base refuses, naming it. Spends nothing. */
+      const behind = (read: readonly HeadRead[]) => {
+        const checked = approvedCheck(current, approved.heads, read);
+        if (checked.why) throw new TaskError(`Not shipped: ${checked.why}. The grant's use wasn't spent.`, "approval_stale", movedHint(checked.moved!, "get the new head approved."));
+        return checked;
+      };
+      behind(now);
       // The hold: 30 seconds with Cancel in the tray and a push notice, as a
       // held send has, because anyone with bb's CLI reaches the owner's handlers.
       const until = engine.holdEffect(ask.id).after.heldUntil!;
@@ -494,15 +524,24 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
       const cancelled = () => new TaskError("Not shipped: the owner cancelled it in the tray. The grant's use wasn't spent.", "cancelled_by_owner");
       if (!engine.holding(ask.id, until)) throw cancelled();
       // A commit made during the hold is refused too.
-      const later = await runtime.service.readHeads(current);
+      const later = await headsToShip(runtime, current, signal);
       if (!later || !sameHeads(approved.heads, later)) {
         engine.releaseHold(ask.id, until);
         throw new TaskError(`Not shipped: the task's commits changed during the hold (${later ? headChange(approved.heads, later) : "unreadable"}). The grant's use wasn't spent.`, "approval_stale");
       }
+      let last: ReturnType<typeof behind>;
+      try {
+        last = behind(later);
+      } catch (error) {
+        engine.releaseHold(ask.id, until);
+        throw error;
+      }
+      notes = last.notes;
       // The use is spent on exactly these commits: the push sends them, never a
-      // rebased or later head (a commit made after this check doesn't ship).
+      // rebased or later head (a commit made after this check doesn't ship);
+      // an untouched repo pushes nothing.
       return {
-        pin: approved.heads.map((repo) => ({ path: repo.path, head: repo.head, base: null })),
+        pin: pinsFor(approved.heads, last.untouched, null),
         // The spend is the last word, right before the push with nothing awaited in between (the ship's own
         // final checks, src/ship-jobs.ts, come first in that step). Cancel and this claim can't both win:
         // useGrant clears the hold.
@@ -542,7 +581,9 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
     },
     ran(evidence) {
       try {
-        engine.effectRan(ask.id, member.id, evidence);
+        // The receipt says what didn't block it, too.
+        const note = shipNote(notes);
+        engine.effectRan(ask.id, member.id, note ? `${evidence}. ${note}` : evidence);
       } catch (error) {
         runtime.bb.log.warn(`Team couldn't record the ship on ask ${ask.id}: ${error instanceof Error ? error.message : String(error)}`);
       }

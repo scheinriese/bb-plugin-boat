@@ -302,3 +302,86 @@ test("a ship or merge hold left from before a reload ends; a held send's stays",
   assert.equal(e.engine.store.get("ask", ask.id).after.heldUntil, null);
   assert.ok(e.engine.store.get("ask", send.id).after.heldUntil, "a held send's hold outlives a reload by design");
 });
+
+test("a grant's ship across two repos: an untouched second repo pushes nothing, whether its base moved (noted) or it was behind it already; one the task touched that's behind its base refuses, naming the repo", async (t) => {
+  const e = await setup(t);
+  e.env.boat.limitsValue.maxActiveSandboxes = 10;
+  const DOCS = "/home/user/work/docs";
+  const BASE = "c".repeat(40);
+  const MOVED = "d".repeat(40);
+  const DOCS_HEAD = "e".repeat(40);
+  // acme/docs as the sandbox shows it now: its head, fetched base, commits on top, base commits it lacks, and tree
+  // (null: git status couldn't be read). acme/web stays at its approved head on its base.
+  const docs = { head: DOCS_HEAD, base: MOVED, commits: 0, behind: 1, tree: "clean" as "clean" | "dirty" | null };
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_HEAD")) return previous(script);
+    // The ship's reads fetch and ask for each tree; the confirm's don't.
+    const tree = script.includes("BOAT_TREE");
+    const lines = [
+      `BOAT_HEAD 0 ${HEAD_A} ${BASE} boat/sticky-header 2`,
+      `BOAT_HEAD 1 ${docs.head} ${docs.base} boat/sticky-header ${docs.commits}`,
+      ...(tree ? ["BOAT_BEHIND 0 0", "BOAT_TREE 0 clean", `BOAT_BEHIND 1 ${docs.behind}`, ...(docs.tree ? [`BOAT_TREE 1 ${docs.tree}`] : [])] : []),
+    ];
+    return { exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
+  };
+  /** A task across acme/web and acme/docs whose approving review recorded acme/docs at `reviewed`. */
+  const task = async (id: string, reviewed: { head: string; base: string; commits: number }) => {
+    await insertShipTask(e.env, id, "home-web", `Work ${id}`);
+    e.env.store.update(id, { extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: DOCS }] });
+    const heads = [{ path: PATH, head: HEAD_A, base: BASE, branch: "boat/sticky-header", commits: 2 }, { path: DOCS, ...reviewed, branch: "boat/sticky-header" }];
+    e.env.store.addEvent(id, "review-head", JSON.stringify({ reviewId: `${id}_rev`, heads, reason: null }));
+    e.env.store.addEvent(id, "review", `Review ${id}_rev: approve`);
+  };
+  await task("t_untouched", { head: DOCS_HEAD, base: BASE, commits: 0 });
+  await task("t_touched", { head: HEAD_B, base: BASE, commits: 1 });
+  await task("t_behind", { head: DOCS_HEAD, base: MOVED, commits: 0 });
+  const ask = await e.create(["t_untouched", "t_touched", "t_behind"], 2);
+  await e.tray(ask.id);
+  /** boat_ship's guard, then the ship's record of it (as src/ship-jobs.ts calls ran once it shipped). */
+  const ship = async (taskId: string) => {
+    const consent = await shipConsent(e.runtime, "home-web", e.env.store.get(taskId)!);
+    assert.ok(consent.ok, consent.ok ? "" : consent.reason);
+    const checked = await consent.beforeShip!(e.env.store.get(taskId)!);
+    checked?.live?.();
+    consent.ran?.("Shipped 2 commits to main (abcdef1)");
+    return { pin: checked ? checked.pin : undefined, note: consent.shipNote?.() ?? null };
+  };
+  const receipts = () => (e.engine.store.db().prepare("SELECT body FROM team_events WHERE assignment_id=? AND kind='effect-reported'").all(ask.id) as { body: string }[]).map((row) => (JSON.parse(row.body) as { evidence: string }).evidence);
+
+  // The repro: acme/docs's main moved on since the review (a release commit); the task never changed acme/docs.
+  // It ships: acme/web pinned to its approved head, acme/docs pushing nothing; the ship's record says what moved.
+  const note = "acme/docs main moved since it was approved (approved on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship.";
+  assert.deepEqual(await ship("t_untouched"), {
+    pin: [{ path: PATH, head: HEAD_A, base: null }, { path: DOCS, head: DOCS_HEAD, base: null, untouched: true }],
+    note,
+  });
+  assert.deepEqual(receipts(), [`Shipped 2 commits to main (abcdef1). ${note}`]);
+  assert.equal(e.grantOf(ask.id).usesLeft, 1);
+
+  // acme/docs has a commit of the task's, and main moved past it: refused, naming the repo; nothing spent.
+  docs.head = HEAD_B;
+  docs.commits = 1;
+  const touched = /Not shipped: acme\/docs main moved past the approved commit bbbbbbb \(now ddddddd\), and an approved ship pushes exactly that commit, never a rebased one\. The grant's use wasn't spent/;
+  await assert.rejects(ship("t_touched"), (error: Error & { hint?: string }) => {
+    assert.match(error.message, touched);
+    assert.equal(error.hint, "Have the task rebase acme/docs onto the latest main, then get the new head approved.");
+    return true;
+  });
+  // No commit of its own, but uncommitted files there now, or a tree that can't be read: touched too.
+  docs.head = DOCS_HEAD;
+  docs.commits = 0;
+  for (const tree of ["dirty", null] as const) {
+    docs.tree = tree;
+    await assert.rejects(ship("t_untouched"), /Not shipped: acme\/docs main moved past the approved commit eeeeeee \(now ddddddd\)/);
+  }
+  docs.tree = "clean";
+  assert.equal(e.grantOf(ask.id).usesLeft, 1, "nothing spent");
+
+  // Already behind its base when reviewed (a git fetch there), and that base hasn't moved since: untouched, so it ships, with nothing to note.
+  assert.deepEqual(await ship("t_behind"), {
+    pin: [{ path: PATH, head: HEAD_A, base: null }, { path: DOCS, head: DOCS_HEAD, base: null, untouched: true }],
+    note: null,
+  });
+  assert.equal(e.grantOf(ask.id).usesLeft, 0);
+});

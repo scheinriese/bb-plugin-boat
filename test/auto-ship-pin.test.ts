@@ -153,6 +153,10 @@ test("a pinned ship with an untouched second repo: its base moved on, it pushes 
   const strict = parseShipOutput(run(shipScript(targets(false))), targets(false));
   assert.deepEqual([strict.failure?.reason, strict.failure?.target?.path, strict.shipped.length], ["moved", docs.worker, 0]);
   assert.equal(git(web.origin, "rev-parse", "main"), webBase);
+  // So did a pin with no base (the owner's OK, a Team grant): its base isn't an ancestor of its head, so "diverged".
+  const loose = [targets(false)[0]!, { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null } }];
+  const diverged = parseShipOutput(run(shipScript(loose)), loose);
+  assert.deepEqual([diverged.failure?.reason, diverged.failure?.target?.path, diverged.shipped.length], ["diverged", docs.worker, 0]);
   // A commit of the task's there (not on its base): refused as untouched too, and nothing is pushed anywhere.
   const stray = commit(docs.worker, "b.txt", "b\n", "Unreviewed docs");
   const ahead = parseShipOutput(run(shipScript(targets(true, stray))), targets(true, stray));

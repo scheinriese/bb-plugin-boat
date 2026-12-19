@@ -20,6 +20,7 @@ import { ownerConsentSchema, type OwnerConsent } from "../contract-consent.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { checksHash } from "../src/auto-checks.ts";
 import { AutoShip, headCheck, setAutoHoldForTests } from "../src/auto-ship.ts";
+import { approvedCheck } from "../src/review-heads.ts";
 import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
 import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
@@ -1037,11 +1038,11 @@ test("a second repo the task didn't touch whose base moved since the review does
       return { exitCode: 0, stdout: `${[0, 1].map((i) => `BOAT_CHECK_REQUIRED ${i} test\nBOAT_CHECK ${i} test 0\nBOAT_CHECK ${i} typecheck none\nBOAT_CHECK ${i} build none`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
     return previous(script);
   };
-  /** A task across both repos whose independent review approved acme/web at HEAD_A and acme/docs at `reviewed`, both on BASE_1. */
-  const both = async (id: string, reviewId: string, reviewed: { head: string; commits: number } = { head: DOCS_HEAD, commits: 0 }) => {
+  /** A task across both repos whose independent review approved acme/web at HEAD_A on BASE_1, and acme/docs at `reviewed` (on BASE_1 unless it says). */
+  const both = async (id: string, reviewId: string, reviewed: { head: string; commits: number; base?: string } = { head: DOCS_HEAD, commits: 0 }) => {
     await e.task(id, { extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: DOCS }] });
     e.store.insert({ ...e.store.get(id)!, id: reviewId, role: "review", parentTaskId: id, status: "done", title: "Review" });
-    const heads = [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }, { path: DOCS, head: reviewed.head, base: BASE_1, branch: "boat/sticky", commits: reviewed.commits }];
+    const heads = [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }, { path: DOCS, head: reviewed.head, base: reviewed.base ?? BASE_1, branch: "boat/sticky", commits: reviewed.commits }];
     e.store.addEvent(id, "review-head", JSON.stringify({ reviewId, heads, reason: null, checks: {} }));
     e.store.addEvent(id, "review", `Review ${reviewId}: approve`);
   };
@@ -1061,6 +1062,17 @@ test("a second repo the task didn't touch whose base moved since the review does
   assert.deepEqual([shipped?.taskId, shipped?.repo, shipped?.head, shipped?.base], ["t_untouched", "acme/web", HEAD_A, BASE_1]);
   assert.equal(shipped?.detail, "acme/docs main moved since review t_rev_untouched (reviewed on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship.");
   assert.equal(e.autoShip.log.list({ kinds: ["failed"] }).length, 0);
+
+  // Already behind its base when reviewed (a git fetch there), and that base hasn't moved since: untouched, so it
+  // pushes nothing there either (a pin to its base would refuse it as diverged), with nothing to note.
+  await both("t_behind", "t_rev_behind", { head: DOCS_HEAD, commits: 0, base: BASE_2 });
+  await e.ship("t_behind");
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [
+    { path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } },
+    { path: DOCS, baseBranch: "main", expect: { head: DOCS_HEAD, base: BASE_2, untouched: true } },
+  ]);
+  const [behind] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual([behind?.taskId, behind?.detail], ["t_behind", null]);
 
   // acme/docs has commits of the task's (as reviewed): its moved base refuses, naming the repo.
   const ships = e.env.boat.ships.length;
@@ -1092,16 +1104,23 @@ test("headCheck: only the task's own repo and the checkouts it changed refuse ov
   const web = { path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 };
   const docs = { path: DOCS, head: BASE_1, base: BASE_1, branch: "boat/sticky", commits: 0 };
   const moved = { ...docs, base: BASE_2, dirty: false };
-  // Nothing moved; then an untouched acme/docs moved: no refusal, a note naming it and its own base branch.
-  assert.deepEqual(headCheck("t_rev", [web, docs], [web, { ...docs, dirty: false }], task), { why: null, moved: null, untouched: [] });
-  const ok = headCheck("t_rev", [web, docs], [web, moved], task);
-  assert.equal(ok.why, null);
-  assert.deepEqual(ok.untouched, [{ path: DOCS, note: "acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship" }]);
+  // Nothing moved: acme/docs is untouched (it pushes nothing), with nothing to note; acme/web is the task's own.
+  assert.deepEqual(headCheck("t_rev", [web, docs], [web, { ...docs, dirty: false }], task), { why: null, moved: null, untouched: [DOCS], notes: [] });
+  // Already behind its base when reviewed (a git fetch there), and the base hasn't moved since: untouched too.
+  const behind = { ...docs, head: HEAD_B, base: BASE_2 };
+  assert.deepEqual(headCheck("t_rev", [web, behind], [web, { ...behind, dirty: false, behind: 3 }], task), { why: null, moved: null, untouched: [DOCS], notes: [] });
+  // An untouched acme/docs moved: no refusal, a note naming it and its own base branch.
+  assert.deepEqual(headCheck("t_rev", [web, docs], [web, moved], task), {
+    why: null, moved: null, untouched: [DOCS],
+    notes: ["acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship"],
+  });
   // Commits on top of its base now (its base was rewritten under it, say), a dirty tree, a tree not read, or a review record with no count: changed.
   for (const [reviewed, now] of [[docs, { ...moved, commits: 1 }], [docs, { ...moved, dirty: true }], [docs, { ...moved, dirty: undefined }], [{ ...docs, commits: undefined as unknown as number }, moved]] as const) {
     const refused = headCheck("t_rev", [web, reviewed], [web, now], task);
     assert.equal(refused.why, "acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd)");
-    assert.deepEqual([refused.moved?.name, refused.moved?.own, refused.untouched], ["acme/docs", false, []]);
+    assert.deepEqual([refused.moved?.name, refused.moved?.own, refused.untouched, refused.notes], ["acme/docs", false, [], []]);
+    // Changed and its base didn't move: it ships as before, pinned to its reviewed base (not untouched).
+    assert.deepEqual(headCheck("t_rev", [web, reviewed], [web, { ...now, base: BASE_1 }], task), { why: null, moved: null, untouched: [], notes: [] });
   }
   // The task's own repo always refuses; with no repo recorded, it's named by its folder.
   const own = headCheck("t_rev", [web, docs], [{ ...web, base: BASE_2, dirty: false }, moved], task);
@@ -1116,9 +1135,35 @@ test("headCheck: only the task's own repo and the checkouts it changed refuse ov
   const withTools = { ...task, extraRepos: [...task.extraRepos, { repo: "acme/tools", baseBranch: "main", path: tools.path }] };
   const both = headCheck("t_rev", [web, docs, tools], [web, moved, { ...tools, base: BASE_2, dirty: false }], withTools);
   assert.equal(both.why, "acme/tools main moved since review t_rev (reviewed on ccccccc, now ddddddd)");
-  assert.deepEqual(both.untouched, []);
+  assert.deepEqual([both.untouched, both.notes], [[], []]);
   // A head that isn't the reviewed one is still the first thing it says.
   assert.match(headCheck("t_rev", [web, docs], [{ ...web, head: HEAD_B }, moved], task).why ?? "", /aren't the ones review t_rev approved \(approved aaaaaaa, now bbbbbbb\)/);
+});
+
+test("approvedCheck (a pin with no base: the owner's OK, a Team grant): untouched checkouts push nothing wherever their base is; a touched one refuses only when it's behind its fetched base, naming the repo", () => {
+  const DOCS = "/home/user/work/docs";
+  const task = { repo: "acme/web", repoPath: PATH, baseBranch: "main", extraRepos: [{ repo: "acme/docs", baseBranch: "release", path: DOCS }] };
+  const web = { path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 };
+  const docs = { path: DOCS, head: BASE_1, base: BASE_1, branch: "boat/sticky", commits: 0 };
+  const webNow = { ...web, dirty: false, behind: 0 };
+  // acme/docs untouched, its base moved on (or it was behind already): it pushes nothing, and a moved base is noted.
+  assert.deepEqual(approvedCheck(task, [web, docs], [webNow, { ...docs, base: BASE_2, dirty: false, behind: 1 }]), {
+    why: null, moved: null, untouched: [DOCS],
+    notes: ["acme/docs release moved since it was approved (approved on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship"],
+  });
+  assert.deepEqual(approvedCheck(task, [web, { ...docs, base: BASE_2 }], [webNow, { ...docs, base: BASE_2, dirty: false, behind: 1 }]), { why: null, moved: null, untouched: [DOCS], notes: [] });
+  // Touched (a commit, uncommitted files, or a tree that can't be read) and behind its base: refused, named.
+  for (const now of [{ ...docs, commits: 1, base: BASE_2, dirty: false, behind: 1 }, { ...docs, base: BASE_2, dirty: true, behind: 1 }, { ...docs, base: BASE_2, behind: 1 }]) {
+    const refused = approvedCheck(task, [web, docs], [webNow, now]);
+    assert.equal(refused.why, "acme/docs release moved past the approved commit ccccccc (now ddddddd), and an approved ship pushes exactly that commit, never a rebased one");
+    assert.deepEqual([refused.moved?.name, refused.untouched], ["acme/docs", []]);
+  }
+  // Touched but its base is still an ancestor of its head (behind 0), or how far behind can't be told: no refusal here (the push's own ancestry check stays).
+  assert.deepEqual(approvedCheck(task, [web, docs], [webNow, { ...docs, commits: 1, dirty: false, behind: 0 }]), { why: null, moved: null, untouched: [], notes: [] });
+  assert.deepEqual(approvedCheck(task, [web, docs], [webNow, { ...docs, commits: 1, base: BASE_2, dirty: false }]), { why: null, moved: null, untouched: [], notes: [] });
+  // The task's own repo behind its base: refused, named; it's never untouched.
+  assert.match(approvedCheck(task, [web], [{ ...webNow, base: BASE_2, behind: 2 }]).why ?? "", /^acme\/web main moved past the approved commit aaaaaaa \(now ddddddd\)/);
+  assert.deepEqual(approvedCheck(task, [{ ...web, commits: 0 }], [{ ...webNow, commits: 0 }]).untouched, []);
 });
 
 test("Undo is the owner's tap: a revert commit on the base, fast-forward only, else a revert pull request; never forced, never deleted", async (t) => {

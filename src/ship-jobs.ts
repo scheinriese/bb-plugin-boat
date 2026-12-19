@@ -676,7 +676,7 @@ async function shipNow(runtime: Runtime, task: Task, check: Extract<ShipConsent,
   // A ship under the owner's own OK shows in Your move once it lands ("Shipped with your OK"), as auto-ship's and
   // the chief's ships do through their own guards' ran and failed.
   const shownWithOk = (shipped: readonly ShippedRepo[]) => {
-    if (check.ownerOk && shipped.length > 0) runtime.autoShip?.shippedWithOk(task, shipped, check.ownerOk);
+    if (check.ownerOk && shipped.length > 0) runtime.autoShip?.shippedWithOk(task, shipped, check.ownerOk, check.shipNote?.() ?? null);
   };
   const result = await runtime.service.shipTask(task.id, { keepOpen, approval: check.approval, signal, beforeShip }).catch((error: unknown) => {
     // Repos that landed before a later one failed did ship.

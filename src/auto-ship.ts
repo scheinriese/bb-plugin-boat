@@ -28,10 +28,9 @@ import { checkLabel, checksHash, checkStates, type CheckRun, type CheckTarget, t
 import { affirmative, chiefAffirmative } from "./owner-intent.ts";
 import { assertOwnerConsent, isHeardFromOwner, type OwnerMessage } from "./owner-consent.ts";
 import { landing, type BoatProject, type ProjectStore } from "./projects.ts";
-import { approvalOnHold, sameHeads, shortSha, type HeadRead } from "./review-heads.ts";
+import { approvalOnHold, checkoutLabel, checkoutOf, leftUntouched, movedHint, pinsFor, sameHeads, shipNote, shortSha, untouchedNote, type Checkout, type HeadRead } from "./review-heads.ts";
 import { TaskError, type BoatService } from "./service.ts";
 import type { Task } from "./store.ts";
-import type { ShipPin } from "./providers/types.ts";
 export { AUTO_SHIP_MIGRATIONS } from "./store.ts";
 import { headChange, reviewedHeads, waitOut, type ShipConsent, type ShippedRepo } from "./team/consent.ts";
 import { reviewState } from "./board.ts";
@@ -600,11 +599,11 @@ export class AutoShip {
     let flight: Flight | null = null;
     let submitted = false;
     let runs: CheckRun[] = [];
-    /** Untouched checkouts whose base moved since the review, as the last head read saw them: they push nothing. */
-    let untouched: UntouchedMove[] = [];
+    /** The last head read's untouched checkouts (they push nothing), and its notes for the ship's record. */
+    let untouched: Pick<HeadCheck, "untouched" | "notes"> = { untouched: [], notes: [] };
     /** One "shipped" entry (with Undo in Your move) per repo the push landed in. */
     const landed = (shipped: readonly ShippedRepo[]) => {
-      const detail = untouchedDetail(untouched);
+      const detail = shipNote(untouched.notes);
       for (const entry of shipped) {
         const head = review.heads.find((repo) => repo.path === entry.path);
         const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
@@ -625,8 +624,8 @@ export class AutoShip {
       live();
       if (!heads) throw new TaskError("Not shipped: Harbormaster couldn't fetch the base and read the task's commits in its sandbox. Try again.", "ship_check_failed");
       const checked = headCheck(review.reviewId, review.heads, heads, current);
-      if (checked.why) throw new TaskError(`Not shipped: ${checked.why}.`, "approval_stale", checked.moved ? movedHint(checked.moved, "it ships automatically once that review approves the new head.") : REREVIEW);
-      untouched = checked.untouched;
+      if (checked.why) throw new TaskError(`Not shipped: ${checked.why}.`, "approval_stale", checked.moved ? movedHint(checked.moved, "request a new review; it ships automatically once that review approves the new head.") : REREVIEW);
+      untouched = checked;
     };
     return {
       ok: true,
@@ -654,7 +653,7 @@ export class AutoShip {
           live("in auto-ship's hold");
           await verify(current, () => live());
           return {
-            pin: pinOf(review.heads, untouched),
+            pin: pinsFor(review.heads, untouched.untouched, "reviewed"),
             // The last word, with nothing awaited before the push: the policy, the turn, and the review approval again.
             live: () => {
               live();
@@ -721,17 +720,21 @@ export class AutoShip {
    * a Team grant, their Ship click: src/ship-jobs.ts): one "shipped" entry
    * per repo, by chat, so Your move shows it as "Shipped with your OK" with
    * what landed, and Undo when the ship script said which base it went onto
-   * (Undo reverts to it). `how`: where they OK'd it, as the row says it.
+   * (Undo reverts to it). `how`: where they OK'd it, as the row says it;
+   * `note`: what didn't block it (an untouched repo whose base moved), after it.
    */
-  shippedWithOk(task: Task, shipped: readonly ShippedRepo[], how: string): void {
+  shippedWithOk(task: Task, shipped: readonly ShippedRepo[], how: string, note: string | null = null): void {
     for (const entry of shipped) {
       const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
       this.log.add({
         projectId: task.boatProject ?? "", kind: "shipped", by: "chat", taskId: task.id, title: task.title, repo, baseBranch: entry.baseBranch,
-        head: entry.sha, base: entry.base ?? null, landedSha: entry.sha, detail: how,
+        head: entry.sha, base: entry.base ?? null, landedSha: entry.sha, detail: note ? `${how}. ${note}` : how,
       });
     }
-    if (shipped.length > 0) this.deps.changed();
+    if (shipped.length > 0) {
+      if (note) this.deps.warn(`ship ${task.id}: ${note}`);
+      this.deps.changed();
+    }
   }
 
   /** The approving independent review of a pull request task, and the pull request head and base it recorded. */
@@ -887,11 +890,11 @@ export class AutoShip {
     const project = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
     let runs: CheckRun[] = [];
     let spent = false;
-    /** Untouched checkouts whose base moved since the review, as the last head read saw them: they push nothing. */
-    let untouched: UntouchedMove[] = [];
+    /** The last head read's untouched checkouts (they push nothing), and its notes for the ship's record. */
+    let untouched: Pick<HeadCheck, "untouched" | "notes"> = { untouched: [], notes: [] };
     /** One "shipped" entry (with Undo in Your move) per repo the push landed in. */
     const landed = (shipped: readonly ShippedRepo[]) => {
-      const detail = untouchedDetail(untouched);
+      const detail = shipNote(untouched.notes);
       for (const entry of shipped) {
         const head = bound.heads.find((repo) => repo.path === entry.path);
         const repo = entry.path === task.repoPath ? task.repo : (task.extraRepos.find((extra) => extra.path === entry.path)?.repo ?? task.repo);
@@ -916,7 +919,7 @@ export class AutoShip {
           if (!heads) throw new TaskError("Not shipped: Harbormaster couldn't fetch the base and read the task's commits in its sandbox. Try again.", "ship_check_failed");
           const checked = headCheck(bound.reviewId, bound.heads, heads, current);
           if (checked.why) throw new TaskError(`Not shipped: ${checked.why}.`, "approval_stale", ASK_AGAIN);
-          untouched = checked.untouched;
+          untouched = checked;
         };
         await verify();
         // The checks, run by the plugin at exactly the commits it will push: the ones the owner's OK covers.
@@ -927,7 +930,7 @@ export class AutoShip {
         if (!checked.ok) throw new TaskError(`Not shipped: ${checked.reason}.`, "checks_failed", `Have the task fix it (a follow-up) and request a new review. ${ASK_AGAIN}`);
         await verify();
         return {
-          pin: pinOf(bound.heads, untouched),
+          pin: pinsFor(bound.heads, untouched.untouched, "reviewed"),
           // The last word, with nothing awaited before the push: the checks are still the bound ones, and the
           // approval is spent, in one step.
           live: () => {
@@ -1170,31 +1173,15 @@ function undoBody(entry: AutoShipEntry): string {
   return `Undoes ${entry.kind === "merged" ? `the automatic merge of ${entry.prUrl}` : `the automatic ship of ${entry.head ? shortSha(entry.head) : "a task"} to ${entry.baseBranch}`} (Harbormaster task ${entry.taskId ?? "?"}, reviewed by ${entry.reviewTaskId ?? "?"}), at the owner's request.`;
 }
 
-/**
- * A checkout of the task, as the ship gate names it: the repo it was cloned
- * from (owner/name, as the task records it: never a remote URL, which can
- * carry a token), else its folder's name; the branch it lands on; and whether
- * it's the task's own repo (the one it ships).
- */
-export interface Checkout { path: string; name: string; baseBranch: string | null; own: boolean }
-
-export function checkoutOf(task: Pick<Task, "repo" | "repoPath" | "baseBranch" | "extraRepos">, path: string): Checkout {
-  const folder = path.replace(/\/+$/, "").split("/").at(-1) || path;
-  if (path === task.repoPath) return { path, name: task.repo ?? folder, baseBranch: task.baseBranch, own: true };
-  const extra = task.extraRepos.find((entry) => entry.path === path);
-  return { path, name: extra?.repo || folder, baseBranch: extra?.baseBranch ?? null, own: false };
-}
-
-/** A base that moved since the review without refusing the ship: the checkout's, why, and a short note for the ship's record. */
-export interface UntouchedMove { path: string; note: string }
-
 export interface HeadCheck {
   /** Why the heads read now aren't the reviewed ones; null if they are. */
   why: string | null;
   /** The checkout whose base moved, when that's why. */
   moved: Checkout | null;
-  /** Checkouts the task didn't change whose base moved since the review (they push nothing: ShipPin.untouched). */
-  untouched: UntouchedMove[];
+  /** The checkouts the task left untouched (leftUntouched): they push nothing (ShipPin.untouched). */
+  untouched: string[];
+  /** For the ship's record: each untouched checkout whose base moved since the review. */
+  notes: string[];
 }
 
 /**
@@ -1202,48 +1189,27 @@ export interface HeadCheck {
  * checkout, then each base. A moved base refuses for the task's own repo
  * (the one it ships), and for every checkout the task changed: commits on
  * top of its base (when reviewed, or now) or uncommitted or untracked files
- * now. A checkout whose state can't be told (no tree state in `now`, or one
- * the task doesn't list) counts as changed. An untouched checkout of another
- * repo pushes nothing, so its base moving (a release commit, say) doesn't
- * refuse: it's in `untouched`, with a note for the ship's record.
+ * now. A checkout whose state can't be told (no count or tree state, or one
+ * the task doesn't list) counts as changed. A checkout the task left
+ * untouched pushes nothing, so its base moving (a release commit, say)
+ * doesn't refuse, nor does a base it was already behind when reviewed: it's
+ * in `untouched`, and one whose base moved gets a note for the ship's record.
  */
 export function headCheck(reviewId: string, reviewed: readonly RepoHead[], now: readonly HeadRead[], task: Pick<Task, "repo" | "repoPath" | "baseBranch" | "extraRepos">): HeadCheck {
-  if (!sameHeads(reviewed, now)) return { why: `the task's commits aren't the ones review ${reviewId} approved (${headChange(reviewed, now)})`, moved: null, untouched: [] };
-  const untouched: UntouchedMove[] = [];
+  if (!sameHeads(reviewed, now)) return { why: `the task's commits aren't the ones review ${reviewId} approved (${headChange(reviewed, now)})`, moved: null, untouched: [], notes: [] };
+  const untouched: string[] = [];
+  const notes: string[] = [];
   for (const repo of reviewed) {
     const current = now.find((other) => other.path === repo.path)!;
-    if (current.base === repo.base) continue;
     const checkout = checkoutOf(task, repo.path);
-    const moved = `${checkout.name} ${checkout.baseBranch ?? "base"} moved since review ${reviewId} (reviewed on ${shortSha(repo.base)}, now ${shortSha(current.base)})`;
-    const known = checkout.own || task.extraRepos.some((entry) => entry.path === repo.path);
-    // Commits on top of its base, when reviewed or now: a count it doesn't have (an older record, say) counts as some.
-    const ahead = (commits: unknown) => !Number.isSafeInteger(commits) || (commits as number) > 0;
-    const changed = checkout.own || !known || ahead(repo.commits) || ahead(current.commits) || current.dirty !== false;
-    if (changed) return { why: moved, moved: checkout, untouched: [] };
-    untouched.push({ path: repo.path, note: `${moved}; the task didn't change ${checkout.name}, so it didn't block the ship` });
+    const left = leftUntouched(task, repo, current);
+    if (left) untouched.push(repo.path);
+    if (current.base === repo.base) continue;
+    const since = `since review ${reviewId} (reviewed on ${shortSha(repo.base)}, now ${shortSha(current.base)})`;
+    if (!left) return { why: `${checkoutLabel(checkout)} moved ${since}`, moved: checkout, untouched: [], notes: [] };
+    notes.push(untouchedNote(checkout, since));
   }
-  return { why: null, moved: null, untouched };
-}
-
-/** What a refusal over a moved base tells the task to do: rebase the repo that moved (named when it isn't the task's own). */
-function movedHint(moved: Checkout, after: string): string {
-  return `Have the task rebase ${moved.own ? "" : `${moved.name} `}onto the latest ${moved.baseBranch ?? "base"}, then request a new review; ${after}`;
-}
-
-/**
- * The pinned push: each reviewed head onto its reviewed base, except an
- * untouched checkout whose base moved, which pushes nothing (ShipPin.untouched).
- */
-function pinOf(heads: readonly Pick<RepoHead, "path" | "head" | "base">[], untouched: readonly UntouchedMove[]): ShipPin[] {
-  return heads.map((repo) => ({ path: repo.path, head: repo.head, base: repo.base, ...(untouched.some((entry) => entry.path === repo.path) ? { untouched: true as const } : {}) }));
-}
-
-/** The ship's record of untouched checkouts whose base moved, one sentence each; null for none. */
-function untouchedDetail(untouched: readonly UntouchedMove[]): string | null {
-  if (untouched.length === 0) return null;
-  // Each starts with the repo's name, as it's spelled (never capitalized).
-  const text = untouched.map((entry) => `${entry.note}.`).join(" ");
-  return text.length > 600 ? `${text.slice(0, 599)}…` : text;
+  return { why: null, moved: null, untouched, notes };
 }
 
 const GREEN = ["SUCCESS", "NEUTRAL", "SKIPPED"];

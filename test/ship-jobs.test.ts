@@ -771,3 +771,39 @@ test("per-repo checks run inside the background job, before its final gate: a ch
     { name: "docs:lint", state: "pass (exit 0)" },
   ]);
 });
+
+test("the owner's OK in the task's chat ships past an untouched second repo whose base moved: it pushes nothing there, and Your move notes it", async (t) => {
+  const e = await setup(t);
+  const DOCS = "/home/user/work/docs";
+  const DOCS_BASE = "e".repeat(40);
+  const RELEASED = "f".repeat(40);
+  // An auto project, but no approving review: only the owner's explicit OK in the chat counts (pinned to the heads it saw).
+  await e.autoOn();
+  await e.task("t_ship", { extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: DOCS }] });
+  e.env.boat.execResult = (script) => {
+    if (!script.includes("BOAT_HEAD")) return { exitCode: 0, stdout: "", stderr: "" };
+    // The OK binds to the heads read then; the ship's own read fetches (acme/docs's main has a release commit since) and reads each tree.
+    const ship = script.includes("BOAT_TREE");
+    const lines = [
+      `BOAT_HEAD 0 ${HEAD_A} ${BASE_1} boat/sticky 2`,
+      `BOAT_HEAD 1 ${DOCS_BASE} ${ship ? RELEASED : DOCS_BASE} boat/sticky 0`,
+      ...(ship ? ["BOAT_BEHIND 0 0", "BOAT_TREE 0 clean", "BOAT_BEHIND 1 1", "BOAT_TREE 1 clean"] : []),
+    ];
+    return { exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
+  };
+  // The owner's own "Ship it", the message that started this turn, with nothing else reported since.
+  e.runtime.turnOrigins!.record({ attempt: "start-turn", thread: { id: "home-web" }, initiator: "user", senderThreadId: null, origin: "app", originPluginId: null, input: { text: "Ship it" }, queuedMessages: [] });
+  (e.runtime as { chatApproval: unknown }).chatApproval = async () => ({ ok: true, reason: "", latest: { id: "msg_ship", preview: "Ship it" }, sole: true });
+  e.env.boat.shipBase = BASE_1;
+  assert.match(await e.tool("t_ship"), /^Ship started/);
+  await until("the ship ended", () => e.runtime.ships!.running("t_ship") === null);
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [
+    { path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: null } },
+    { path: DOCS, baseBranch: "main", expect: { head: DOCS_BASE, base: null, untouched: true } },
+  ]);
+  const note = "acme/docs main moved since it was approved (approved on eeeeeee, now fffffff); the task didn't change acme/docs, so it didn't block the ship.";
+  const [entry] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual([entry?.by, entry?.repo, entry?.detail], ["chat", "acme/web", `you OK'd it in its chat. ${note}`]);
+  const rows = collectYourMove({ members: [], asks: [], autoShips: readAutoShips(e.runtime) });
+  assert.deepEqual(rows.map((row) => [row.title, row.detail]), [["Shipped with your OK: Sticky header", `Pushed abcdef1 to main; you OK'd it in its chat. ${note}`]]);
+});
