@@ -1,7 +1,7 @@
 import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
-import { approvalOnHold, headsScript, parseHeads, REVIEW_HOLD, sameHeads, shortSha } from "./review-heads.ts";
+import { approvalOnHold, headsScript, parseHeads, REVIEW_HOLD, sameHeads, shortSha, type HeadRead } from "./review-heads.ts";
 import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -5665,9 +5665,10 @@ export class BoatService {
 
   /**
    * Each repo's head in the task's sandbox, read by the plugin; null when it
-   * has no sandbox or checkout, or the read fails. Read-only (headsScript).
+   * has no sandbox or checkout, or the read fails. Read-only (headsScript);
+   * `tree` also reads whether each checkout is clean (HeadRead.dirty).
    */
-  async readHeads(task: Task, signal?: AbortSignal, options: { fetch?: boolean } = {}): Promise<RepoHead[] | null> {
+  async readHeads(task: Task, signal?: AbortSignal, options: { fetch?: boolean; tree?: boolean } = {}): Promise<HeadRead[] | null> {
     const targets = this.shipTargets(task);
     if (task.sandboxId === null || targets.length === 0) return null;
     try {

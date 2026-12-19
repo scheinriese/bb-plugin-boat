@@ -7,11 +7,21 @@ import { shellQuote } from "./providers/shell.ts";
 export interface HeadTarget { path: string; baseBranch: string }
 
 /**
+ * A head as read now. `dirty`, only when the read asked for the tree
+ * (`tree`): whether the checkout has uncommitted or untracked files; absent
+ * when it wasn't read or couldn't be (count it as changed).
+ */
+export type HeadRead = RepoHead & { dirty?: boolean };
+
+/**
  * Read-only in the checkout: HEAD, the base as last fetched, the branch and
  * the commit count. `fetch` first brings origin/<base> up to date (auto
- * delivery compares the base GitHub has now, src/auto-ship.ts).
+ * delivery compares the base GitHub has now, src/auto-ship.ts). `tree` also
+ * says whether the checkout is clean (no uncommitted or untracked files,
+ * with no fsmonitor hook answering for git); a status git can't read prints
+ * nothing, so that state stays unknown.
  */
-export function headsScript(targets: readonly HeadTarget[], options: { fetch?: boolean } = {}): string {
+export function headsScript(targets: readonly HeadTarget[], options: { fetch?: boolean; tree?: boolean } = {}): string {
   return `set -eu\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_OPTIONAL_LOCKS=0\n${targets.map((target, index) => {
     const base = shellQuote(`origin/${target.baseBranch}`);
     return `cd ${shellQuote(target.path)}
@@ -19,17 +29,23 @@ ${options.fetch ? `git fetch --quiet origin ${shellQuote(target.baseBranch)}\n` 
 BASE_SHA=$(git rev-parse --verify ${base})
 BRANCH=$(git symbolic-ref --short HEAD)
 COUNT=$(git rev-list --count "$BASE_SHA..$HEAD_SHA")
-printf 'BOAT_HEAD ${index} %s %s %s %s\\n' "$HEAD_SHA" "$BASE_SHA" "$BRANCH" "$COUNT"`;
+printf 'BOAT_HEAD ${index} %s %s %s %s\\n' "$HEAD_SHA" "$BASE_SHA" "$BRANCH" "$COUNT"${options.tree ? `
+if TREE=$(git -c core.fsmonitor=false status --porcelain --untracked-files=all 2>/dev/null); then
+  if [ -z "$TREE" ]; then printf 'BOAT_TREE ${index} clean\\n'; else printf 'BOAT_TREE ${index} dirty\\n'; fi
+fi` : ""}`;
   }).join("\n")}\n`;
 }
 
-/** Every target's head, in order, or null when any line is missing or malformed. */
-export function parseHeads(stdout: string, targets: readonly HeadTarget[]): RepoHead[] | null {
-  const heads: RepoHead[] = [];
+/** Every target's head, in order, or null when any line is missing or malformed. Each tree's state when the read printed it. */
+export function parseHeads(stdout: string, targets: readonly HeadTarget[]): HeadRead[] | null {
+  const heads: HeadRead[] = [];
   for (const [index, target] of targets.entries()) {
     const match = new RegExp(`^BOAT_HEAD ${index} ([a-f0-9]{40,64}) ([a-f0-9]{40,64}) (\\S+) (\\d+)$`, "m").exec(stdout);
     if (!match || !Number.isSafeInteger(Number(match[4]))) return null;
-    heads.push({ path: target.path, head: match[1]!, base: match[2]!, branch: match[3]!, commits: Number(match[4]) });
+    // Exactly one line per checkout: a second one (something else in the sandbox printing) leaves it unknown.
+    const trees = [...stdout.matchAll(new RegExp(`^BOAT_TREE ${index} (\\S+)$`, "gm"))].map((line) => line[1]);
+    const tree = trees.length === 1 && (trees[0] === "clean" || trees[0] === "dirty") ? trees[0] : null;
+    heads.push({ path: target.path, head: match[1]!, base: match[2]!, branch: match[3]!, commits: Number(match[4]), ...(tree ? { dirty: tree === "dirty" } : {}) });
   }
   return heads.length > 0 ? heads : null;
 }

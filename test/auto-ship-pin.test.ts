@@ -15,7 +15,7 @@ import { CHECKS_TIMEOUT_MS, checksHash, checksScript, checksTimeoutMs, checkStat
 import { sameChecks } from "../contract-consent.ts";
 import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
-import { headsScript, sameHeadsAndBase } from "../src/review-heads.ts";
+import { headsScript, parseHeads, sameHeadsAndBase } from "../src/review-heads.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
 import { makeService } from "./fakes.ts";
 import { HEAD_A, headsOutput } from "./ship-heads.ts";
@@ -132,6 +132,35 @@ test("a pinned ship pushes the literal approved commit when the base is its ance
   assert.deepEqual(parsed.shipped.map((entry) => [entry.sha, entry.commits, entry.base]), [[approved, 1, onto]]);
   assert.equal(git(origin, "rev-parse", "main"), approved);
   assert.equal(git(worker, "rev-parse", "HEAD"), approved);
+});
+
+test("the ship's heads read says whether each checkout is clean: uncommitted or untracked files are dirty; no line, or two, leaves it unknown", () => {
+  const { worker } = repos();
+  const targets = [{ path: worker, baseBranch: "main" }];
+  const read = (options: { tree?: boolean } = { tree: true }) => {
+    const result = spawnSync("bash", ["-c", headsScript(targets, options)], { env: ENV, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.equal(parseHeads(read(), targets)?.[0]?.dirty, false);
+  // Without asking for the tree (the review's own reads), no line and no state: what the review records is unchanged.
+  assert.doesNotMatch(read({}), /BOAT_TREE/);
+  assert.equal(Object.hasOwn(parseHeads(read({}), targets)![0]!, "dirty"), false);
+  // An untracked file, even with git told not to show untracked files.
+  git(worker, "config", "status.showUntrackedFiles", "no");
+  writeFileSync(join(worker, "notes.txt"), "draft\n");
+  assert.match(read(), /^BOAT_TREE 0 dirty$/m);
+  assert.equal(parseHeads(read(), targets)?.[0]?.dirty, true);
+  rmSync(join(worker, "notes.txt"));
+  // A change to a tracked file.
+  writeFileSync(join(worker, "README.md"), "edited\n");
+  assert.equal(parseHeads(read(), targets)?.[0]?.dirty, true);
+  git(worker, "checkout", "--quiet", "--", "README.md");
+  assert.equal(parseHeads(read(), targets)?.[0]?.dirty, false);
+  // A second line for the same checkout (something else in the sandbox printing): unknown, never clean.
+  const head = read();
+  assert.equal(parseHeads(`${head}BOAT_TREE 0 clean\n`, targets)?.[0]?.dirty, undefined);
+  assert.equal(parseHeads(head.replace(/^BOAT_TREE .*$/m, "BOAT_TREE 0 maybe"), targets)?.[0]?.dirty, undefined);
 });
 
 /** A checkout with a package.json of these scripts, committed. */
