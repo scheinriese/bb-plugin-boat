@@ -30,6 +30,11 @@
 // on, runs none ("no checks defined for <repo>"), after the same
 // verification before and after; a commit that deletes package.json refuses.
 // A ship needs at least one repo that ran checks: never the review alone.
+// Before a repo's checks, once its checkout is verified as the pin, the run
+// installs its dependencies from the lockfile, frozen (DEPS, the project's
+// dependencyInstall): a sandbox's node_modules from an older snapshot never
+// fails the checks. An install that fails, or that changes the checkout,
+// refuses the ship with that reason, never as a failing check.
 import { createHash } from "node:crypto";
 import { checkEntry } from "../contract-consent.ts";
 import { shellQuote } from "./providers/shell.ts";
@@ -75,12 +80,26 @@ export const CHECK_LIMIT_SECONDS = 3000;
 /**
  * The whole run's limit: each check's, for the three package.json checks or
  * the project's own, and 5 minutes more, so every check can use its whole
- * limit in sequence (155 minutes for package.json's three).
+ * limit in sequence (155 minutes for package.json's three); and the
+ * dependency install's own limit on top when it may run (`install`).
  */
-export function checksTimeoutMs(checks: readonly ProjectCheck[] | null = null): number {
-  return (CHECK_LIMIT_SECONDS * Math.max(AUTO_CHECKS.length, checks?.length ?? 0) + 300) * 1000;
+export function checksTimeoutMs(checks: readonly ProjectCheck[] | null = null, install: DependencyInstall = "off"): number {
+  return (CHECK_LIMIT_SECONDS * Math.max(AUTO_CHECKS.length, checks?.length ?? 0) + 300 + (install === "off" ? 0 : INSTALL_LIMIT_SECONDS)) * 1000;
 }
 export const CHECKS_TIMEOUT_MS = checksTimeoutMs();
+
+/**
+ * Whether a ship's check run installs a repo's dependencies first, with its
+ * lockfile frozen (a project's dependencyInstall, `bb boat project set <id>
+ * --install`): frozen (the default) when the lockfile changed since this
+ * sandbox's last install the plugin ran there, or that record or
+ * node_modules is missing; always, before every check run; off, never.
+ */
+export const DEPENDENCY_INSTALL_MODES = ["frozen", "always", "off"] as const;
+export type DependencyInstall = (typeof DEPENDENCY_INSTALL_MODES)[number];
+export const DEFAULT_DEPENDENCY_INSTALL: DependencyInstall = "frozen";
+/** The install's own time limit in the sandbox: 15 minutes, apart from the checks' own. */
+export const INSTALL_LIMIT_SECONDS = 900;
 
 export interface CheckTarget {
   path: string;
@@ -110,7 +129,25 @@ export interface CheckRun {
   detail: string[];
 }
 
-export type ChecksOutcome = { ok: true; runs: CheckRun[] } | { ok: false; reason: string; runs: CheckRun[] };
+/** A repo's dependency install before its checks, as the run reported it. */
+export interface InstallRun {
+  path: string;
+  /** owner/name when known. */
+  repo: string | null;
+  /** ran: it installed; skipped: it didn't need to (why); failed: it exited non-zero or didn't finish; changed: it changed the checkout. */
+  state: "ran" | "skipped" | "failed" | "changed";
+  /** Why it ran or was skipped (INSTALL_WHY's keys). */
+  why: string;
+  /** The command, as it ran or would have; null when none applies (no lockfile, say). */
+  command: string | null;
+  /** How long it ran; null when it didn't. */
+  seconds: number | null;
+  exitCode: number | null;
+  /** A failing install's last lines (tokens hidden), or the files it changed. */
+  detail: string[];
+}
+
+export type ChecksOutcome = { ok: true; runs: CheckRun[]; installs?: InstallRun[] } | { ok: false; reason: string; runs: CheckRun[]; installs?: InstallRun[] };
 
 /**
  * Git settings that change what status and ls-files report about modified or
@@ -364,6 +401,65 @@ try {
 }
 `;
 
+/**
+ * The dependency install's plan for the checkout it runs in (the current
+ * folder, just verified as the pin, so its package.json and lockfile are the
+ * commit's), as one line: `skip <why>` without a package.json or lockfile;
+ * else `<skip|run> <why> <key> <manager> <lockfile> <command>`. The manager
+ * comes from the lockfile (package.json's packageManager picks among
+ * several), its version from packageManager through corepack when the
+ * sandbox has it, and yarn's flag from its major version (packageManager, or
+ * a berry lockfile's __metadata). The key hashes the lockfile's bytes with
+ * the packageManager and the command; the record of the last install that
+ * passed here holds it, in the sandbox user's state folder (never in the
+ * checkout), one file per checkout. frozen skips when the record matches
+ * and node_modules (or yarn's .pnp.cjs) is there; always never skips. A run
+ * forgets the record first, so only an install that passed records one
+ * (`record <state> <key> <command>`).
+ */
+const DEPS = String.raw`
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const recordFile = (state) => path.join(state, sha(fs.realpathSync(".")).slice(0, 40) + ".json");
+const say = (...fields) => { process.stdout.write(fields.join(" ") + "\n"); process.exit(0); };
+const [action, ...args] = process.argv.slice(1);
+if (action === "record") {
+  const [state, key, ...command] = args;
+  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(recordFile(state), JSON.stringify({ key, checkout: fs.realpathSync("."), command: command.join(" "), at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+  process.exit(0);
+}
+const [mode, state, corepack] = args;
+const isFile = (file) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+if (!isFile("package.json")) say("skip", "nopackage");
+let manifest = null;
+try { manifest = JSON.parse(fs.readFileSync("package.json", "utf8")); } catch {}
+if (manifest === null || typeof manifest !== "object") say("skip", "badpackage");
+const declared = typeof manifest.packageManager === "string" ? manifest.packageManager.trim() : "";
+const pinned = /^(npm|pnpm|yarn|bun)@(\d+)/.exec(declared);
+const LOCKFILES = [["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["package-lock.json", "npm"], ["npm-shrinkwrap.json", "npm"]];
+const present = LOCKFILES.filter(([file]) => isFile(file));
+if (present.length === 0) say("skip", "nolockfile");
+const [lockfile, manager] = present.find(([, name]) => pinned !== null && name === pinned[1]) || present[0];
+const bytes = fs.readFileSync(lockfile);
+const berry = () => (pinned !== null && pinned[1] === "yarn" ? Number(pinned[2]) >= 2 : /^__metadata:/m.test(bytes.toString("utf8")));
+const flags = manager === "npm" ? "ci" : manager === "yarn" ? (berry() ? "install --immutable" : "install --frozen-lockfile") : "install --frozen-lockfile";
+const viaCorepack = corepack === "1" && pinned !== null && pinned[1] === manager && manager !== "bun";
+const command = (viaCorepack ? "corepack " : "") + manager + " " + flags;
+const key = sha(JSON.stringify([lockfile, sha(bytes), declared, command]));
+let file = null;
+let recorded = null;
+try { file = recordFile(state); recorded = JSON.parse(fs.readFileSync(file, "utf8")).key; } catch {}
+const installed = ["node_modules", ".pnp.cjs", ".pnp.js"].some((name) => fs.existsSync(name));
+const why = mode === "always" ? "always" : !installed ? "nomodules" : recorded === null ? "norecord" : recorded !== key ? "changed" : null;
+if (why === null) say("skip", "unchanged", key, manager, lockfile, command);
+// Only an install that passes records one: until then, none (a record that can't be removed refuses the run).
+if (file !== null) fs.rmSync(file, { force: true });
+say("run", why, key, manager, lockfile, command);
+`;
+
 /** The project's own checks as the run takes them (null: none); throws on one it can't run as given. */
 function ownChecks(checks: readonly ProjectCheck[] | null): readonly ProjectCheck[] | null {
   if (checks === null || checks.length === 0) return null;
@@ -403,9 +499,13 @@ export function checksPerRepo(targets: readonly CheckTarget[], checks: readonly 
  * manifest's bytes that check just hashed (written to the run's own folder,
  * hashed again with git hash-object against the pin's tree entry), or none
  * when neither the pin's verified tree nor its base's has a package.json;
- * each one after the same checks; then those checks again.
+ * each one after the same checks; then those checks again. A repo that runs
+ * checks installs its dependencies first (`install`, DEPS), once the
+ * checkout is verified, and stops the run when that fails or changes the
+ * checkout.
  */
-export function checksScript(targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null = null): string {
+export function checksScript(targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null = null, install: DependencyInstall = DEFAULT_DEPENDENCY_INSTALL): string {
+  if (!DEPENDENCY_INSTALL_MODES.includes(install)) throw new Error(`"${install}" isn't a dependency install setting (${DEPENDENCY_INSTALL_MODES.join(", ")}).`);
   const perRepo = checksPerRepo(targets, checks);
   // Reads a manifest on stdin; prints the names among argv it defines as a non-empty script string.
   const required = `node -e 'let t="";process.stdin.on("data",(c)=>t+=c).on("end",()=>{const s=(JSON.parse(t).scripts)||{};process.stdout.write(process.argv.slice(1).filter((n)=>typeof s[n]==="string"&&s[n].trim()).join(" "))})'`;
@@ -432,6 +532,7 @@ else
   REQUIRED=$(${required} ${AUTO_CHECKS.join(" ")} <"$MANIFEST") || fail ${index} badpackage
   rm -f "$MANIFEST"
   echo "BOAT_CHECK_REQUIRED ${index} $REQUIRED"
+  deps ${index}
   for NAME in ${AUTO_CHECKS.join(" ")}; do
     case " $REQUIRED " in
       *" $NAME "*)
@@ -448,6 +549,7 @@ fi`;
   /** The project's own checks for this repo, as the owner set them: all of them, in order, whatever the checkout holds. */
   const projectChecks = (index: number, list: readonly ProjectCheck[]) => `# The project's own checks for this repo, set by the owner: every one, in order, each after the same checks; the checkout never picks.
 echo "BOAT_CHECK_REQUIRED ${index} ${list.map(({ name }) => name).join(" ")}"
+${install === "off" ? "" : "# The dependency install reads the pin's package.json and lockfile: the checkout is verified first.\npinned\n"}deps ${index}
 ${list
   .map(
     ({ name, command }) => `pinned
@@ -471,6 +573,46 @@ VERIFY=${shellQuote(VERIFY)}
 command -v node >/dev/null 2>&1 || fail - nonode
 LIMIT=""
 command -v timeout >/dev/null 2>&1 && LIMIT="timeout ${CHECK_LIMIT_SECONDS}"
+# The dependency install before each repo's checks: frozen, always or off (the project's), with a limit of its own.
+DEPS=${shellQuote(DEPS)}
+INSTALL=${shellQuote(install)}
+ILIMIT=""
+command -v timeout >/dev/null 2>&1 && ILIMIT="timeout ${INSTALL_LIMIT_SECONDS}"
+COREPACK=0
+command -v corepack >/dev/null 2>&1 && COREPACK=1
+# Where the record of each checkout's last install that passed is kept: the sandbox user's state, never a checkout.
+DEPS_STATE="\${XDG_STATE_HOME:-\${HOME:-/tmp}/.local/state}/harbormaster/installs"
+# In this checkout, verified as the pin just before: DEPS's plan, then the install with its lockfile frozen. A failing
+# install stops the run (BOAT_INSTALL_DONE with its code, and its last lines), and so does one that changed the
+# checkout: no tracked file changed, and nothing new that git doesn't ignore, or the ship would test another tree.
+deps() {
+  if [ "$INSTALL" = off ]; then echo "BOAT_INSTALL $1 skip off"; return 0; fi
+  PLAN=$(node -e "$DEPS" plan "$INSTALL" "$DEPS_STATE" "$COREPACK" 2>"$ILOG") || fail "$1" depsplan "$(tail -n 1 "$ILOG")"
+  IACT="" IWHY="" IKEY="" IPM="" ILOCK="" ICMD=""
+  read -r IACT IWHY IKEY IPM ILOCK ICMD <<<"$PLAN"
+  if [ "$IACT" != run ]; then echo "BOAT_INSTALL $1 skip \${IWHY:-unknown}\${ICMD:+ $ICMD}"; return 0; fi
+  echo "BOAT_INSTALL $1 run $IWHY $ICMD"
+  IENV="COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+  [ "$IPM" = pnpm ] && IENV="$IENV npm_config_confirm_modules_purge=false"
+  START=$SECONDS
+  $ILIMIT env $IENV $ICMD </dev/null >"$ILOG" 2>&1
+  CODE=$?
+  echo "BOAT_INSTALL_DONE $1 $CODE $((SECONDS - START))"
+  if [ "$CODE" != 0 ]; then
+    tail -n 20 "$ILOG" | cut -c 1-300 | sed "s/^/BOAT_INSTALL_OUT $1 /"
+    exit 3
+  fi
+  rm -f "$IDX" "$IDX.lock"
+  OUT=$(G read-tree "$PIN" 2>&1) || fail "$1" index "$OUT"
+  CHANGED=$(G status --porcelain --untracked-files=normal 2>&1) || fail "$1" dirty "$CHANGED"
+  rm -f "$IDX"
+  if [ -n "$CHANGED" ]; then
+    echo "BOAT_INSTALL_CHANGED $1"
+    printf '%s\\n' "$CHANGED" | head -n 5 | cut -c 1-300 | sed "s/^/BOAT_INSTALL_OUT $1 /"
+    exit 3
+  fi
+  node -e "$DEPS" record "$DEPS_STATE" "$IKEY" $ICMD >/dev/null 2>&1 || echo "BOAT_INSTALL_UNRECORDED $1"
+}
 # The run's own folder (the checks' log, the fresh index), removed on every exit.
 TMP=""
 trap 'rm -rf "$TMP"' EXIT
@@ -480,6 +622,7 @@ LOG="$TMP/log"
 IDX="$TMP/index"
 MANIFEST="$TMP/manifest"
 ABSENT="$TMP/no-manifest"
+ILOG="$TMP/install"
 ${targets
   .map(
     (target, index) => `T=${shellQuote(target.path)}
@@ -538,10 +681,112 @@ const ERRORS: Record<string, string> = {
   nobase: "the approved commit has no package.json, and the plugin doesn't know the base it lands on, so it can't tell whether the commit removed it",
   base: "the plugin couldn't read the base the approved commit lands on (its commit and root tree must match their IDs), so it can't tell whether the commit removed package.json",
   badpackage: "the approved commit's package.json can't be read",
+  depsplan: "the plugin couldn't work out the dependency install from the approved commit's package.json and lockfile",
+};
+
+/** Why an install ran or was skipped, as the run's DEPS said it. */
+export const INSTALL_WHY: Record<string, string> = {
+  off: "off for this project",
+  nopackage: "no package.json",
+  badpackage: "package.json can't be read",
+  nolockfile: "no lockfile",
+  unchanged: "lockfile unchanged since the last install",
+  always: "set to always",
+  nomodules: "no node_modules",
+  norecord: "no record of an earlier install",
+  changed: "lockfile changed",
 };
 
 /**
- * What the run showed, and whether the ship may go on, repo by repo. Where
+ * Hides what looks like a credential in a line of an install's output: a
+ * password in a link, an `_authToken=` or `token:` value, a Bearer or Basic
+ * header, and npm, GitHub, GitLab and Slack tokens.
+ */
+export function redactSecrets(line: string): string {
+  return line
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
+    .replace(/(_authToken|_auth|_password|authorization|password|passwd|secret|token|api[_-]?key)(["']?\s*[=:]\s*["']?)[^\s"',;]+/gi, "$1$2***")
+    .replace(/\b(npm_|gh[pousr]_|github_pat_|glpat-|xox[abpr]-)[A-Za-z0-9_-]{6,}/g, "$1***");
+}
+
+/** A failing install's cause, from its exit code and last lines: the lockfile, the registry, the network, or its last line. */
+function installCause(run: InstallRun): string {
+  const text = run.detail.join("\n");
+  const bin = run.command?.split(" ").find((word) => word !== "corepack") ?? "the package manager";
+  if (run.exitCode === null) return "it didn't finish";
+  if (run.exitCode === 124) return `it timed out after ${INSTALL_LIMIT_SECONDS / 60} minutes`;
+  if (run.exitCode === 127) return `${bin} isn't installed in the sandbox`;
+  if (/ERR_PNPM_OUTDATED_LOCKFILE|ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|not up to date with|are in sync|lockfile needs to be updated|would have been modified by this install|lockfile had changes, but lockfile is frozen|Missing: .* from lock file|Invalid: lock file/i.test(text))
+    return "lockfile is out of date with package.json";
+  if (/\bE40[13]\b|ERR_PNPM_FETCH_40[13]|\b40[13] (Unauthorized|Forbidden)\b|authentication (token|required)|Unable to authenticate/i.test(text)) return "the registry refused access (check the sandbox's registry login)";
+  if (/\bE404\b|ERR_PNPM_FETCH_404|\b404 Not Found\b|ERR_PNPM_NO_MATCHING_VERSION|No matching version/i.test(text)) return "a package or version wasn't found in the registry";
+  if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENETUNREACH|socket hang up|getaddrinfo|ERR_PNPM_META_FETCH_FAIL|network (error|request|connection)/i.test(text))
+    return "the registry couldn't be reached (network error)";
+  const last = [...run.detail].reverse().find((line) => !/complete log of this run|^\s*(npm (ERR|error)!?)?\s*$/i.test(line));
+  const said = last?.replace(/^npm (ERR!|error)\s*/i, "").trim();
+  return said ? `exited ${run.exitCode}: ${said.slice(0, 200)}` : `exited ${run.exitCode}`;
+}
+
+/** The ship's refusal for an install that failed or changed the checkout (`several`: name the repo). */
+function installRefusal(run: InstallRun, several: boolean): string {
+  const where = several ? ` in ${run.repo ?? run.path}` : "";
+  if (run.state === "changed")
+    return `the dependency install (${run.command})${where} changed the checkout (${run.detail.slice(0, 3).join(", ") || "files"}), so the plugin won't ship a tree other than the reviewed commit`;
+  return `dependency install failed (${run.command})${where}: ${installCause(run)}`;
+}
+
+/** Each repo's install, as the run reported it (the first report per repo counts). */
+export function parseInstalls(stdout: string, targets: readonly CheckTarget[]): InstallRun[] {
+  const installs: InstallRun[] = [];
+  for (const [index, target] of targets.entries()) {
+    const said = new RegExp(`^BOAT_INSTALL ${index} (skip|run) (\\w+)(?: (.+))?$`, "m").exec(stdout);
+    if (!said) continue;
+    const base = { path: target.path, repo: target.repo?.trim() || null, why: said[2]!, command: said[3]?.trim() || null };
+    if (said[1] === "skip") {
+      installs.push({ ...base, state: "skipped", seconds: null, exitCode: null, detail: [] });
+      continue;
+    }
+    const done = new RegExp(`^BOAT_INSTALL_DONE ${index} (\\d+) (\\d+)$`, "m").exec(stdout);
+    const detail = [...stdout.matchAll(new RegExp(`^BOAT_INSTALL_OUT ${index} (.*)$`, "gm"))].map((line) => redactSecrets(line[1]!.trim()).slice(0, 300)).filter(Boolean);
+    const exitCode = done ? Number(done[1]) : null;
+    const changed = new RegExp(`^BOAT_INSTALL_CHANGED ${index}$`, "m").test(stdout);
+    installs.push({
+      ...base,
+      state: exitCode !== 0 ? "failed" : changed ? "changed" : "ran",
+      seconds: done ? Number(done[2]) : null,
+      exitCode,
+      detail: detail.slice(-(changed && exitCode === 0 ? 5 : 20)),
+    });
+  }
+  return installs;
+}
+
+/** An install as the owner reads it: "ran pnpm install --frozen-lockfile (lockfile changed) in 12 s", "skipped (no lockfile)". */
+export function installText(run: InstallRun): string {
+  const why = INSTALL_WHY[run.why] ?? run.why;
+  if (run.state === "skipped") return `skipped (${why})${run.command ? `: ${run.command}` : ""}`;
+  if (run.state === "ran") return `ran ${run.command} (${why}) in ${run.seconds ?? 0} s`;
+  if (run.state === "changed") return `ran ${run.command} (${why}) in ${run.seconds ?? 0} s, but it changed the checkout: ${run.detail.slice(0, 3).join(", ")}`;
+  return `failed: ${run.command} (${why})${run.seconds !== null ? ` after ${run.seconds} s` : ""}: ${installCause(run)}`;
+}
+
+/**
+ * What the run showed, and whether the ship may go on, repo by repo: first,
+ * each repo's dependency install (installs, parseInstalls) passed or wasn't
+ * needed; one that failed or changed the checkout refuses with that reason,
+ * never as a failing check. Then the checks (parseRuns).
+ */
+export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null, checks: readonly ProjectCheck[] | null = null): ChecksOutcome {
+  const installs = parseInstalls(stdout, targets);
+  const outcome = parseRuns(stdout, targets, exitCode, checks);
+  const broken = installs.find((run) => run.state === "failed" || run.state === "changed");
+  if (broken) return { ok: false, reason: installRefusal(broken, targets.length > 1), runs: outcome.runs, installs };
+  return { ...outcome, installs };
+}
+
+/**
+ * The checks the run showed, and whether the ship may go on, repo by repo. Where
  * the project's own checks run (`checks`, as checksScript ran them, through
  * checksPerRepo): every one of them ran there and passed. Elsewhere: every
  * check the pinned manifest requires ran and passed (tests are always
@@ -550,7 +795,7 @@ const ERRORS: Record<string, string> = {
  * checks defined"). Each repo says which of these it is exactly once, and at
  * least one repo ran checks.
  */
-export function parseChecks(stdout: string, targets: readonly CheckTarget[], exitCode: number | null, checks: readonly ProjectCheck[] | null = null): ChecksOutcome {
+function parseRuns(stdout: string, targets: readonly CheckTarget[], exitCode: number | null, checks: readonly ProjectCheck[] | null): ChecksOutcome {
   let perRepo: (readonly ProjectCheck[] | null)[];
   try {
     perRepo = checksPerRepo(targets, checks);
@@ -631,12 +876,19 @@ export function parseChecks(stdout: string, targets: readonly CheckTarget[], exi
 /** What the run records for a repo with no checks: "no checks defined for <repo>". */
 export const noChecksText = (run: Pick<CheckRun, "name">) => `no checks defined for ${run.name}`;
 
-/** For the audit: one line per check, the repo named only when there are several; one line for each repo with no checks defined. */
-export function checkStates(runs: readonly CheckRun[]): { name: string; state: string }[] {
-  const several = new Set(runs.map((run) => run.path)).size > 1;
-  return runs.map((run) =>
+/**
+ * For the audit: each repo's dependency install first (`installs`), then one
+ * line per check, the repo named only when there are several; one line for
+ * each repo with no checks defined.
+ */
+export function checkStates(runs: readonly CheckRun[], installs: readonly InstallRun[] = []): { name: string; state: string }[] {
+  const several = new Set([...runs, ...installs].map((run) => run.path)).size > 1;
+  return [
+    ...installs.map((run) => ({ name: several ? `${run.path.split("/").at(-1)}:dependency install` : "dependency install", state: installText(run) })),
+    ...runs.map((run) =>
     run.state === "nochecks"
       ? { name: run.name.split("/").at(-1)!, state: noChecksText(run) }
       : { name: several ? `${run.path.split("/").at(-1)}:${run.name}` : run.name, state: run.state === "none" ? "none" : `${run.state} (exit ${run.exitCode})` },
-  );
+    ),
+  ];
 }

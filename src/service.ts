@@ -42,7 +42,7 @@ import {
 import { providerRegistry, type ProviderRegistry, type ProviderSource } from "./providers/registry.ts";
 import { shellQuote } from "./providers/shell.ts";
 import { SANDBOX_REPOS, type RepoSteps } from "./sandbox-repos.ts";
-import { checksScript, checksTimeoutMs, parseChecks as parseCheckRun, type CheckTarget, type ChecksOutcome, type ProjectCheck } from "./auto-checks.ts";
+import { checksScript, checksTimeoutMs, DEFAULT_DEPENDENCY_INSTALL, installText, parseChecks as parseCheckRun, type CheckTarget, type ChecksOutcome, type DependencyInstall, type ProjectCheck } from "./auto-checks.ts";
 import { checkPreview, previewLink, previewView, type PreviewView } from "./previews.ts";
 import { KEEP_LIMIT_MS, describeWork, hasWork } from "./activity.ts";
 import { aiProxyPrice, type AiProxyState } from "./providers/boat/api.ts";
@@ -5746,15 +5746,24 @@ export class BoatService {
    * task's sandbox at the pinned commits: never an agent's report of them.
    * `checks`: the project's own, as the owner set them and the approval
    * covers; null runs the approved commit's package.json scripts.
+   * `install`: the project's dependency install before them (frozen by
+   * default); each repo's goes into the task's history.
    */
-  async runChecks(task: Task, targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null, signal?: AbortSignal): Promise<ChecksOutcome> {
+  async runChecks(task: Task, targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null, signal?: AbortSignal, install: DependencyInstall = DEFAULT_DEPENDENCY_INSTALL): Promise<ChecksOutcome> {
     if (task.sandboxId === null || targets.length === 0) return { ok: false, reason: "the task has no checkout to run the checks in", runs: [] };
+    let outcome: ChecksOutcome;
     try {
-      const result = await this.sandboxProvider(task).exec(task.sandboxId, checksScript(targets, checks), { timeoutMs: checksTimeoutMs(checks), signal });
-      return parseCheckRun(result.stdout, targets, result.exitCode, checks);
+      const result = await this.sandboxProvider(task).exec(task.sandboxId, checksScript(targets, checks, install), { timeoutMs: checksTimeoutMs(checks, install), signal });
+      outcome = parseCheckRun(result.stdout, targets, result.exitCode, checks);
     } catch (error) {
       return { ok: false, reason: `the checks couldn't run in the sandbox (${errorText(error)})`, runs: [] };
     }
+    for (const run of outcome.installs ?? []) {
+      const text = `Dependency install before the ship's checks in ${run.repo ?? run.path}: ${installText(run)}`;
+      this.store.addEvent(task.id, "dependency-install", text);
+      this.hooks.log.info(`${task.id}: ${text}`);
+    }
+    return outcome;
   }
 
   /**
