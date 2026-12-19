@@ -2,21 +2,25 @@
 
 ## Unreleased
 
-- **A second repo the task didn't touch no longer stops an automatic
-  ship.** Auto-ship, and a ship the owner OK'd in the chief's chat, refused
-  with "master moved since review" when any checkout in the task's sandbox
-  had a newer base than the review saw, even a second repo the task never
-  changed whose main moves daily through a release commit. Each refusal
-  cost a rebase and a new review. Now a moved base refuses only in the
-  task's own repo and in repos the task changed: commits on top of their
-  base, or uncommitted or untracked files right before the push. A repo
-  whose state the plugin can't read counts as changed. An untouched repo
-  pushes nothing (its push step checks it's still at the reviewed commit),
-  and the ship's entry in Delivery says what moved. Refusals name the repo
-  and its branch: "acme/docs main moved since review t_… (reviewed on
-  1a2b3c4, now 5d6e7f8)". A project can't mark a repo as a build input of
-  another yet, so an untouched build input moving doesn't refuse (a
-  follow-up).
+- **A second repo the task didn't touch no longer stops a ship.** Ships
+  refused when any checkout in the task's sandbox had a newer base than the
+  review or the owner's OK saw, even a second repo the task never changed
+  whose main moves daily through a release commit: "master moved since
+  review" (auto-ship, an OK in the chief's chat), or "main moved past the
+  approved commit" (a Team grant, the owner's OK in the task's chat). Each
+  refusal cost a rebase and a new review. Now every one of those ships
+  reads each checkout right before the push. A repo the task touched
+  (commits on top of its base, or uncommitted or untracked files) still
+  refuses when its base moved, and so does the task's own repo; a repo
+  whose state the plugin can't read counts as touched. An untouched repo
+  pushes nothing, wherever its base is (one that was already behind its
+  base at review included): its push step only checks it's still at the
+  approved commit and already on its base. The ship's entry in Delivery
+  says what moved (for a ship with the owner's OK, Your move's row and a
+  Team ask's receipt too). Refusals name the repo and its branch:
+  "acme/docs main moved since review t_… (reviewed on 1a2b3c4, now
+  5d6e7f8)". A project can't mark a repo as a build input of another yet,
+  so an untouched build input moving doesn't refuse (a follow-up).
 - **A waiting request that started another way never starts a second
   task.** A request queued for usage still fired later, after the owner had
   OK'd starting it on the other agent and the lead dispatched it again:

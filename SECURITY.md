@@ -243,14 +243,17 @@ base branch.
 
 **A second repo the task didn't touch.** A task can have checkouts of
 other repos of its project that it never changes. One of their bases moving
-since the review (an automated release commit, say) doesn't stop the ship:
-such a repo pushes nothing, and the push checks that its HEAD is still the
-reviewed commit and already on its base. The ship's entry in Delivery says
-what moved. A repo counts as untouched only when, right before the push,
-the plugin reads that it has no commits on top of its base (at the review
-and now) and no uncommitted or untracked files; when it can't tell, it
-counts as changed and its moved base refuses, as a moved base always does
-in the task's own repo. A refusal names the repo ("acme/docs main moved
+since the review (an automated release commit, say) doesn't stop the ship,
+nor does a base the checkout was already behind: such a repo pushes
+nothing, and the push checks that its HEAD is still the approved commit
+and already on its base. This holds for every ship with an approved head:
+auto-ship, your OK in the chief's chat, a Team grant and your OK in the
+task's chat. The ship's entry in Delivery (and Your move, and a grant's
+receipt) says what moved. A repo counts as untouched only when, right
+before the push, the plugin reads that it has no commits on top of its
+base (when approved and now) and no uncommitted or untracked files; when
+it can't tell, it counts as changed and its moved base refuses, as a moved
+base always does in the task's own repo. A refusal names the repo ("acme/docs main moved
 since review …"), from the task's record, never from the checkout's remote
 URL. If the code you ship builds against such a repo, its base moving isn't
 caught yet: the plugin can't be told that one repo is a build input of
@@ -361,7 +364,8 @@ happen.
 The push sends exactly the approved commit, never a rebased one: the
 sandbox pushes it only if the base hasn't moved past it, else it refuses
 and pushes nothing. A ship under your explicit OK in the chat or a Team
-grant is pinned the same way, to the head it was approved at.
+grant is pinned the same way, to the head it was approved at. A second
+repo the task didn't touch pushes nothing (above).
 
 Only you turn it on, and only by saying so in your own message in that
 project's orchestrator chat ("Turn on auto-ship") or, with Team on, in the

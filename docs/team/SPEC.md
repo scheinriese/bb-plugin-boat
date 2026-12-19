@@ -1583,13 +1583,14 @@ orchestrator chat:
   task's own repo, and in every other repo the task changed: commits on top
   of its base (when reviewed, or now), or uncommitted or untracked files
   now (the read runs `git status --porcelain --untracked-files=all` with no
-  fsmonitor hook; `headCheck`). A repo whose state can't be read (no
-  status, or two answers for it) counts as changed. A repo the task didn't
-  touch pushes nothing, so its base moving (an automated release commit,
-  say) doesn't refuse: its push is pinned as untouched (below), and the
-  ship's audit entry says so ("acme/docs main moved since review t_…
-  (reviewed on …, now …); the task didn't change acme/docs, so it didn't
-  block the ship"). Each refusal names the repo and its branch, as
+  fsmonitor hook; `headCheck`, `leftUntouched`). A repo whose state can't
+  be read (no status, or two answers for it) counts as changed. A repo the
+  task didn't touch pushes nothing, so its base moving (an automated
+  release commit, say) doesn't refuse, nor does a base it was already
+  behind when reviewed: its push is pinned as untouched (below), and when
+  its base moved the ship's audit entry says so ("acme/docs main moved
+  since review t_… (reviewed on …, now …); the task didn't change
+  acme/docs, so it didn't block the ship"). Each refusal names the repo and its branch, as
   owner/name from the task's record (never a remote URL, which can carry a
   token), else the checkout's folder: "acme/docs main moved since review
   t_… (reviewed on …, now …)". After a rebase or new commits, a new
@@ -1813,10 +1814,10 @@ orchestrator chat:
   reviewed base, and that base is an ancestor of the commit. It never
   rebases: it pushes the literal commit (`<sha>:refs/heads/<base>`, a
   fast-forward, never forced), else reports `moved` or `diverged` and
-  pushes nothing. An untouched repo whose base moved (above) is pinned as
-  `untouched`: HEAD must still be the reviewed commit and already on the
-  fetched base, wherever that moved, and nothing is pushed there; anything
-  else reports `moved`, and nothing is pushed in any repo. A merge re-reads the pull request inside the merge's own
+  pushes nothing. An untouched repo (above) is pinned as `untouched`: HEAD
+  must still be the reviewed commit and already on the fetched base,
+  wherever that is, and nothing is pushed there; anything else reports
+  `moved`, and nothing is pushed in any repo. A merge re-reads the pull request inside the merge's own
   guard and refuses if its head changed.
 - Each refusal names what failed and what to do ("request a new review at
   the new head", "the checks the plugin ran failed: test exited 1",
@@ -1958,7 +1959,16 @@ needs that explicit OK too, never just any message. That OK is
 bound to the heads the plugin read when it checked, and the push is pinned
 to them (base not pinned: the ancestry check still applies). A confirmed Team grant
 also counts; its use is spent on the approved head, and the push is pinned
-to that head too. Outside auto projects the chat check stays as it was.
+to that head too. Right before either push (and, for a grant, before and
+after its hold) the plugin fetches and reads every checkout with its tree
+(`approvedCheck`): a repo the task left untouched (the same rule as
+auto-ship's, §5.12) is pinned as `untouched` and pushes nothing, wherever
+its base is, and when its base moved the ship's entry, Your move's row and
+the grant's receipt say so. A repo it touched (the task's own always
+counts) whose fetched base isn't an ancestor of its approved commit
+refuses there, naming the repo ("acme/docs main moved past the approved
+commit …"), before anything is spent; the push's own ancestry check stays.
+Outside auto projects the chat check stays as it was.
 
 **Kill switches.** Per project **Pause** and **Turn off** in Delivery, and
 **Pause all auto-ships**, in Delivery and through Your move's "Auto-ship
