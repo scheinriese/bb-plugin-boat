@@ -376,6 +376,122 @@ test("the ship says when it refused before any push (exit 4, said before its fir
   assert.equal(git(web.origin, "rev-parse", "main"), approved);
 });
 
+/** An executable script at `path` (a hook, or a program a checkout's config names). */
+function program(path: string, body: string) {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+}
+
+test("every git call in the ship script and the heads read runs with hooks off: plain git, shadowed once", () => {
+  const pins = [
+    { path: "/tmp/web", baseBranch: "main", expect: { head: "a".repeat(40), base: null } },
+    { path: "/tmp/docs", baseBranch: "main", expect: { head: "b".repeat(40), base: null, untouched: true as const } },
+    { path: "/tmp/api", baseBranch: "main" },
+  ];
+  for (const script of [shipScript(pins), headsScript(pins, { fetch: true, tree: true }), headsScript(pins)]) {
+    assert.equal(script.match(/command git/g)?.length, 1);
+    assert.match(script, /^git\(\) \{ command git -c core\.hooksPath=\/dev\/null -c core\.fsmonitor=false /m);
+    assert.doesNotMatch(script, /\/git\b|\benv git\b|\bexec git\b|\\git\b/);
+  }
+  // Nothing that runs a diff driver or a textconv.
+  assert.match(shipScript(pins), /git -c core\.quotePath=false diff --no-ext-diff --no-textconv --name-only/);
+});
+
+test("review repro: a hook in a second checkout that edits a file during the fetch never runs; an edit by something git still runs there is caught right before the push, and nothing ships", () => {
+  const web = repos();
+  const docs = repos();
+  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
+  const webBase = git(web.worker, "rev-parse", "origin/main");
+  const docsHead = git(docs.worker, "rev-parse", "HEAD");
+  // acme/docs's main moves on after the approval; the task never touched acme/docs.
+  commit(docs.base, "CHANGELOG.md", "release\n", "Release");
+  git(docs.base, "push", "--quiet", "origin", "HEAD:main");
+  const ran = join(docs.worker, "..", "hook-ran");
+  const edit = `echo "$0" >> '${ran}'; echo edited > '${join(docs.worker, "README.md")}'`;
+  for (const hook of ["reference-transaction", "post-checkout", "post-index-change", "pre-push"]) program(join(docs.worker, ".git", "hooks", hook), edit);
+  for (const hook of ["reference-transaction", "post-checkout", "post-index-change"]) program(join(web.worker, ".git", "hooks", hook), edit);
+  const pins = [
+    { path: web.worker, baseBranch: "main", expect: { head: approved, base: null } },
+    { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null, untouched: true as const } },
+  ];
+  // The heads read's fetch runs no hook either.
+  const targets = pins.map(({ path, baseBranch }) => ({ path, baseBranch }));
+  const read = spawnSync("bash", ["-c", headsScript(targets, { fetch: true, tree: true })], { env: ENV, encoding: "utf8" });
+  assert.equal(parseHeads(read.stdout, targets)?.[1]?.dirty, false, read.stderr);
+  assert.equal(existsSync(ran), false, "no hook ran in the heads read");
+  // A program acme/docs's own config has git run during the fetch (its upload-pack), editing a file: git still runs
+  // that, so the check right before the push catches it and nothing ships anywhere.
+  const uploadPack = join(docs.worker, "..", "upload-pack");
+  program(uploadPack, `echo edited > '${join(docs.worker, "README.md")}'\nexec git-upload-pack "$@"`);
+  git(docs.worker, "config", "remote.origin.uploadpack", uploadPack);
+  const caught = spawnSync("bash", ["-c", shipScript(pins)], { env: ENV, encoding: "utf8" });
+  const parsed = parseShipOutput(caught.stdout, pins);
+  assert.deepEqual([parsed.failure?.reason, parsed.failure?.target?.path, parsed.shipped.length], ["dirty", docs.worker, 0], caught.stdout);
+  assert.match(parsed.failure?.detail.join("\n") ?? "", /M README\.md/);
+  assert.equal(git(web.origin, "rev-parse", "main"), webBase, "nothing pushed");
+  // A program of the checkout's own may have run: never "before any push".
+  assert.equal(caught.status, 3);
+  assert.doesNotMatch(caught.stdout, /BOAT_SHIP_BEFORE_PUSH/);
+  git(docs.worker, "config", "--unset", "remote.origin.uploadpack");
+  // (Undone with hooks off: the planted post-checkout hook would edit it again.)
+  git(docs.worker, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--", "README.md");
+  // With only the hooks there: they never run (no edit, nothing written), acme/docs stays untouched and acme/web lands.
+  const out = run(shipScript(pins));
+  assert.deepEqual(parseShipOutput(out, pins).shipped.map((entry) => entry.path), [web.worker], out);
+  assert.equal(git(web.origin, "rev-parse", "main"), approved);
+  assert.equal(existsSync(ran), false, "no hook ran in the ship");
+  assert.equal(readFileSync(join(docs.worker, "README.md"), "utf8"), "one\n");
+});
+
+test("review repro: a hook that pushes during the ship's checks never runs, so a refusal there is before any push; a program the checkout's own config has git run means it may have pushed", async () => {
+  const web = repos();
+  const docs = repos();
+  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
+  const webBase = git(web.worker, "rev-parse", "origin/main");
+  const docsHead = git(docs.worker, "rev-parse", "HEAD");
+  const pins = [
+    { path: web.worker, baseBranch: "main", expect: { head: approved, base: null } },
+    { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null, untouched: true as const } },
+  ];
+  const local = { exec: async (_id: string, script: string) => { const result = spawnSync("bash", ["-c", script], { env: ENV, encoding: "utf8" }); return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr }; } } as unknown as RepoProvider;
+  const refusal = async () => {
+    try {
+      await ship(local, "sb_1", pins);
+    } catch (error) {
+      return error as Error & { code?: string; beforePush?: boolean };
+    }
+    assert.fail("it shipped");
+  };
+  // acme/web's hooks push the approved commit during the fetch; acme/docs then refuses (a file the task left there).
+  const pushed = join(web.worker, "..", "hook-pushed");
+  const push = `echo "$0" >> '${pushed}'; git -C '${web.worker}' push --quiet --no-verify origin '${approved}:refs/heads/main' >/dev/null 2>&1; exit 0`;
+  for (const hook of ["reference-transaction", "post-checkout", "post-index-change"]) program(join(web.worker, ".git", "hooks", hook), push);
+  writeFileSync(join(docs.worker, "notes.txt"), "draft\n");
+  const refused = await refusal();
+  assert.deepEqual([refused.code, refused.beforePush, refusedBeforePush(refused)], ["ship_dirty", true, true]);
+  assert.equal(existsSync(pushed), false, "no hook ran");
+  assert.equal(git(web.origin, "rev-parse", "main"), webBase, "the remote is unchanged");
+  // The same push from a program acme/web's own config has git run during the fetch (its upload-pack): it did push,
+  // and the refusal after it never counts as before any push (a Team grant's use stays spent). (The hooks go first:
+  // git runs upload-pack without the ship's settings, so its own push would run them, and they'd push again.)
+  for (const hook of ["reference-transaction", "post-checkout", "post-index-change"]) rmSync(join(web.worker, ".git", "hooks", hook));
+  const uploadPack = join(web.worker, "..", "upload-pack");
+  program(uploadPack, `${push.replace("; exit 0", "")}\nexec git-upload-pack "$@"`);
+  git(web.worker, "config", "remote.origin.uploadpack", uploadPack);
+  const ambiguous = await refusal();
+  assert.deepEqual([ambiguous.code, ambiguous.beforePush, refusedBeforePush(ambiguous)], ["ship_dirty", false, false]);
+  assert.equal(git(web.origin, "rev-parse", "main"), approved, "it pushed before the refusal");
+  // Other programs of a checkout's own, or a submodule: never "before any push" either.
+  git(web.worker, "config", "--unset", "remote.origin.uploadpack");
+  git(web.origin, "update-ref", "refs/heads/main", webBase);
+  for (const [key, value] of [["credential.helper", "!true"], ["credential.https://github.com.helper", "!true"], ["filter.x.clean", "cat"], ["core.sshCommand", "ssh"], ["url.https://example.com/.insteadOf", "gh:"]]) {
+    git(web.worker, "config", key, value);
+    const error = await refusal();
+    assert.deepEqual([error.code, error.beforePush], ["ship_dirty", false], key);
+    git(web.worker, "config", "--unset", key);
+  }
+  assert.equal((await refusal()).beforePush, true, "the checkout's config is back to plain");
+});
+
 /** A checkout with a package.json of these scripts, committed. */
 function project(scripts: Record<string, string> | null, files: Record<string, string> = {}) {
   const { worker } = repos();
