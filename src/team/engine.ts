@@ -1816,6 +1816,33 @@ export class TeamEngine {
       return this.putAsk(a, { after: { ...a.after, failure: { at, reason } } });
     });
   }
+  /**
+   * Give back the one use a ship spent when the ship certainly pushed
+   * nothing: the sandbox's last check refused before its first push, and
+   * said so (src/sandbox-repos.ts ship's `beforePush`). `spent`: the grant's
+   * and its ask's revisions right after useGrant. Only while both are still
+   * exactly that (no other use, revoke, cancel or answer since), so it undoes
+   * that one spend and nothing else, at most once (giving it back moves the
+   * revision), and the count never goes past the grant's uses. Returns
+   * whether it gave the use back; the ask records it.
+   */
+  restoreGrantUse(grantId: string, memberId: string, spent: { grant: number; ask: number }, reason: string): boolean {
+    this.requireEnabled();
+    return this.store.transaction(() => {
+      const g = this.store.get("grant", grantId);
+      const a = this.store.get("ask", g.askId);
+      if (g.revision !== spent.grant || a.revision !== spent.ask || a.memberId !== memberId || !g.members.includes(memberId)) return false;
+      if ((g.status !== "active" && g.status !== "used") || g.usesLeft < 0 || g.usesLeft >= g.uses) return false;
+      this.store.put(
+        "grant",
+        { ...g, usesLeft: g.usesLeft + 1, status: "active", revision: g.revision + 1, updatedAt: this.at() },
+        g.revision,
+      );
+      this.store.event(a.id, "grant-restored", memberId, this.at(), { grantId: g.id, reason: reason.slice(0, 500) });
+      this.changed();
+      return true;
+    });
+  }
   revoke(askId: string) {
     this.requireEnabled();
     this.store.transaction(() => {

@@ -78,6 +78,53 @@ test("a grant the owner confirmed in the tray passes the ship guard once and is 
   assert.match(!again.ok ? again.reason : "", /used, expired or revoked/);
 });
 
+test("a ship that certainly pushed nothing gives its grant's use back: that one spend, once, only while nothing changed since; never past its uses", () => {
+  const { engine, web, docs } = setup();
+  const ask = confirmInTray(engine, shipAsk(engine, web));
+  const spend = () => {
+    const used = engine.useGrant(grantOf(engine, ask).id, web.id, SHIP_ACTION, TASK);
+    return { grant: used.revision, ask: engine.store.get("ask", ask.id).revision };
+  };
+  // Nothing spent yet: nothing to give back, never two uses.
+  const unspent = { grant: grantOf(engine, ask).revision, ask: engine.store.get("ask", ask.id).revision };
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, web.id, unspent, "dirty"), false);
+  assert.equal(grantOf(engine, ask).usesLeft, 1);
+  const spent = spend();
+  assert.deepEqual([grantOf(engine, ask).usesLeft, grantOf(engine, ask).status], [0, "used"]);
+  // Another member's, or a spend it doesn't name: nothing.
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, docs.id, spent, "dirty"), false);
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, web.id, { ...spent, grant: spent.grant - 1 }, "dirty"), false);
+  assert.equal(grantOf(engine, ask).usesLeft, 0);
+  // That spend: given back, active again, and the ask records it.
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, web.id, spent, "Couldn't ship: it has changes that aren't committed"), true);
+  assert.deepEqual([grantOf(engine, ask).usesLeft, grantOf(engine, ask).status], [1, "active"]);
+  const events = engine.store.db().prepare("SELECT body FROM team_events WHERE assignment_id=? AND kind='grant-restored'").all(ask.id) as { body: string }[];
+  assert.equal(events.length, 1);
+  assert.match(events[0]!.body, /changes that aren't committed/);
+  // Once: the same spend again gives nothing back.
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, web.id, spent, "dirty"), false);
+  assert.equal(grantOf(engine, ask).usesLeft, 1);
+  // The guard finds it again, and the same grant ships.
+  assert.ok(guard(engine, web.id).ok);
+  const again = spend();
+  assert.deepEqual([grantOf(engine, ask).usesLeft, grantOf(engine, ask).status], [0, "used"]);
+  // Revoked after that spend (the owner disputed it): the use stays spent.
+  engine.revoke(ask.id);
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, web.id, again, "dirty"), false);
+  assert.equal(grantOf(engine, ask).usesLeft, 0);
+});
+
+test("a standing grant's use comes back only while no other use came after it, so a ship that may have pushed is never given a second one", () => {
+  const { engine, web } = setup();
+  const ask = confirmInTray(engine, shipAsk(engine, web, { scope: { actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], uses: 2, expiresAt: "2026-12-16T09:00:00Z" } }));
+  const first = engine.useGrant(grantOf(engine, ask).id, web.id, SHIP_ACTION, TASK);
+  const firstAt = { grant: first.revision, ask: engine.store.get("ask", ask.id).revision };
+  engine.useGrant(grantOf(engine, ask).id, web.id, SHIP_ACTION, TASK);
+  assert.equal(grantOf(engine, ask).usesLeft, 0);
+  assert.equal(engine.restoreGrantUse(grantOf(engine, ask).id, web.id, firstAt, "dirty"), false);
+  assert.deepEqual([grantOf(engine, ask).usesLeft, grantOf(engine, ask).status], [0, "used"]);
+});
+
 test("the guard refuses expired, wrong-target, wrong-member, held, paused and stale grants", () => {
   const { engine, web, docs, chief, clock } = setup();
   const ask = confirmInTray(engine, shipAsk(engine, web, { scope: { actionClass: SHIP_ACTION, targets: [TASK], members: [web.id], uses: 2, expiresAt: "2026-12-15T12:00:00Z" } }));

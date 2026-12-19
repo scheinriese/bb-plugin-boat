@@ -27,7 +27,7 @@ import type { Runtime } from "./runtime.ts";
 import { TaskError, type BoatService } from "./service.ts";
 import type { Task } from "./store.ts";
 import type { ShipPin } from "./providers/types.ts";
-import { shipConsent, shippedBefore, shippedEvidence, type ShipConsent, type ShippedRepo } from "./team/consent.ts";
+import { refusedBeforePush, shipConsent, shippedBefore, shippedEvidence, type ShipConsent, type ShippedRepo } from "./team/consent.ts";
 
 /**
  * Whose OK a ship goes under: auto (the auto-ship policy), chief (the
@@ -685,7 +685,7 @@ async function shipNow(runtime: Runtime, task: Task, check: Extract<ShipConsent,
     } catch (recording) {
       runtime.bb.log.warn(`after shipping part of ${task.id}: ${message(recording)}`);
     }
-    check.failed?.(message(error), shippedBefore(error));
+    check.failed?.(message(error), shippedBefore(error), refusedBeforePush(error));
     throw error;
   });
   // It shipped: nothing after this makes it "not shipped".

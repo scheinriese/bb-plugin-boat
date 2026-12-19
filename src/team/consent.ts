@@ -302,6 +302,16 @@ export function shippedBefore(error: unknown): ShippedRepo[] {
   return Array.isArray(shipped) ? (shipped as ShippedRepo[]) : [];
 }
 
+/**
+ * The ship certainly pushed nothing: the sandbox's last check refused it
+ * before its first push and said so (src/sandbox-repos.ts ship's
+ * `beforePush`), and nothing landed. Anything else (a push, an exit or
+ * output the plugin doesn't expect, a timeout) may have pushed.
+ */
+export function refusedBeforePush(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { beforePush?: unknown }).beforePush === true && shippedBefore(error).length === 0;
+}
+
 /** One repo a ship landed in (`base`: what it went onto, when the ship script said). */
 export interface ShippedRepo {
   path: string;
@@ -327,8 +337,12 @@ export type ShipConsent =
        */
       beforeShip?: (task: Task) => Promise<void | { pin?: ShipPin[]; live?: () => void }>;
       ran?: (evidence: string, shipped?: readonly ShippedRepo[]) => void;
-      /** The ship failed; `shipped`: repos that landed before it stopped (shippedBefore). */
-      failed?: (reason: string, shipped?: readonly ShippedRepo[]) => void;
+      /**
+       * The ship failed; `shipped`: repos that landed before it stopped
+       * (shippedBefore); `beforePush`: it certainly pushed nothing
+       * (refusedBeforePush).
+       */
+      failed?: (reason: string, shipped?: readonly ShippedRepo[], beforePush?: boolean) => void;
       /**
        * The plugin runs the checks before the push (auto-ship, or the owner's
        * OK in the chief's chat), which can take half an hour: boat_ship runs it
@@ -471,6 +485,8 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
   let held: string | null = null;
   /** For the ship's record: each untouched repo whose base moved, as the last read before the push saw it. */
   let notes: string[] = [];
+  /** The grant's and the ask's revisions right after the use was spent: a refusal before any push gives exactly that use back. */
+  let spentAt: { grant: number; ask: number } | null = null;
   return {
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
@@ -546,19 +562,20 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
         // final checks, src/ship-jobs.ts, come first in that step). Cancel and this claim can't both win:
         // useGrant clears the hold.
         live: () => {
-          engine.store.transaction(() => {
+          spentAt = engine.store.transaction(() => {
             if (!engine.holding(ask.id, until)) throw cancelled();
             // The head this use may ship, again: a review approval that a turn put on hold, or a newer review, spends nothing.
             const last = approvedHeads(runtime.service.store, recheck(), task.id);
             if (!last.ok || !sameHeads(approved.heads, last.heads)) throw new TaskError(`Not shipped: ${last.ok ? "the approved commits changed" : last.reason}. The grant's use wasn't spent.`, "approval_required", scopedAskHint(member, task));
-            engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
+            const used = engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
+            return { grant: used.revision, ask: engine.store.get("ask", ask.id).revision };
           });
           spent = true;
           held = null;
         },
       };
     },
-    failed(reason) {
+    failed(reason, _shipped, beforePush) {
       // A failed push keeps its use spent; the ask says why. Nothing to say if
       // the ship stopped before the use (beforeShip or its last word refused),
       // but a hold it waited out ends, so Cancel isn't offered for nothing.
@@ -572,6 +589,20 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
           held = null;
         }
         return;
+      }
+      // The sandbox's last check refused before any push, and said so: the use
+      // comes back, once, if nothing changed the grant or the ask since. Any
+      // other failure may have pushed, so its use stays spent.
+      if (beforePush === true && spentAt !== null) {
+        try {
+          if (engine.restoreGrantUse(grant.id, member.id, spentAt, reason)) {
+            spent = false;
+            spentAt = null;
+            return;
+          }
+        } catch (error) {
+          runtime.bb.log.warn(`Team couldn't give back the grant's use on ask ${ask.id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
       try {
         engine.effectFailed(ask.id, member.id, reason);

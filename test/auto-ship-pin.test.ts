@@ -17,6 +17,7 @@ import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
 import { approvedCheck, headsScript, parseHeads, sameHeadsAndBase } from "../src/review-heads.ts";
 import { headCheck } from "../src/auto-ship.ts";
+import { refusedBeforePush } from "../src/team/consent.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
 import { makeService } from "./fakes.ts";
 import { HEAD_A, headsOutput } from "./ship-heads.ts";
@@ -307,6 +308,72 @@ test("the untouched rule's clean read: settings and files of the checkout's own 
   assert.equal(dirty(), true);
   rmSync(join(worker, "new.txt"));
   assert.equal(dirty(), false);
+});
+
+test("the ship says when it refused before any push (exit 4, said before its first push); a refused push, another exit, lost output or a timeout never counts as that", async () => {
+  const web = repos();
+  const docs = repos();
+  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
+  const webBase = git(web.worker, "rev-parse", "origin/main");
+  const docsHead = git(docs.worker, "rev-parse", "HEAD");
+  const pins = [
+    { path: web.worker, baseBranch: "main", expect: { head: approved, base: null } },
+    { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null, untouched: true as const } },
+  ];
+  type Exec = { exitCode: number; stdout: string; stderr: string };
+  const local = (rewrite: (result: Exec) => Exec = (result) => result) => ({
+    exec: async (_id: string, script: string) => {
+      const result = spawnSync("bash", ["-c", script], { env: ENV, encoding: "utf8" });
+      return rewrite({ exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr });
+    },
+  }) as unknown as RepoProvider;
+  const outcome = async (provider: RepoProvider) => {
+    try {
+      await ship(provider, "sb_1", pins);
+    } catch (error) {
+      return error as Error & { code?: string; beforePush?: boolean };
+    }
+    assert.fail("it shipped");
+  };
+  // acme/docs got a file after the last read: the ship's own last check refuses it before any push.
+  writeFileSync(join(docs.worker, "notes.txt"), "draft\n");
+  const raw = spawnSync("bash", ["-c", shipScript(pins)], { env: ENV, encoding: "utf8" });
+  assert.equal(raw.status, 4, raw.stdout);
+  assert.match(raw.stdout, /^BOAT_SHIP_BEFORE_PUSH$/m);
+  assert.doesNotMatch(raw.stdout, /BOAT_SHIP_PUSHING/);
+  const refused = await outcome(local());
+  assert.deepEqual([refused.code, refused.beforePush, refusedBeforePush(refused)], ["ship_dirty", true, true]);
+  assert.equal(git(web.origin, "rev-parse", "main"), webBase);
+  // The same words with another exit, without the marker, or with word of a push: it may have pushed.
+  for (const rewrite of [
+    (result: Exec) => ({ ...result, exitCode: 0 }),
+    (result: Exec) => ({ ...result, exitCode: 3 }),
+    (result: Exec) => ({ ...result, stdout: result.stdout.replace("BOAT_SHIP_BEFORE_PUSH\n", "") }),
+    (result: Exec) => ({ ...result, stdout: `${result.stdout}BOAT_SHIP_PUSHING\n` }),
+  ]) {
+    const error = await outcome(local(rewrite));
+    assert.deepEqual([error.code, error.beforePush, refusedBeforePush(error)], ["ship_dirty", false, false]);
+  }
+  // Output lost, or the exec gave up (a timeout): never before the push.
+  const lost = await outcome(local(() => ({ exitCode: 4, stdout: "", stderr: "" })));
+  assert.deepEqual([lost.code, refusedBeforePush(lost)], ["ship_failed", false]);
+  const timeout = await outcome({ exec: async () => { throw new Error("the command timed out"); } } as unknown as RepoProvider);
+  assert.equal(refusedBeforePush(timeout), false);
+  // Something landed first: never, whatever else it says.
+  assert.equal(refusedBeforePush({ beforePush: true, shipped: [{ path: web.worker, baseBranch: "main", sha: approved, commits: 1 }] }), false);
+  rmSync(join(docs.worker, "notes.txt"));
+  // A push the origin refuses: the push had started, so exit 3 and never before the push.
+  const hook = join(web.origin, "hooks", "pre-receive");
+  writeFileSync(hook, "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
+  const pushed = spawnSync("bash", ["-c", shipScript(pins)], { env: ENV, encoding: "utf8" });
+  assert.equal(pushed.status, 3, pushed.stdout);
+  assert.match(pushed.stdout, /^BOAT_SHIP_PUSHING$/m);
+  const push = await outcome(local());
+  assert.deepEqual([push.code, push.beforePush, refusedBeforePush(push)], ["ship_push", false, false]);
+  rmSync(hook);
+  // Clean, and the origin takes it: it ships, acme/docs pushing nothing.
+  assert.deepEqual((await ship(local(), "sb_1", pins)).shipped.map((entry) => entry.path), [web.worker]);
+  assert.equal(git(web.origin, "rev-parse", "main"), approved);
 });
 
 /** A checkout with a package.json of these scripts, committed. */
