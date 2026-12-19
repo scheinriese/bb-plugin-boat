@@ -17,7 +17,6 @@ import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
 import { approvedCheck, headsScript, parseHeads, sameHeadsAndBase } from "../src/review-heads.ts";
 import { headCheck } from "../src/auto-ship.ts";
-import { refusedBeforePush } from "../src/team/consent.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
 import { makeService } from "./fakes.ts";
 import { HEAD_A, headsOutput } from "./ship-heads.ts";
@@ -68,7 +67,7 @@ test("a pinned ship pushes exactly the reviewed head onto the reviewed base, nev
   const script = shipScript([{ path: worker, baseBranch: "main", expect: { head, base: baseSha } }]);
   assert.doesNotMatch(script, /--force|\s-f\s|\+HEAD|--delete|:refs\/heads\/[^\s'"]*\s*$/m);
   // The heads read with fetch sees the base GitHub has now.
-  assert.match(headsScript([{ path: worker, baseBranch: "main" }], { fetch: true }), /git fetch --quiet origin 'main'/);
+  assert.match(headsScript([{ path: worker, baseBranch: "main" }], { fetch: true }), /git fetch --quiet origin '\+refs\/heads\/main:refs\/remotes\/origin\/main'/);
   // The base moved on after the review: nothing is pushed.
   commit(base, "b.txt", "b\n", "Another ship");
   git(base, "push", "--quiet", "origin", "HEAD:main");
@@ -269,7 +268,7 @@ test("review repro: an edit git is told to skip (skip-worktree, assume-unchanged
   assert.equal(git(web.origin, "rev-parse", "main"), approved);
 });
 
-test("the untouched rule's clean read: settings and files of the checkout's own that could hide a change count as changed; an ignored folder's own .gitignore doesn't", () => {
+test("the untouched rule's clean read: settings and files of the checkout's own that could hide a change count as changed; a .gitignore or .gitattributes in a folder with no tracked files doesn't", () => {
   const { worker } = repos();
   writeFileSync(join(worker, ".gitignore"), "build/\n");
   git(worker, "add", ".");
@@ -286,12 +285,28 @@ test("the untouched rule's clean read: settings and files of the checkout's own 
   writeFileSync(join(worker, "build", ".venv", ".gitignore"), "*\n");
   writeFileSync(join(worker, "build", ".venv", "lib.py"), "x = 1\n");
   assert.equal(dirty(), false);
-  // A new folder that hides itself with its own .gitignore: changed.
-  mkdirSync(join(worker, "notes"));
-  writeFileSync(join(worker, "notes", ".gitignore"), "*\n");
-  writeFileSync(join(worker, "notes", "draft.md"), "draft\n");
+  // A folder with no tracked files that hides itself with its own .gitignore (a cache, a venv outside an ignored
+  // folder): clean too; nothing git tracks is in it.
+  mkdirSync(join(worker, ".pytest_cache"));
+  writeFileSync(join(worker, ".pytest_cache", ".gitignore"), "# Created by pytest automatically.\n*\n");
+  writeFileSync(join(worker, ".pytest_cache", "README.md"), "cache\n");
+  assert.equal(dirty(), false);
+  rmSync(join(worker, ".pytest_cache"), { recursive: true });
+  // Beside tracked files, an untracked .gitignore that git ignores could hide a change: changed.
+  mkdirSync(join(worker, "src"));
+  writeFileSync(join(worker, "src", "app.js"), "app\n");
+  git(worker, "add", ".");
+  git(worker, "commit", "--quiet", "-m", "App");
+  writeFileSync(join(worker, "src", ".gitignore"), ".gitignore\n.gitattributes\nnew.js\n");
+  writeFileSync(join(worker, "src", "new.js"), "new\n");
   assert.equal(dirty(), true);
-  rmSync(join(worker, "notes"), { recursive: true });
+  rmSync(join(worker, "src", "new.js"));
+  // So could a .gitattributes there git ignores.
+  writeFileSync(join(worker, "src", ".gitattributes"), "app.js -text\n");
+  assert.equal(dirty(), true);
+  rmSync(join(worker, "src", ".gitattributes"));
+  rmSync(join(worker, "src", ".gitignore"));
+  assert.equal(dirty(), false);
   // The checkout's own exclude rules, and a filter driver in its own config (or one it includes): changed.
   const exclude = git(worker, "rev-parse", "--git-path", "info/exclude");
   writeFileSync(join(worker, exclude), "*.md\n");
@@ -310,72 +325,6 @@ test("the untouched rule's clean read: settings and files of the checkout's own 
   assert.equal(dirty(), false);
 });
 
-test("the ship says when it refused before any push (exit 4, said before its first push); a refused push, another exit, lost output or a timeout never counts as that", async () => {
-  const web = repos();
-  const docs = repos();
-  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
-  const webBase = git(web.worker, "rev-parse", "origin/main");
-  const docsHead = git(docs.worker, "rev-parse", "HEAD");
-  const pins = [
-    { path: web.worker, baseBranch: "main", expect: { head: approved, base: null } },
-    { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null, untouched: true as const } },
-  ];
-  type Exec = { exitCode: number; stdout: string; stderr: string };
-  const local = (rewrite: (result: Exec) => Exec = (result) => result) => ({
-    exec: async (_id: string, script: string) => {
-      const result = spawnSync("bash", ["-c", script], { env: ENV, encoding: "utf8" });
-      return rewrite({ exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr });
-    },
-  }) as unknown as RepoProvider;
-  const outcome = async (provider: RepoProvider) => {
-    try {
-      await ship(provider, "sb_1", pins);
-    } catch (error) {
-      return error as Error & { code?: string; beforePush?: boolean };
-    }
-    assert.fail("it shipped");
-  };
-  // acme/docs got a file after the last read: the ship's own last check refuses it before any push.
-  writeFileSync(join(docs.worker, "notes.txt"), "draft\n");
-  const raw = spawnSync("bash", ["-c", shipScript(pins)], { env: ENV, encoding: "utf8" });
-  assert.equal(raw.status, 4, raw.stdout);
-  assert.match(raw.stdout, /^BOAT_SHIP_BEFORE_PUSH$/m);
-  assert.doesNotMatch(raw.stdout, /BOAT_SHIP_PUSHING/);
-  const refused = await outcome(local());
-  assert.deepEqual([refused.code, refused.beforePush, refusedBeforePush(refused)], ["ship_dirty", true, true]);
-  assert.equal(git(web.origin, "rev-parse", "main"), webBase);
-  // The same words with another exit, without the marker, or with word of a push: it may have pushed.
-  for (const rewrite of [
-    (result: Exec) => ({ ...result, exitCode: 0 }),
-    (result: Exec) => ({ ...result, exitCode: 3 }),
-    (result: Exec) => ({ ...result, stdout: result.stdout.replace("BOAT_SHIP_BEFORE_PUSH\n", "") }),
-    (result: Exec) => ({ ...result, stdout: `${result.stdout}BOAT_SHIP_PUSHING\n` }),
-  ]) {
-    const error = await outcome(local(rewrite));
-    assert.deepEqual([error.code, error.beforePush, refusedBeforePush(error)], ["ship_dirty", false, false]);
-  }
-  // Output lost, or the exec gave up (a timeout): never before the push.
-  const lost = await outcome(local(() => ({ exitCode: 4, stdout: "", stderr: "" })));
-  assert.deepEqual([lost.code, refusedBeforePush(lost)], ["ship_failed", false]);
-  const timeout = await outcome({ exec: async () => { throw new Error("the command timed out"); } } as unknown as RepoProvider);
-  assert.equal(refusedBeforePush(timeout), false);
-  // Something landed first: never, whatever else it says.
-  assert.equal(refusedBeforePush({ beforePush: true, shipped: [{ path: web.worker, baseBranch: "main", sha: approved, commits: 1 }] }), false);
-  rmSync(join(docs.worker, "notes.txt"));
-  // A push the origin refuses: the push had started, so exit 3 and never before the push.
-  const hook = join(web.origin, "hooks", "pre-receive");
-  writeFileSync(hook, "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
-  const pushed = spawnSync("bash", ["-c", shipScript(pins)], { env: ENV, encoding: "utf8" });
-  assert.equal(pushed.status, 3, pushed.stdout);
-  assert.match(pushed.stdout, /^BOAT_SHIP_PUSHING$/m);
-  const push = await outcome(local());
-  assert.deepEqual([push.code, push.beforePush, refusedBeforePush(push)], ["ship_push", false, false]);
-  rmSync(hook);
-  // Clean, and the origin takes it: it ships, acme/docs pushing nothing.
-  assert.deepEqual((await ship(local(), "sb_1", pins)).shipped.map((entry) => entry.path), [web.worker]);
-  assert.equal(git(web.origin, "rev-parse", "main"), approved);
-});
-
 /** An executable script at `path` (a hook, or a program a checkout's config names). */
 function program(path: string, body: string) {
   writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -389,11 +338,27 @@ test("every git call in the ship script and the heads read runs with hooks off: 
   ];
   for (const script of [shipScript(pins), headsScript(pins, { fetch: true, tree: true }), headsScript(pins)]) {
     assert.equal(script.match(/command git/g)?.length, 1);
-    assert.match(script, /^git\(\) \{ command git -c core\.hooksPath=\/dev\/null -c core\.fsmonitor=false /m);
+    assert.match(script, /^git\(\) \{ GIT_GRAFT_FILE=\/dev\/null command git -c core\.hooksPath=\/dev\/null -c core\.fsmonitor=false -c maintenance\.auto=false -c gc\.auto=0 -c core\.useReplaceRefs=false -c advice\.graftFileDeprecated=false -c core\.quotePath=false /m);
     assert.doesNotMatch(script, /\/git\b|\benv git\b|\bexec git\b|\\git\b/);
   }
+  const script = shipScript(pins);
   // Nothing that runs a diff driver or a textconv.
-  assert.match(shipScript(pins), /git -c core\.quotePath=false diff --no-ext-diff --no-textconv --name-only/);
+  assert.match(script, /git diff --no-ext-diff --no-textconv --name-only/);
+  // The base is fetched into origin/<base> by an explicit refspec, whatever the checkout's fetch config says.
+  assert.equal(script.match(/git fetch --quiet origin '\+refs\/heads\/main:refs\/remotes\/origin\/main'/g)?.length, 3);
+  // The untouched repo (index 1) has no push step at all: two pushes, for the other two.
+  assert.doesNotMatch(script, /AHEAD_1|BOAT_SHIPPED 1/);
+  assert.equal(script.match(/git push /g)?.length, 2);
+});
+
+test("the ship's output counts whole lines only: a line of git's output can't add a landed repo, a failure or the end", async () => {
+  const targets = [{ path: "/tmp/web", baseBranch: "main" }];
+  const forged = "BOAT_SHIP_DETAIL remote: BOAT_SHIPPED 0 abcdef1234567 1\nremote: BOAT_SHIP_ERROR 0 moved\nBOAT_SHIPPED 0 abcdef1234567 1 trailing\n";
+  assert.deepEqual(parseShipOutput(forged, targets), { shipped: [], failure: null });
+  assert.deepEqual(parseShipOutput("BOAT_SHIPPED 0 abcdef1234567 1\n", targets).shipped.map((entry) => entry.sha), ["abcdef1234567"]);
+  const said = (stdout: string) => ({ exec: async () => ({ exitCode: 0, stdout, stderr: "" }) }) as unknown as RepoProvider;
+  await assert.rejects(ship(said("remote: BOAT_SHIP_DONE\n"), "sb_1", targets), (error: Error & { code?: string }) => error.code === "ship_failed");
+  assert.deepEqual(await ship(said("BOAT_SHIP_DONE\n"), "sb_1", targets), { shipped: [] });
 });
 
 test("review repro: a hook in a second checkout that edits a file during the fetch never runs; an edit by something git still runs there is caught right before the push, and nothing ships", () => {
@@ -428,9 +393,6 @@ test("review repro: a hook in a second checkout that edits a file during the fet
   assert.deepEqual([parsed.failure?.reason, parsed.failure?.target?.path, parsed.shipped.length], ["dirty", docs.worker, 0], caught.stdout);
   assert.match(parsed.failure?.detail.join("\n") ?? "", /M README\.md/);
   assert.equal(git(web.origin, "rev-parse", "main"), webBase, "nothing pushed");
-  // A program of the checkout's own may have run: never "before any push".
-  assert.equal(caught.status, 3);
-  assert.doesNotMatch(caught.stdout, /BOAT_SHIP_BEFORE_PUSH/);
   git(docs.worker, "config", "--unset", "remote.origin.uploadpack");
   // (Undone with hooks off: the planted post-checkout hook would edit it again.)
   git(docs.worker, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--", "README.md");
@@ -442,7 +404,7 @@ test("review repro: a hook in a second checkout that edits a file during the fet
   assert.equal(readFileSync(join(docs.worker, "README.md"), "utf8"), "one\n");
 });
 
-test("review repro: a hook that pushes during the ship's checks never runs, so a refusal there is before any push; a program the checkout's own config has git run means it may have pushed", async () => {
+test("review repro: a hook that pushes during the ship's checks never runs: the remote is unchanged when a later check refuses", async () => {
   const web = repos();
   const docs = repos();
   const approved = commit(web.worker, "a.txt", "a\n", "Add a");
@@ -453,43 +415,111 @@ test("review repro: a hook that pushes during the ship's checks never runs, so a
     { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null, untouched: true as const } },
   ];
   const local = { exec: async (_id: string, script: string) => { const result = spawnSync("bash", ["-c", script], { env: ENV, encoding: "utf8" }); return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr }; } } as unknown as RepoProvider;
-  const refusal = async () => {
-    try {
-      await ship(local, "sb_1", pins);
-    } catch (error) {
-      return error as Error & { code?: string; beforePush?: boolean };
-    }
-    assert.fail("it shipped");
-  };
-  // acme/web's hooks push the approved commit during the fetch; acme/docs then refuses (a file the task left there).
+  // acme/web's hooks would push the approved commit during its fetch; acme/docs then refuses (a file the task left there).
   const pushed = join(web.worker, "..", "hook-pushed");
   const push = `echo "$0" >> '${pushed}'; git -C '${web.worker}' push --quiet --no-verify origin '${approved}:refs/heads/main' >/dev/null 2>&1; exit 0`;
   for (const hook of ["reference-transaction", "post-checkout", "post-index-change"]) program(join(web.worker, ".git", "hooks", hook), push);
   writeFileSync(join(docs.worker, "notes.txt"), "draft\n");
-  const refused = await refusal();
-  assert.deepEqual([refused.code, refused.beforePush, refusedBeforePush(refused)], ["ship_dirty", true, true]);
+  await assert.rejects(ship(local, "sb_1", pins), (error: Error & { code?: string; shipped?: unknown[] }) => error.code === "ship_dirty" && error.shipped?.length === 0);
   assert.equal(existsSync(pushed), false, "no hook ran");
   assert.equal(git(web.origin, "rev-parse", "main"), webBase, "the remote is unchanged");
-  // The same push from a program acme/web's own config has git run during the fetch (its upload-pack): it did push,
-  // and the refusal after it never counts as before any push (a Team grant's use stays spent). (The hooks go first:
-  // git runs upload-pack without the ship's settings, so its own push would run them, and they'd push again.)
-  for (const hook of ["reference-transaction", "post-checkout", "post-index-change"]) rmSync(join(web.worker, ".git", "hooks", hook));
-  const uploadPack = join(web.worker, "..", "upload-pack");
-  program(uploadPack, `${push.replace("; exit 0", "")}\nexec git-upload-pack "$@"`);
-  git(web.worker, "config", "remote.origin.uploadpack", uploadPack);
-  const ambiguous = await refusal();
-  assert.deepEqual([ambiguous.code, ambiguous.beforePush, refusedBeforePush(ambiguous)], ["ship_dirty", false, false]);
-  assert.equal(git(web.origin, "rev-parse", "main"), approved, "it pushed before the refusal");
-  // Other programs of a checkout's own, or a submodule: never "before any push" either.
-  git(web.worker, "config", "--unset", "remote.origin.uploadpack");
-  git(web.origin, "update-ref", "refs/heads/main", webBase);
-  for (const [key, value] of [["credential.helper", "!true"], ["credential.https://github.com.helper", "!true"], ["filter.x.clean", "cat"], ["core.sshCommand", "ssh"], ["url.https://example.com/.insteadOf", "gh:"]]) {
-    git(web.worker, "config", key, value);
-    const error = await refusal();
-    assert.deepEqual([error.code, error.beforePush], ["ship_dirty", false], key);
-    git(web.worker, "config", "--unset", key);
+});
+
+test("review repro: an untouched checkout never pushes, even when a linked worktree's own remote rewrites the base it shares, and its own push URL points elsewhere", () => {
+  const web = repos();
+  const docs = repos();
+  // acme/docs's own history (the two fixtures' first commits are the same commit).
+  commit(docs.base, "DOCS.md", "docs\n", "Docs");
+  git(docs.base, "push", "--quiet", "origin", "HEAD:main");
+  git(docs.worker, "fetch", "--quiet", "origin");
+  git(docs.worker, "reset", "--quiet", "--hard", "origin/main");
+  const docsHead = git(docs.worker, "rev-parse", "HEAD");
+  // Somewhere else to push: the untouched checkout's own (per-worktree) push URL.
+  const elsewhere = join(docs.worker, "..", "elsewhere.git");
+  git(docs.worker, "init", "--quiet", "--bare", "-b", "main", elsewhere);
+  // Each worktree has its own remote URL (none shared), and acme/docs's own push URL points elsewhere.
+  git(docs.worker, "config", "extensions.worktreeConfig", "true");
+  git(docs.worker, "config", "--unset", "remote.origin.url");
+  git(docs.worker, "config", "--worktree", "remote.origin.url", docs.origin);
+  git(docs.worker, "config", "--worktree", "remote.origin.pushurl", elsewhere);
+  // The other target is a linked worktree of the same repo, whose own remote URL is acme/web's: its fetch of main
+  // rewrites the origin/main both share, after acme/docs's checks passed.
+  const linked = join(docs.worker, "..", "web-linked");
+  git(docs.worker, "worktree", "add", "--quiet", "-b", "boat/web", linked);
+  git(linked, "config", "--worktree", "remote.origin.url", web.origin);
+  git(linked, "config", "--worktree", "--unset", "remote.origin.pushurl");
+  git(linked, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main");
+  git(linked, "reset", "--quiet", "--hard", "origin/main");
+  const approved = commit(linked, "a.txt", "a\n", "Add a");
+  const webBase = git(web.origin, "rev-parse", "main");
+  git(docs.worker, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main");
+  const pins = [
+    { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: null, untouched: true as const } },
+    { path: linked, baseBranch: "main", expect: { head: approved, base: null } },
+  ];
+  const out = run(shipScript(pins));
+  const parsed = parseShipOutput(out, pins);
+  // Its check right before the push sees its head isn't on that base: refused, and nothing is pushed anywhere.
+  assert.deepEqual([parsed.failure?.reason, parsed.failure?.target?.path, parsed.shipped.length], ["moved", docs.worker, 0], out);
+  assert.equal(git(elsewhere, "for-each-ref"), "", "nothing reached the untouched checkout's push URL");
+  assert.equal(git(web.origin, "rev-parse", "main"), webBase);
+  assert.equal(git(docs.origin, "rev-parse", "main"), docsHead);
+});
+
+test("the real case: a JS second repo with installed packages (an ignored .gitattributes or .gitignore inside node_modules, a cache's own .gitignore) whose base moved is untouched: it doesn't refuse, and the ship lands", () => {
+  const web = repos();
+  const ui = repos();
+  // acme/ui as cloned: a package.json, a lockfile and node_modules ignored, all on main.
+  writeFileSync(join(ui.base, "package.json"), JSON.stringify({ name: "acme-ui", private: true, dependencies: { "fast-uri": "^3.0.0" } }));
+  writeFileSync(join(ui.base, "package-lock.json"), "{}\n");
+  writeFileSync(join(ui.base, ".gitignore"), "node_modules/\n");
+  git(ui.base, "add", ".");
+  git(ui.base, "commit", "--quiet", "-m", "Project");
+  git(ui.base, "push", "--quiet", "origin", "HEAD:main");
+  git(ui.worker, "fetch", "--quiet", "origin");
+  git(ui.worker, "reset", "--quiet", "--hard", "origin/main");
+  // npm install there: packages that ship their own .gitattributes and .gitignore, and a cache that ignores itself.
+  for (const [file, content] of [
+    ["node_modules/fast-uri/package.json", "{\"name\":\"fast-uri\"}\n"],
+    ["node_modules/fast-uri/.gitattributes", "* text=auto eol=lf\n"],
+    ["node_modules/fast-uri/index.js", "module.exports = {};\n"],
+    ["node_modules/some-tool/.gitignore", "*.log\ncoverage/\n"],
+    ["node_modules/some-tool/lib/.gitignore", "*\n"],
+    ["node_modules/.package-lock.json", "{}\n"],
+    [".pytest_cache/.gitignore", "*\n"],
+    [".pytest_cache/v/cache/lastfailed", "{}\n"],
+  ]) {
+    mkdirSync(join(ui.worker, file, ".."), { recursive: true });
+    writeFileSync(join(ui.worker, file), content);
   }
-  assert.equal((await refusal()).beforePush, true, "the checkout's config is back to plain");
+  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
+  const targets = [{ path: web.worker, baseBranch: "main" }, { path: ui.worker, baseBranch: "main" }];
+  const task = { repo: "acme/web", repoPath: web.worker, baseBranch: "main", extraRepos: [{ repo: "acme/ui", baseBranch: "main", path: ui.worker }] };
+  const read = (options: { fetch?: boolean; tree?: boolean }) => {
+    const result = spawnSync("bash", ["-c", headsScript(targets, options)], { env: ENV, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return parseHeads(result.stdout, targets)!;
+  };
+  const reviewed = read({});
+  // acme/ui's main moves on after the approval (a release commit).
+  commit(ui.base, "CHANGELOG.md", "release\n", "Release");
+  git(ui.base, "push", "--quiet", "origin", "HEAD:main");
+  const released = git(ui.origin, "rev-parse", "main");
+  const now = read({ fetch: true, tree: true });
+  assert.deepEqual([now[1]!.commits, now[1]!.behind, now[1]!.dirty], [0, 1, false]);
+  // Every ship path: no refusal, acme/ui pushes nothing, and the moved base is noted.
+  const checked = approvedCheck(task, reviewed, now);
+  assert.deepEqual([checked.why, checked.untouched], [null, [ui.worker]]);
+  assert.match(checked.notes[0] ?? "", /^acme\/ui main moved since it was approved/);
+  assert.deepEqual([headCheck("t_rev", reviewed, now, task).why, headCheck("t_rev", reviewed, now, task).untouched], [null, [ui.worker]]);
+  const pins = [
+    { path: web.worker, baseBranch: "main", expect: { head: approved, base: null } },
+    { path: ui.worker, baseBranch: "main", expect: { head: reviewed[1]!.head, base: null, untouched: true as const } },
+  ];
+  const out = run(shipScript(pins));
+  assert.deepEqual(parseShipOutput(out, pins).shipped.map((entry) => entry.path), [web.worker], out);
+  assert.equal(git(web.origin, "rev-parse", "main"), approved);
+  assert.equal(git(ui.origin, "rev-parse", "main"), released, "acme/ui's main is where its release left it");
 });
 
 /** A checkout with a package.json of these scripts, committed. */

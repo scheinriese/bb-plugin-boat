@@ -812,6 +812,12 @@ test("in an auto project a ship by hand needs the owner's own command to ship th
   assert.ok(consent.ok, consent.ok ? "" : consent.reason);
   e.now.head = HEAD_B;
   await assert.rejects(e.env.service.shipTask("t_two", { keepOpen: true, approval: consent.approval, beforeShip: consent.beforeShip }), /changed since the owner's OK \(approved aaaaaaa, now bbbbbbb\)/);
+  // A fetch or read that fails in the sandbox says so (try again), never that the commits changed.
+  e.now.head = HEAD_A;
+  e.now.onHeadRead = () => { throw new Error("fatal: unable to access the remote"); };
+  await assert.rejects(e.env.service.shipTask("t_two", { keepOpen: true, approval: consent.approval, beforeShip: consent.beforeShip }), (error: Error) =>
+    /couldn't read the task's commits in its sandbox \(or fetch their base\); nothing was pushed\. Try again\./.test(error.message) && !/changed/.test(error.message));
+  e.now.onHeadRead = () => {};
   assert.equal(e.env.boat.ships.length, 1);
   // While auto is on, an unreviewed task likewise needs that command, not just any message.
   await sleep(5);

@@ -302,16 +302,6 @@ export function shippedBefore(error: unknown): ShippedRepo[] {
   return Array.isArray(shipped) ? (shipped as ShippedRepo[]) : [];
 }
 
-/**
- * The ship certainly pushed nothing: the sandbox's last check refused it
- * before its first push and said so (src/sandbox-repos.ts ship's
- * `beforePush`), and nothing landed. Anything else (a push, an exit or
- * output the plugin doesn't expect, a timeout) may have pushed.
- */
-export function refusedBeforePush(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { beforePush?: unknown }).beforePush === true && shippedBefore(error).length === 0;
-}
-
 /** One repo a ship landed in (`base`: what it went onto, when the ship script said). */
 export interface ShippedRepo {
   path: string;
@@ -337,12 +327,8 @@ export type ShipConsent =
        */
       beforeShip?: (task: Task) => Promise<void | { pin?: ShipPin[]; live?: () => void }>;
       ran?: (evidence: string, shipped?: readonly ShippedRepo[]) => void;
-      /**
-       * The ship failed; `shipped`: repos that landed before it stopped
-       * (shippedBefore); `beforePush`: it certainly pushed nothing
-       * (refusedBeforePush).
-       */
-      failed?: (reason: string, shipped?: readonly ShippedRepo[], beforePush?: boolean) => void;
+      /** The ship failed; `shipped`: repos that landed before it stopped (shippedBefore). */
+      failed?: (reason: string, shipped?: readonly ShippedRepo[]) => void;
       /**
        * The plugin runs the checks before the push (auto-ship, or the owner's
        * OK in the chief's chat), which can take half an hour: boat_ship runs it
@@ -458,8 +444,10 @@ async function headBoundChat(runtime: Runtime, task: Task, signal?: AbortSignal)
     shipNote: () => shipNote(notes),
     async beforeShip(current) {
       const now = await headsToShip(runtime, current, signal);
-      if (!now || !sameHeads(approved, now))
-        throw new TaskError(`Not shipped: the task's commits changed since the owner's OK (${now ? headChange(approved, now) : "unreadable"}).`, "approval_stale", "Show the owner the new work and ask them to OK it again.");
+      // A failed fetch or read says so: the commits may well be the ones the owner OK'd.
+      if (!now) throw new TaskError("Not shipped: Harbormaster couldn't read the task's commits in its sandbox (or fetch their base); nothing was pushed. Try again.", "ship_check_failed");
+      if (!sameHeads(approved, now))
+        throw new TaskError(`Not shipped: the task's commits changed since the owner's OK (${headChange(approved, now)}).`, "approval_stale", "Show the owner the new work and ask them to OK it again.");
       const checked = approvedCheck(current, approved, now);
       if (checked.why) throw new TaskError(`Not shipped: ${checked.why}; nothing was pushed.`, "approval_stale", movedHint(checked.moved!, "show the owner the new work and ask them to OK it again."));
       notes = checked.notes;
@@ -485,8 +473,6 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
   let held: string | null = null;
   /** For the ship's record: each untouched repo whose base moved, as the last read before the push saw it. */
   let notes: string[] = [];
-  /** The grant's and the ask's revisions right after the use was spent: a refusal before any push gives exactly that use back. */
-  let spentAt: { grant: number; ask: number } | null = null;
   return {
     ok: true,
     approval: `by the owner's Team grant ${grant.id} (ask ${ask.id}, ${grant.consent!.channel === "chief-chat" ? "approved in the chief's chat" : "confirmed in the tray"}: ${grant.consent!.id})`,
@@ -541,9 +527,13 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
       if (!engine.holding(ask.id, until)) throw cancelled();
       // A commit made during the hold is refused too.
       const later = await headsToShip(runtime, current, signal);
-      if (!later || !sameHeads(approved.heads, later)) {
+      if (!later) {
         engine.releaseHold(ask.id, until);
-        throw new TaskError(`Not shipped: the task's commits changed during the hold (${later ? headChange(approved.heads, later) : "unreadable"}). The grant's use wasn't spent.`, "approval_stale");
+        throw new TaskError("Not shipped: Harbormaster couldn't read the task's commits in its sandbox after the hold (or fetch their base). The grant's use wasn't spent; try again.", "ship_check_failed");
+      }
+      if (!sameHeads(approved.heads, later)) {
+        engine.releaseHold(ask.id, until);
+        throw new TaskError(`Not shipped: the task's commits changed during the hold (${headChange(approved.heads, later)}). The grant's use wasn't spent.`, "approval_stale");
       }
       let last: ReturnType<typeof behind>;
       try {
@@ -562,20 +552,19 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
         // final checks, src/ship-jobs.ts, come first in that step). Cancel and this claim can't both win:
         // useGrant clears the hold.
         live: () => {
-          spentAt = engine.store.transaction(() => {
+          engine.store.transaction(() => {
             if (!engine.holding(ask.id, until)) throw cancelled();
             // The head this use may ship, again: a review approval that a turn put on hold, or a newer review, spends nothing.
             const last = approvedHeads(runtime.service.store, recheck(), task.id);
             if (!last.ok || !sameHeads(approved.heads, last.heads)) throw new TaskError(`Not shipped: ${last.ok ? "the approved commits changed" : last.reason}. The grant's use wasn't spent.`, "approval_required", scopedAskHint(member, task));
-            const used = engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
-            return { grant: used.revision, ask: engine.store.get("ask", ask.id).revision };
+            engine.useGrant(grant.id, member.id, SHIP_ACTION, task.id);
           });
           spent = true;
           held = null;
         },
       };
     },
-    failed(reason, _shipped, beforePush) {
+    failed(reason) {
       // A failed push keeps its use spent; the ask says why. Nothing to say if
       // the ship stopped before the use (beforeShip or its last word refused),
       // but a hold it waited out ends, so Cancel isn't offered for nothing.
@@ -589,20 +578,6 @@ function grantConsent(runtime: Runtime, threadId: string | null | undefined, tas
           held = null;
         }
         return;
-      }
-      // The sandbox's last check refused before any push, and said so: the use
-      // comes back, once, if nothing changed the grant or the ask since. Any
-      // other failure may have pushed, so its use stays spent.
-      if (beforePush === true && spentAt !== null) {
-        try {
-          if (engine.restoreGrantUse(grant.id, member.id, spentAt, reason)) {
-            spent = false;
-            spentAt = null;
-            return;
-          }
-        } catch (error) {
-          runtime.bb.log.warn(`Team couldn't give back the grant's use on ask ${ask.id}: ${error instanceof Error ? error.message : String(error)}`);
-        }
       }
       try {
         engine.effectFailed(ask.id, member.id, reason);

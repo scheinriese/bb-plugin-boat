@@ -332,9 +332,11 @@ export interface ShipTarget {
    * it, the fetched base must be an ancestor of it (and, when `base` is set,
    * exactly that commit: auto delivery's reviewed base); otherwise nothing is
    * pushed. The push is a fast-forward of the literal SHA, never forced.
-   * `untouched`: a checkout the task didn't change, which pushes nothing:
-   * HEAD must be `head` and already on the fetched base, which may have moved
-   * since `base`; otherwise nothing is pushed anywhere.
+   * `untouched`: a checkout the task didn't change, which never pushes (the
+   * ship step has no push for it): its tree must be clean, and HEAD `head`
+   * and already on the fetched base, which may have moved since `base`,
+   * before its fetch and again right before the first push; otherwise
+   * nothing is pushed anywhere.
    */
   expect?: { head: string; base: string | null; untouched?: true };
 }
@@ -342,7 +344,8 @@ export interface ShipTarget {
 /**
  * What a pinned ship pushes per repo: the approved head, and the base it was
  * approved on (null: any base it descends from). `untouched`: a checkout the
- * task didn't change whose base moved since; it pushes nothing (ShipTarget.expect).
+ * task didn't change (no commits on its base, a clean tree), wherever its
+ * base is now; it never pushes (ShipTarget.expect).
  */
 export interface ShipPin {
   path: string;

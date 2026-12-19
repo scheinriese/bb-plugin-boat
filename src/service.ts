@@ -5971,16 +5971,14 @@ export class BoatService {
         if (error instanceof ProviderError) {
           const conflict = (error as { conflict?: (ShipConflict & { path: string; baseBranch: string }) | null }).conflict ?? null;
           if (error.code === "ship_conflict") this.noteShipConflict(task, error.message, conflict);
-          // The ship script refused before its first push, and said so: the caller may give back what it spent (a Team grant's use).
-          const before = partial.length === 0 && (error as { beforePush?: unknown }).beforePush === true ? { beforePush: true } : {};
           // GitHub refused the fetch or the push, nothing landed: an expired login says exactly what fixes it.
           // No retry here: the approval's last word was spent on this push.
           if (partial.length === 0 && (error.code === "ship_fetch" || error.code === "ship_push")) {
             const login = await this.readGithubLogin(task, options.signal);
-            if (login.valid === false) throw Object.assign(this.expiredGithubLogin(task, login.expiresAt, { forShip: true, refused: error.code === "ship_fetch" ? "fetch" : "push" }), before);
+            if (login.valid === false) throw this.expiredGithubLogin(task, login.expiresAt, { forShip: true, refused: error.code === "ship_fetch" ? "fetch" : "push" });
           }
           // What landed stays on the error, for the caller's record (auto delivery logs each landed repo with Undo).
-          throw Object.assign(new TaskError(error.message, error.code ?? "ship_failed"), { shipped: partial, ...before });
+          throw Object.assign(new TaskError(error.message, error.code ?? "ship_failed"), { shipped: partial });
         }
         throw error;
       }

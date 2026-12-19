@@ -5,7 +5,7 @@
 // words the problems (RepoWords) in its own terms.
 import { codeSpan } from "./literal.ts";
 import { shellQuote } from "./providers/shell.ts";
-import { GIT_CHECKOUT_FNS, SAFE_GIT_FN } from "./review-heads.ts";
+import { CLEAN_TREE_FN, fetchBase, SAFE_GIT_FN } from "./review-heads.ts";
 import {
   ProviderError,
   type CheckoutMode,
@@ -204,48 +204,39 @@ export function parseGithubAccess(
 /**
  * The ship step, run in the sandbox: refuse uncommitted changes, bring each
  * repo's commits up to date with its base (rebase; nothing is ever forced)
- * and push them. Every check runs before the first push.
+ * and push them. Every check runs before the first push. Every git call runs
+ * through SAFE_GIT_FN: no hook of a checkout's runs (during a fetch, a rebase
+ * or the push), nor its fsmonitor. The base is fetched into origin/<base>
+ * with an explicit refspec.
  *
  * A pinned target (an approval bound to a head) never rebases: HEAD must be
  * the pinned commit, the fetched base must be its ancestor (and the reviewed
  * base, when one is pinned), and the push sends that literal SHA as a
  * fast-forward. A base that moved past it, or any other head, pushes nothing.
- * An untouched one (a checkout the task didn't change) pushes nothing
- * itself: its tree must still be clean as the untouched rule reads it
- * (boat_clean_tree, so no index flag or setting of the checkout's own hides
- * an edit), and HEAD the pinned commit and already on the fetched base,
- * wherever that base moved. It's read again right before the first push,
- * after every fetch and rebase: still clean, still at the pinned commit.
- *
- * Every git call runs through SAFE_GIT_FN: no hook of a checkout's runs
- * (during a fetch, a rebase or the push), nor its fsmonitor.
+ * An untouched one (a checkout the task didn't change) never pushes: the
+ * script has no push for it at all. Its tree must be clean as the untouched
+ * rule reads it (boat_clean_tree), and HEAD the pinned commit and already on
+ * the fetched base, wherever that base moved; checked before its fetch, and
+ * again right before the first push, after every fetch and rebase.
  *
  * Each repo that landed prints what it pushed, how many commits, and the
  * base it went onto: the fetched base, read before the push (a push moves
  * origin/<base> too), which an Undo reverts to.
- *
- * A refusal before the first push (a check, the fetch, a rebase that
- * stopped) prints BOAT_SHIP_BEFORE_PUSH and exits 4, but only when, read
- * before any other git call, no checkout's own config names a program git
- * could run and none has submodules (boat_runs_nothing): with hooks off too,
- * nothing of a checkout's own can have run, so nothing can have pushed.
- * Otherwise, and after BOAT_SHIP_PUSHING (printed before the first push),
- * a failure exits 3. Only the first is a ship that certainly pushed nothing
- * (see ship's `beforePush`).
  */
 export function shipScript(targets: ShipTarget[]): string {
   const each = (body: (target: ShipTarget, index: number) => string) => targets.map(body).join("\n");
-  const untouched = (body: (target: ShipTarget, index: number) => string) => targets.map((target, index) => target.expect?.untouched ? body(target, index) : "").filter(Boolean).join("\n");
+  // An untouched target gets no step that could push: only its checks.
+  const pushed = (body: (target: ShipTarget, index: number) => string) => targets.map((target, index) => (target.expect?.untouched ? "" : body(target, index))).filter(Boolean).join("\n");
+  const untouched = (body: (target: ShipTarget, index: number) => string) => targets.map((target, index) => (target.expect?.untouched ? body(target, index) : "")).filter(Boolean).join("\n");
+  const base = (target: ShipTarget) => shellQuote(`origin/${target.baseBranch}`);
+  /** An untouched checkout as the push needs it: clean, at the pinned commit, already on the fetched base. */
+  const stillUntouched = (target: ShipTarget, index: number) => `DIRTY=$(boat_clean_tree 2>&1) || fail ${index} dirty "$DIRTY"
+[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect!.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"
+[ "$(git rev-list --count ${base(target)}..HEAD)" = "0" ] || fail ${index} moved "base $(git rev-parse ${base(target)})"`;
   return `set -uo pipefail
 export GIT_TERMINAL_PROMPT=0
 ${SAFE_GIT_FN}
-${GIT_CHECKOUT_FNS}
-PUSHING=0
-# 1 when a checkout's own config could have git run a program of its own (hooks never run).
-OWN_CODE=0
-# Stop: 4 when no push has started and nothing of a checkout's own can have run, else 3.
-stop() { if [ "$PUSHING" = 0 ] && [ "$OWN_CODE" = 0 ]; then echo "BOAT_SHIP_BEFORE_PUSH"; exit 4; fi; exit 3; }
-fail() { echo "BOAT_SHIP_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_SHIP_DETAIL /'; stop; }
+${targets.some((target) => target.expect?.untouched) ? `${CLEAN_TREE_FN}\n` : ""}fail() { echo "BOAT_SHIP_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_SHIP_DETAIL /'; exit 3; }
 # A rebase that stopped (already aborted): the task's head, the base, the
 # conflicting files ($3, one per line) and the base commits that changed them.
 conflict() {
@@ -261,36 +252,30 @@ conflict() {
     local FORK
     FORK=$(git merge-base HEAD "$2" 2>/dev/null) && git log --no-ext-diff --no-textconv --no-merges -n 3 --format='BOAT_SHIP_DETAIL commit %h %s' "$FORK..$2" -- "\${FILES[@]}" 2>/dev/null
   fi
-  stop
+  exit 3
 }
-# Before any other git call: whether every checkout's own config leaves git nothing of its own to run.
-${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
-boat_runs_nothing || OWN_CODE=1`)}
 ${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
 ${target.expect?.untouched ? `DIRTY=$(boat_clean_tree 2>&1) || fail ${index} dirty "$DIRTY"` : `DIRTY=$(git status --porcelain)
 [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"`}
-OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"${target.expect ? `
+OUT=$(git fetch --quiet origin ${fetchBase(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"${target.expect ? `
 [ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"${target.expect.untouched ? `
-[ "$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${shellQuote(target.expect.head)})" = "0" ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : `${target.expect.base ? `
-[ "$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}
-git merge-base --is-ancestor ${shellQuote(`origin/${target.baseBranch}`)} ${shellQuote(target.expect.head)} || fail ${index} diverged "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"`}` : ""}`)}
-${each((target, index) => `cd ${shellQuote(target.path)}
-AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${target.expect ? shellQuote(target.expect.head) : "HEAD"})
-ONTO_${index}=$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})${target.expect ? "" : `
+[ "$(git rev-list --count ${base(target)}..${shellQuote(target.expect.head)})" = "0" ] || fail ${index} moved "base $(git rev-parse ${base(target)})"` : `${target.expect.base ? `
+[ "$(git rev-parse ${base(target)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${base(target)})"` : ""}
+git merge-base --is-ancestor ${base(target)} ${shellQuote(target.expect.head)} || fail ${index} diverged "base $(git rev-parse ${base(target)})"`}` : ""}`)}
+${pushed((target, index) => `cd ${shellQuote(target.path)}
+AHEAD_${index}=$(git rev-list --count ${base(target)}..${target.expect ? shellQuote(target.expect.head) : "HEAD"})
+ONTO_${index}=$(git rev-parse ${base(target)})${target.expect ? "" : `
 if [ "$AHEAD_${index}" != "0" ]; then
-  if ! git rebase --quiet ${shellQuote(`origin/${target.baseBranch}`)} >/dev/null 2>&1; then
-    UNMERGED=$(git -c core.quotePath=false diff --no-ext-diff --no-textconv --name-only --diff-filter=U 2>/dev/null)
+  if ! git rebase --quiet ${base(target)} >/dev/null 2>&1; then
+    UNMERGED=$(git diff --no-ext-diff --no-textconv --name-only --diff-filter=U 2>/dev/null)
     git rebase --abort >/dev/null 2>&1
-    conflict ${index} ${shellQuote(`origin/${target.baseBranch}`)} "$UNMERGED"
+    conflict ${index} ${base(target)} "$UNMERGED"
   fi
 fi`}`)}
-${untouched((target, index) => `# Untouched, right before the first push (after every fetch and rebase): still clean, still the pinned commit.
+${untouched((target, index) => `# Untouched, right before the first push (after every fetch and rebase).
 cd ${shellQuote(target.path)} || fail ${index} missing
-DIRTY=$(boat_clean_tree 2>&1) || fail ${index} dirty "$DIRTY"
-[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect!.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"`)}
-PUSHING=1
-echo "BOAT_SHIP_PUSHING"
-${each((target, index) => `cd ${shellQuote(target.path)}
+${stillUntouched(target, index)}`)}
+${pushed((target, index) => `cd ${shellQuote(target.path)}
 if [ "$AHEAD_${index}" != "0" ]; then${target.expect ? `
   OUT=$(git push --no-verify --quiet origin ${shellQuote(`${target.expect.head}:refs/heads/${target.baseBranch}`)} 2>&1) || fail ${index} push "$OUT"
   echo "BOAT_SHIPPED ${index} ${target.expect.head} $AHEAD_${index} $ONTO_${index}"` : `
@@ -306,11 +291,12 @@ export function parseShipOutput(
   stdout: string,
   targets: ShipTarget[],
 ): ShipResult & { failure: { target: ShipTarget | null; reason: string; detail: string[]; conflict: ShipConflict | null } | null } {
-  const shipped = [...stdout.matchAll(/BOAT_SHIPPED (\d+) ([0-9a-f]{7,40}) (\d+)(?: ([0-9a-f]{7,64}))?/g)].map((match) => {
+  // Whole lines only: a line of git's output can't add an entry or a failure.
+  const shipped = [...stdout.matchAll(/^BOAT_SHIPPED (\d+) ([0-9a-f]{7,40}) (\d+)(?: ([0-9a-f]{7,64}))?$/gm)].map((match) => {
     const target = targets[Number(match[1])]!;
     return { path: target.path, baseBranch: target.baseBranch, sha: match[2]!, commits: Number(match[3]), ...(match[4] ? { base: match[4] } : {}) };
   });
-  const failed = stdout.match(/BOAT_SHIP_ERROR (\d+) (\w+)/);
+  const failed = stdout.match(/^BOAT_SHIP_ERROR (\d+) (\w+)$/m);
   const detail = [...stdout.matchAll(/^BOAT_SHIP_DETAIL (.*)$/gm)].map((match) => match[1]!.trim()).filter(Boolean);
   if (failed === null) return { shipped, failure: null };
   const reason = failed[2]!;
@@ -530,12 +516,7 @@ printf '%s\n' "$OUT" | tr -d '\r' | grep -i '^github-authentication-token-expira
 /**
  * Land a worker's commits on the base branch (see shipScript). Throws the
  * provider's error with code ship_<reason>; its `shipped` lists repos that landed
- * before a later one failed, `conflict` what a conflict stopped on, and
- * `beforePush` is true only when the script certainly pushed nothing: it
- * exited 4 having said so (only when hooks were off for every git call and
- * no checkout's own config could run anything, see shipScript), never said
- * it started pushing, and nothing landed. Any other failure (a push, an
- * exit or output it doesn't expect, a timeout) may have pushed.
+ * before a later one failed, and `conflict` what a conflict stopped on.
  * `shippedBy`: the task of this plugin that shipped a base commit, if any.
  */
 export async function ship(provider: RepoProvider, id: string, targets: ShipTarget[], signal?: AbortSignal, shippedBy?: (sha: string) => string | null): Promise<ShipResult> {
@@ -554,14 +535,12 @@ export async function ship(provider: RepoProvider, id: string, targets: ShipTarg
       diverged: `${target?.baseBranch ?? "the base branch"} moved past the approved commit (${detail.at(-1) ?? "diverged"}), and an approved ship pushes exactly that commit, never a rebased one; nothing was pushed. Have the task rebase, then get the new head approved`,
     };
     const partial = parsed.shipped.length > 0 ? ` Already shipped: ${parsed.shipped.map((entry) => `${entry.path} → ${entry.baseBranch}`).join(", ")}.` : "";
-    const beforePush = result.exitCode === 4 && /^BOAT_SHIP_BEFORE_PUSH$/m.test(result.stdout) && !/^BOAT_SHIP_PUSHING$/m.test(result.stdout) && parsed.shipped.length === 0;
     throw Object.assign(wordsOf(provider).error(`Couldn't ship ${where}: ${why[reason] ?? reason}.${partial}`, { code: `ship_${reason}` }), {
       shipped: parsed.shipped,
       conflict: conflict !== null && target !== null ? { ...conflict, path: target.path, baseBranch: target.baseBranch } : null,
-      beforePush,
     });
   }
-  if (!result.stdout.includes("BOAT_SHIP_DONE")) {
+  if (!/^BOAT_SHIP_DONE$/m.test(result.stdout)) {
     const detail = `${result.stderr}\n${result.stdout}`.trim().split("\n").slice(-4).join(" ");
     throw Object.assign(wordsOf(provider).error(`Shipping failed: ${detail || `exit code ${result.exitCode}`}`, { code: "ship_failed" }), { shipped: parsed.shipped });
   }

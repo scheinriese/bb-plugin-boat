@@ -250,60 +250,6 @@ test("Team on: a push that fails after using the grant keeps the use spent and t
   assert.ok(problems.some((i) => i.title.startsWith("Ship the sticky header: it failed after using the approval.")), "Today lists it under Problems");
 });
 
-test("Team on: the sandbox's last check refusing before any push gives the grant's use back, and the same grant ships after", async (t) => {
-  const e = await setup(t);
-  const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id), { threadId: "thr_orch" });
-  const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
-  await e.approveInTray(ask.id);
-  // The head matches and the use is spent; then the ship script's own check finds a file and stops before any push.
-  e.edit((current) => {
-    current.shipOutput = "BOAT_SHIP_ERROR 0 dirty\nBOAT_SHIP_DETAIL ?? notes.txt\nBOAT_SHIP_BEFORE_PUSH\n";
-    current.shipExitCode = 4;
-  });
-  let from = e.sent.length;
-  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" })), /"Ship started: a 1 s hold first/);
-  assert.match(await shipPosted(e.sent, e.task.id, from), /Not shipped: task t_[0-9a-f]+ .*changes that aren't committed \(\?\? notes\.txt\)/);
-  const [restored] = await e.grants(ask.id);
-  assert.deepEqual([restored.usesLeft, restored.status], [1, "active"], "the use came back");
-  assert.equal((await e.state()).asks.find((a) => a.id === ask.id)!.after.failure, null, "nothing failed after the use");
-  assert.equal((await e.state()).incidents.filter((i) => !i.resolvedAt && i.title.includes("failed after using the approval")).length, 0);
-  // The file's gone: the same grant ships, once.
-  e.edit((current) => {
-    delete current.shipOutput;
-    delete current.shipExitCode;
-  });
-  from = e.sent.length;
-  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" })), /"Ship started: a 1 s hold first/);
-  assert.match(await shipPosted(e.sent, e.task.id, from), /Shipped 2 commits to master \(abcdef1\)/);
-  const [used] = await e.grants(ask.id);
-  assert.deepEqual([used.usesLeft, used.status], [0, "used"]);
-  assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id }, { threadId: "thr_orch" })), /used, expired or revoked/);
-});
-
-test("Team on: a failure that may have pushed keeps the grant's use spent (a push that started, an exit or output the plugin doesn't expect)", async (t) => {
-  const e = await setup(t);
-  for (const [n, output, exitCode] of [
-    [1, "BOAT_SHIP_PUSHING\nBOAT_SHIP_ERROR 0 push\nBOAT_SHIP_DETAIL rejected\n", 3],
-    [2, "BOAT_SHIP_ERROR 0 dirty\nBOAT_SHIP_DETAIL ?? notes.txt\nBOAT_SHIP_BEFORE_PUSH\n", 0],
-    [3, "BOAT_SHIP_ERROR 0 dirty\nBOAT_SHIP_DETAIL ?? notes.txt\nBOAT_SHIP_BEFORE_PUSH\nBOAT_SHIP_PUSHING\n", 4],
-    [4, "", 4],
-  ] as const) {
-    const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id, `Ship the sticky header ${n}`), { threadId: "thr_orch" });
-    const { ask } = JSON.parse((created as { content: { text: string }[] }).content[0].text) as { ask: Ask };
-    await e.approveInTray(ask.id);
-    e.edit((current) => {
-      current.shipOutput = output;
-      current.shipExitCode = exitCode;
-    });
-    const from = e.sent.length;
-    assert.match(e.text(await e.harness.callAgentTool("boat_ship", { task_id: e.task.id, keep_open: true }, { threadId: "thr_orch" })), /"Ship started: a 1 s hold first/);
-    assert.match(await shipPosted(e.sent, e.task.id, from), /Not shipped: task t_[0-9a-f]+ /);
-    const [grant] = await e.grants(ask.id);
-    assert.deepEqual([grant.usesLeft, grant.status], [0, "used"], `case ${n}`);
-    assert.ok((await e.state()).asks.find((a) => a.id === ask.id)!.after.failure, `case ${n}: the ask records the failure`);
-  }
-});
-
 test("Team on: a ship refused before its use records no failure", async (t) => {
   const e = await setup(t);
   const created = await e.harness.callAgentTool("team_create_ask", e.ask(e.lead.id), { threadId: "thr_orch" });

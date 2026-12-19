@@ -13,88 +13,83 @@ export interface HeadTarget { path: string; baseBranch: string }
  * the ship script (src/sandbox-repos.ts shipScript), so nothing a checkout
  * controls runs through those calls: no hooks (core.hooksPath=/dev/null, so a
  * reference-transaction or post-checkout hook never runs during a fetch, a
- * rebase or the push), no fsmonitor, no signing or signature check, no ext::
- * transport, no submodule recursion and no tags pushed along. What a
- * checkout's own config can still have git run (a filter driver, a credential
- * helper) is read by boat_runs_nothing. Every git call in those scripts is a
- * plain `git`; `command git` is only here.
+ * rebase or the push), no fsmonitor, no automatic gc or maintenance, no
+ * replace refs or grafts (nor git's hint about the graft file), no signing
+ * or signature check, no ext:: transport, no submodule recursion and no tags
+ * pushed along; paths are printed as they are. Every git call in those
+ * scripts is a plain `git`; `command git` is only here.
  */
-export const SAFE_GIT_FN = `git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c log.showSignature=false -c commit.gpgSign=false -c push.gpgSign=false -c protocol.ext.allow=never -c fetch.recurseSubmodules=false -c push.recurseSubmodules=no -c push.followTags=false "$@"; }`;
+export const SAFE_GIT_FN = `git() { GIT_GRAFT_FILE=/dev/null command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0 -c core.useReplaceRefs=false -c advice.graftFileDeprecated=false -c core.quotePath=false -c log.showSignature=false -c commit.gpgSign=false -c push.gpgSign=false -c protocol.ext.allow=never -c fetch.recurseSubmodules=false -c push.recurseSubmodules=no -c push.followTags=false "$@"; }`;
 
 /**
- * Shell functions on the checkout in the current folder, after SAFE_GIT_FN:
- *
- * boat_own_config <regex>: whether the checkout's own config (local, and
- * per worktree when that's on, includes followed) has a key matching it:
- * exits 0 when it does, 1 when not, 2 when it can't be read.
- *
- * boat_clean_tree: whether the checkout is clean, read so nothing in the
- * sandbox can hide a change from it. It runs git status (untracked files
+ * A shell function, boat_clean_tree (after SAFE_GIT_FN): whether the
+ * checkout in the current folder is clean, read so the usual ways to hide a
+ * change from git status don't. It runs git status (untracked files
  * included, submodules too) with git's environment variables unset and with
  * no fsmonitor, untracked cache, global excludes or attributes file, case
  * folding, line-ending, file-mode or stat shortcut, and git pointed at this
- * folder whatever core.worktree says. It fails closed on what git status
- * can't be trusted with, read before git status runs: an index entry git is
- * told to skip (skip-worktree, or assume-unchanged: `git ls-files -v` tags S
- * or lowercase), exclude or attributes rules of the checkout's own
- * (info/exclude, info/attributes) and a filter driver in its own config
- * (which git status would run); then a .gitattributes git doesn't track and
- * ignores, and a .gitignore git doesn't track that's ignored by anything but
- * a rule the repo tracks (one that ignores itself, say; a .venv/.gitignore in
- * a folder the repo ignores is fine). Prints what it found; exits non-zero
- * when the tree isn't clean or can't be read. For the untouched rule
- * (leftUntouched) and an untouched repo's checks in the ship script.
- *
- * boat_runs_nothing: whether git can run nothing of the checkout's own here:
- * its own config names no program git would run (a filter or merge driver, a
- * credential helper, an ssh, proxy or askpass command, a remote's
- * upload-pack or receive-pack, another transport or a URL rewrite) and it has
- * no submodules. Hooks are off for every call already (SAFE_GIT_FN). Only the
- * ship script's "refused before any push" rests on it.
+ * folder whatever core.worktree says. It fails closed, read before git
+ * status runs, on an index entry git is told to skip (skip-worktree, or
+ * assume-unchanged: `git ls-files -v` tags S or lowercase), exclude or
+ * attributes rules of the checkout's own (info/exclude, info/attributes) and
+ * a filter driver in its own config or its worktree's (which git status
+ * would run); then on a .gitignore or .gitattributes git doesn't track and
+ * ignores, unless the folder it's in has no tracked files (an installed
+ * package's, as in node_modules/<package>/.gitattributes, or a venv's own
+ * .gitignore of "*"). Prints what it found; exits non-zero when the tree
+ * isn't clean or can't be read. For the untouched rule (leftUntouched) and
+ * an untouched repo's checks in the ship script.
  */
-export const GIT_CHECKOUT_FNS = `boat_own_config() (
-  SCOPES=--local
-  if [ "$(git config --bool extensions.worktreeConfig 2>/dev/null)" = true ]; then SCOPES="--local --worktree"; fi
-  for SCOPE in $SCOPES; do
-    RC=0; git config "$SCOPE" --includes --get-regexp "$1" >/dev/null 2>&1 || RC=$?
-    case $RC in (0) exit 0 ;; (1) ;; (*) exit 2 ;; esac
-  done
-  exit 1
-)
-boat_clean_tree() (
+export const CLEAN_TREE_FN = `boat_clean_tree() (
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
   set -- --work-tree="$PWD" -c core.fsmonitor=false -c core.untrackedCache=false -c status.showUntrackedFiles=all -c diff.ignoreSubmodules=none -c core.excludesFile=/dev/null -c core.attributesFile=/dev/null -c core.ignoreCase=false -c core.precomposeUnicode=false -c core.autocrlf=false -c core.fileMode=true -c core.symlinks=true -c core.ignoreStat=false -c core.checkStat=default -c core.trustctime=true
-  FLAGS=$(git "$@" ls-files -v 2>&1) || { echo "git ls-files failed: $FLAGS"; exit 1; }
+  FLAGS=$(git "$@" ls-files -v 2>/dev/null) || { echo "git ls-files failed"; exit 1; }
   HIDDEN=$(printf '%s\\n' "$FLAGS" | grep -m 3 '^[a-zS] ' || true)
   [ -z "$HIDDEN" ] || { echo "files git is told to skip (skip-worktree or assume-unchanged)"; printf '%s\\n' "$HIDDEN"; exit 1; }
   for RULES in info/exclude info/attributes; do
     FILE=$(git rev-parse --git-path "$RULES") || { echo "git couldn't find $RULES"; exit 1; }
     if [ -s "$FILE" ] && grep -v -e '^[[:space:]]*$' -e '^#' "$FILE" >/dev/null 2>&1; then echo "the checkout's own $RULES has rules"; exit 1; fi
   done
-  RC=0; boat_own_config '^filter[.]' || RC=$?
-  case $RC in (0) echo "the checkout's own config has a filter driver"; exit 1 ;; (1) ;; (*) echo "git couldn't read the checkout's own config"; exit 1 ;; esac
-  OUT=$(git "$@" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) || { echo "git status failed: $OUT"; exit 1; }
+  for NAME in config config.worktree; do
+    FILE=$(git rev-parse --git-path "$NAME") || { echo "git couldn't find its $NAME"; exit 1; }
+    [ -e "$FILE" ] || continue
+    RC=0; git config --file "$FILE" --includes --get-regexp '^filter[.]' >/dev/null 2>&1 || RC=$?
+    case $RC in (0) echo "the checkout's own config has a filter driver"; exit 1 ;; (1) ;; (*) echo "git couldn't read the checkout's own config"; exit 1 ;; esac
+  done
+  OUT=$(git "$@" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null) || { echo "git status failed"; exit 1; }
   [ -z "$OUT" ] || { printf '%s\\n' "$OUT"; exit 1; }
-  IGNORED=$(git "$@" ls-files --others --ignored --exclude-standard -- ':(glob)**/.gitignore' ':(glob)**/.gitattributes' 2>&1) || { echo "git ls-files failed: $IGNORED"; exit 1; }
+  IGNORED=$(git "$@" ls-files --others --ignored --exclude-standard -- ':(glob)**/.gitignore' ':(glob)**/.gitattributes' 2>/dev/null) || { echo "git ls-files failed"; exit 1; }
   [ -n "$IGNORED" ] || exit 0
-  ATTRIBUTES=$(printf '%s\\n' "$IGNORED" | grep -E '(^|/)[.]gitattributes"?$' || true)
-  [ -z "$ATTRIBUTES" ] || { echo "a .gitattributes git doesn't track"; printf '%s\\n' "$ATTRIBUTES" | sed -n '1,3p'; exit 1; }
-  WHY=$(printf '%s\\n' "$IGNORED" | git "$@" check-ignore -v --stdin 2>&1) || { echo "git check-ignore failed: $WHY"; exit 1; }
-  printf '%s\\n' "$WHY" | sed 's/:.*//' | sort -u | while IFS= read -r SOURCE; do
-    git "$@" ls-files --error-unmatch -- ":(literal)$SOURCE" >/dev/null 2>&1 || { echo "a .gitignore git doesn't track hides files"; printf '%s\\n' "$WHY" | grep -F -m 3 "$SOURCE:"; exit 1; }
-  done || exit 1
-)
-boat_runs_nothing() (
-  set -o pipefail
-  RC=0; boat_own_config '^(filter[.].+[.](clean|smudge|process)|merge[.].+[.]driver|credential[.](.+[.])?helper|core[.](sshcommand|askpass|gitproxy|alternaterefscommand)|remote[.].+[.](uploadpack|receivepack|vcs)|url[.].+[.](insteadof|pushinsteadof))$' || RC=$?
-  [ "$RC" = 1 ] || exit 1
-  git ls-files --stage | awk '$1 == "160000" { found = 1 } END { exit found }'
+  # Fine in a folder with no tracked files (its top folder first, once: node_modules); anywhere else it could hide a change.
+  NL='
+'
+  printf '%s\\n' "$IGNORED" | {
+    EMPTY=$NL
+    while IFS= read -r FOUND; do
+      case "$FOUND" in
+        (\\"*) ;;
+        (*/*)
+          TOP=\${FOUND%%/*}
+          case "$EMPTY" in (*"$NL$TOP$NL"*) continue ;; esac
+          RC=0; git "$@" ls-files --error-unmatch -- ":(literal)$TOP" >/dev/null 2>&1 || RC=$?
+          case $RC in (1) EMPTY="$EMPTY$TOP$NL"; continue ;; (0) ;; (*) echo "git ls-files failed"; exit 1 ;; esac
+          RC=0; git "$@" ls-files --error-unmatch -- ":(literal)\${FOUND%/*}" >/dev/null 2>&1 || RC=$?
+          case $RC in (1) continue ;; (0) ;; (*) echo "git ls-files failed"; exit 1 ;; esac ;;
+      esac
+      echo "a .gitignore or .gitattributes git doesn't track, in a folder with tracked files"; printf '%s\\n' "$FOUND"; exit 1
+    done
+  } || exit 1
 )`;
+
+/** The refspec a ship's fetch of the base uses: always into origin/<base>, whatever the checkout's own fetch config maps. */
+export function fetchBase(baseBranch: string): string {
+  return shellQuote(`+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`);
+}
 
 /**
  * A head as read now. Only when the read asked for the tree (`tree`):
  * `dirty`, whether the checkout has uncommitted or untracked files or
- * anything that could hide one (boat_clean_tree in GIT_CHECKOUT_FNS; a tree it couldn't read is
+ * anything that could hide one (boat_clean_tree in CLEAN_TREE_FN; a tree it couldn't read is
  * dirty), absent when there's no answer (count it as changed); and `behind`, how many
  * commits of the base the head doesn't have (0: the base is an ancestor of
  * the head, so a pinned push of it is a fast-forward).
@@ -110,10 +105,10 @@ export type HeadRead = RepoHead & { dirty?: boolean; behind?: number };
  * or when it can't be read).
  */
 export function headsScript(targets: readonly HeadTarget[], options: { fetch?: boolean; tree?: boolean } = {}): string {
-  return `set -eu\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_OPTIONAL_LOCKS=0\n${SAFE_GIT_FN}\n${options.tree ? `${GIT_CHECKOUT_FNS}\n` : ""}${targets.map((target, index) => {
+  return `set -eu\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_OPTIONAL_LOCKS=0\n${SAFE_GIT_FN}\n${options.tree ? `${CLEAN_TREE_FN}\n` : ""}${targets.map((target, index) => {
     const base = shellQuote(`origin/${target.baseBranch}`);
     return `cd ${shellQuote(target.path)}
-${options.fetch ? `git fetch --quiet origin ${shellQuote(target.baseBranch)}\n` : ""}HEAD_SHA=$(git rev-parse --verify HEAD)
+${options.fetch ? `git fetch --quiet origin ${fetchBase(target.baseBranch)}\n` : ""}HEAD_SHA=$(git rev-parse --verify HEAD)
 BASE_SHA=$(git rev-parse --verify ${base})
 BRANCH=$(git symbolic-ref --short HEAD)
 COUNT=$(git rev-list --count "$BASE_SHA..$HEAD_SHA")
