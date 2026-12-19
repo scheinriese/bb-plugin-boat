@@ -1248,7 +1248,19 @@ path) with what shipped, and the task's `shipped` event names the grant and
 ask. A push that fails after the use was spent (a conflict, say) keeps the
 use spent: the ask records why (`after.failure`, event `effect-failed`), its
 receipt says "failed HH:MM: <reason> · the approval's use was spent; ask
-again", and Today lists it under Problems.
+again", and Today lists it under Problems. The one exception is a ship
+that certainly pushed nothing: the ship script's own checks refused before
+its first push (an untouched repo that got a file after the last read,
+say), so it printed `BOAT_SHIP_BEFORE_PUSH` and exited 4, never printed
+`BOAT_SHIP_PUSHING` (said right before the first push), and nothing
+landed (`beforePush` in `src/sandbox-repos.ts`, `refusedBeforePush`). Then
+`restoreGrantUse` gives that use back, but only while the grant's and the
+ask's revisions are still exactly what the spend left (no other use,
+Cancel, revoke or answer since): at most once, never past the grant's
+uses, and the ask records it (event `grant-restored`, no failure). Any
+other outcome (a push that started, another exit, output that's missing
+or doesn't say so, a timeout) keeps the use spent, so a ship that may have
+pushed never gets a second one.
 
 **When it blocks.** The refusal names both reasons and tells the agent to
 raise a scoped Approve ask (`team_create_ask`, verb Approve, one
@@ -1582,9 +1594,20 @@ orchestrator chat:
   again; a different head refuses, in any repo. A moved base refuses in the
   task's own repo, and in every other repo the task changed: commits on top
   of its base (when reviewed, or now), or uncommitted or untracked files
-  now (the read runs `git status --porcelain --untracked-files=all` with no
-  fsmonitor hook; `headCheck`, `leftUntouched`). A repo whose state can't
-  be read (no status, or two answers for it) counts as changed. A repo the
+  now, or anything that could hide one (`CLEAN_TREE_FN` in
+  `src/review-heads.ts`; `headCheck`, `leftUntouched`). The read runs `git
+  status --porcelain --untracked-files=all` with git's environment
+  variables unset and no fsmonitor, untracked cache, global excludes or
+  attributes, case folding, line-ending, file-mode or stat shortcut, and
+  counts as changed an index entry git is told to skip (skip-worktree or
+  assume-unchanged: `git ls-files -v` tags `S` or lowercase; a sparse
+  checkout counts too), the checkout's own `info/exclude` or
+  `info/attributes` rules, a filter driver in its own config (included
+  files too), an ignored `.gitattributes` git doesn't track, and an
+  untracked `.gitignore` that's ignored by anything but a rule the repo
+  tracks (one that ignores itself; a `.venv/.gitignore` in a folder the
+  repo ignores is fine). A repo whose state can't be read (no status, or
+  two answers for it) counts as changed. A repo the
   task didn't touch pushes nothing, so its base moving (an automated
   release commit, say) doesn't refuse, nor does a base it was already
   behind when reviewed: its push is pinned as untouched (below), and when
@@ -1814,8 +1837,9 @@ orchestrator chat:
   reviewed base, and that base is an ancestor of the commit. It never
   rebases: it pushes the literal commit (`<sha>:refs/heads/<base>`, a
   fast-forward, never forced), else reports `moved` or `diverged` and
-  pushes nothing. An untouched repo (above) is pinned as `untouched`: HEAD
-  must still be the reviewed commit and already on the fetched base,
+  pushes nothing. An untouched repo (above) is pinned as `untouched`: its
+  tree must still be clean by the same read (else `dirty`), HEAD
+  still the reviewed commit and already on the fetched base,
   wherever that is, and nothing is pushed there; anything else reports
   `moved`, and nothing is pushed in any repo. A merge re-reads the pull request inside the merge's own
   guard and refuses if its head changed.

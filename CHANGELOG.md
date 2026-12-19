@@ -14,13 +14,24 @@
   refuses when its base moved, and so does the task's own repo; a repo
   whose state the plugin can't read counts as touched. An untouched repo
   pushes nothing, wherever its base is (one that was already behind its
-  base at review included): its push step only checks it's still at the
-  approved commit and already on its base. The ship's entry in Delivery
+  base at review included): its push step only checks it's still clean,
+  at the approved commit and already on its base. The clean read can't be
+  fooled into "untouched": an edit under skip-worktree or
+  assume-unchanged, the checkout's own exclude rules, a local filter
+  driver or a .gitignore that hides itself all count as changed. The ship's entry in Delivery
   says what moved (for a ship with the owner's OK, Your move's row and a
   Team ask's receipt too). Refusals name the repo and its branch:
   "acme/docs main moved since review t_… (reviewed on 1a2b3c4, now
   5d6e7f8)". A project can't mark a repo as a build input of another yet,
   so an untouched build input moving doesn't refuse (a follow-up).
+- **A Team grant's use comes back when the ship stopped before any
+  push.** The use is spent right before the sandbox's ship step, so a
+  refusal from that step's own checks (a file that showed up in an
+  untouched repo after the last read, say) used it up though nothing was
+  pushed, and the owner had to approve again. The ship step now says when
+  it stopped before its first push, and only then the use comes back,
+  once. A push that started, or an outcome the plugin can't read, keeps
+  it spent.
 - **A waiting request that started another way never starts a second
   task.** A request queued for usage still fired later, after the owner had
   OK'd starting it on the other agent and the lead dispatched it again:
