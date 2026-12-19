@@ -41,11 +41,16 @@
   install --immutable` (Yarn 2+) or `--frozen-lockfile` (Yarn 1), or `bun
   install --frozen-lockfile`, from the lockfile it finds, at the version
   `packageManager` pins through corepack. By default (`frozen`) it runs
-  only when a tracked lockfile, package.json (any of them, the workspace
-  members' and more) or package manager settings file (`.npmrc`,
-  `pnpm-workspace.yaml` and the like) changed since the sandbox's last install
-  that passed, or that record or node_modules is missing; the record is
-  kept in the sandbox user's state folder, never in the repo. So a
+  only when a lockfile, package.json (any of them, the workspace members'
+  and more, an ignored one too) or package manager settings file
+  (`.npmrc`, `pnpm-workspace.yaml` and the like), node, the manager or its
+  environment changed since the sandbox's last install that passed, or
+  something else installed into node_modules since, or that record or
+  node_modules is missing; the record is kept in the sandbox user's state
+  folder, never in the repo. Where it can't follow what the install reads
+  (a link among those files, a dependency or workspace with a path,
+  install scripts of the repo's own, a pnpmfile or yarn plugins), it
+  installs every time. So a
   dependency added to package.json without updating the lockfile refuses
   the ship as out of date, instead of the install being skipped. `bb boat project set
   <id> --install always` installs before every run, `--install off` never;

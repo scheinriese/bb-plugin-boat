@@ -310,14 +310,19 @@ the commit's lockfile. A failing install refuses the ship with its own
 reason and the last lines of its output, with anything shaped like a
 token, or a password in a link, hidden. The record of the last install
 that passed (a hash of the git blob IDs of every tracked package.json,
-lockfile and package manager settings file outside node_modules,
-`packageManager` and the command, read from git's object store, so a
-tracked link counts as its own text and nothing outside the checkout is
-read) lives in the sandbox user's state folder
+lockfile and package manager settings file outside node_modules, the
+bytes of ignored files of those names, `packageManager`, the command,
+node's version and the managers' environment, with no variable named like
+a credential, and the user's settings files by their stat, never read;
+and a stamp of node_modules as the install left it) lives in the sandbox
+user's state folder
 (`~/.local/state/harbormaster/installs`), never in the checkout, so it
 never shows in git; changing or deleting it only makes the plugin
 install again or skip an install, never changes what's verified or
-pushed. `bb boat project set <id> --install off` turns it off for a
+pushed. It reads none of those files through a link: a link among them,
+or one to a folder, means it installs every time and records nothing, as
+does a path to elsewhere or install-time code of the repo's own, which the
+record can't follow. `bb boat project set <id> --install off` turns it off for a
 project, `always` installs before every run.
 
 **A project's own checks.** Where package.json's scripts aren't the right

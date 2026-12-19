@@ -270,53 +270,151 @@ test("a workspace member added under an existing glob: the key changes, so the f
   }
 });
 
-test("a tracked link counts as its own text, never its target: a change outside the checkout or in node_modules doesn't count, re-pointing the link does", () => {
+test("a link among the install's inputs, or one to a folder, has no key: it installs every run, whatever its target does, and records nothing", () => {
   const box = sandbox();
   mkdirSync(join(box.dir, "outside-ws"));
   writeFileSync(join(box.dir, "outside-ws", "package.json"), member("outside-ws"));
-  writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg"));
-  writeFileSync(join(box.dir, "other-pkg.json"), member("other-pkg"));
+  writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["left-pad"]));
   writeFileSync(join(box.dir, "outside-npmrc"), "fund=false\n");
-  const importers = ["packages/ui", "packages/ext", "packages/mods", "packages/file"].map((dir) => `\n  ${dir}:\n    dependencies: {}\n`).join("");
+  const importers = ["packages/ui", "packages/ext", "packages/mods"].map((dir) => `\n  ${dir}:\n    dependencies: {}\n`).join("");
   const lock = `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n${importers}\npackages:\n\n  left-pad@0.1.1:\n    resolution: {}\n`;
-  const repo = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": lock, "packages/ui/package.json": member("ui") }, "links");
-  // Committed links: a member folder to one outside the checkout, one into node_modules, a member's package.json and
-  // the root's .npmrc to files outside.
-  symlinkSync("../../outside-ws", join(repo.path, "packages", "ext"));
-  symlinkSync("../node_modules/fake", join(repo.path, "packages", "mods"));
-  mkdirSync(join(repo.path, "packages", "file"));
-  symlinkSync("../../../outside-pkg.json", join(repo.path, "packages", "file", "package.json"));
-  symlinkSync("../outside-npmrc", join(repo.path, ".npmrc"));
-  mkdirSync(join(repo.path, "node_modules", "fake"), { recursive: true });
-  writeFileSync(join(repo.path, "node_modules", "fake", "package.json"), member("fake"));
-  const head = commit(repo.path, {});
-  assert.deepEqual(git(repo.path, "ls-files", "-s").split("\n").map((line) => line.split(/\s+/).at(0) + " " + line.split("\t").at(1)).filter((line) => line.startsWith("120000")), [
-    "120000 .npmrc",
-    "120000 packages/ext",
-    "120000 packages/file/package.json",
-    "120000 packages/mods",
-  ]);
-  const targets = (at: string) => [{ path: repo.path, head: at }];
-  const first = run(box, targets(head));
+  const fakeModule = (repo: string) => {
+    mkdirSync(join(repo, "node_modules", "fake"), { recursive: true });
+    writeFileSync(join(repo, "node_modules", "fake", "package.json"), member("fake"));
+  };
+  const cases: { name: string; at: string; to: string; ignore?: boolean; setup?: (repo: string) => void }[] = [
+    { name: "a member's package.json to a file outside", at: "packages/ui/package.json", to: "../../../outside-pkg.json" },
+    { name: "a member folder to one outside", at: "packages/ext", to: "../../outside-ws" },
+    { name: "a folder into node_modules", at: "packages/mods", to: "../node_modules/fake", setup: fakeModule },
+    { name: "the root's .npmrc to a file outside", at: ".npmrc", to: "../outside-npmrc" },
+    { name: "an ignored member folder to one outside", at: "packages/ext", to: "../../outside-ws", ignore: true },
+  ];
+  for (const [index, { name, at, to, ignore, setup }] of cases.entries()) {
+    const repo = checkout(box, { "package.json": manifest(["left-pad"], { workspaces: ["packages/*"] }), "pnpm-lock.yaml": lock, ...(ignore ? { ".gitignore": `node_modules/\n${at}\n` } : {}) }, `links-${index}`);
+    mkdirSync(dirname(join(repo.path, at)), { recursive: true });
+    symlinkSync(to, join(repo.path, at));
+    setup?.(repo.path);
+    const head = commit(repo.path, {});
+    assert.equal(git(repo.path, "ls-files", at) === "", ignore === true, `${name}: tracked or not`);
+    const first = run(box, [{ path: repo.path, head }]);
+    assert.equal(first.ok, true, `${name}: ${reasonOf(first)}`);
+    assert.equal(states(first)[0], "dependency install: ran pnpm install --frozen-lockfile (a package.json, lockfile or package manager setting is a link, or a link leads to a folder) in N s", name);
+    // The target changed: it installs (and would without that too: nothing was recorded).
+    writeFileSync(join(box.dir, "outside-ws", "package.json"), member("outside-ws", ["left-pad"]));
+    writeFileSync(join(box.dir, "outside-npmrc"), `fund=false\n# ${index}\n`);
+    if (index === 0) {
+      // The linked member gained a dependency its lockfile doesn't name: the frozen install refuses, as npm ci would.
+      writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["left-pad", "thumbhash"]));
+      const refused = run(box, [{ path: repo.path, head }]);
+      assert.equal(reasonOf(refused), "dependency install failed (pnpm install --frozen-lockfile): lockfile is out of date with package.json");
+      assert.equal(refused.installs?.[0]?.why, "linked");
+      writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["left-pad"]));
+    }
+    const again = run(box, [{ path: repo.path, head }]);
+    assert.equal(again.ok, true, `${name}: ${reasonOf(again)}`);
+    assert.equal(again.installs?.[0]?.why, "linked", name);
+    rmSync(join(repo.path, "node_modules"), { recursive: true });
+  }
+  assert.deepEqual(box.records(), [], "no key, no record");
+  // A link to a file the install never reads (docs): it counts for nothing, and the install skips as before.
+  const docs = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]), "CLAUDE.md": "# Notes\n" }, "links-docs");
+  symlinkSync("CLAUDE.md", join(docs.path, "AGENTS.md"));
+  const docsHead = commit(docs.path, {});
+  assert.equal(run(box, [{ path: docs.path, head: docsHead }]).installs?.[0]?.why, "nomodules");
+  assert.equal(run(box, [{ path: docs.path, head: docsHead }]).installs?.[0]?.why, "unchanged");
+});
+
+test("files git ignores under those names count by their bytes: a workspace member in an ignored folder installs, and refuses when the lockfile doesn't name it; a build's own package.json installs once", () => {
+  const box = sandbox();
+  const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { workspaces: ["packages/*"] }, "packages/ui": {}, "node_modules/left-pad": {} } });
+  const repo = checkout(box, { ".gitignore": "node_modules/\npackages/new/\ndist/\n", "package.json": manifest(["left-pad"], { workspaces: ["packages/*"] }), "packages/ui/package.json": member("ui"), "package-lock.json": lock }, "ignored");
+  const targets = [{ path: repo.path, head: repo.head }];
+  const first = run(box, targets);
   assert.equal(first.ok, true, reasonOf(first));
-  assert.equal(first.installs?.[0]?.why, "norecord");
-  // The files the links reach changed: the key didn't.
-  writeFileSync(join(box.dir, "outside-ws", "package.json"), member("outside-ws", ["thumbhash"]));
-  writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["thumbhash"]));
-  writeFileSync(join(box.dir, "outside-npmrc"), "fund=false\nregistry=https://registry.example.com/\n");
-  writeFileSync(join(repo.path, "node_modules", "fake", "package.json"), member("fake", ["thumbhash"]));
-  assert.equal(run(box, targets(head)).installs?.[0]?.why, "unchanged");
-  // A link's target gone: still the same key.
-  rmSync(join(box.dir, "outside-ws"), { recursive: true });
-  assert.equal(run(box, targets(head)).installs?.[0]?.why, "unchanged");
-  // The link itself pointing elsewhere: its text changed, so it counts.
-  rmSync(join(repo.path, "packages", "file", "package.json"));
-  symlinkSync("../../../other-pkg.json", join(repo.path, "packages", "file", "package.json"));
-  const repointed = commit(repo.path, {});
-  assert.equal(run(box, targets(repointed)).installs?.[0]?.why, "manifest");
-  // The member in the checkout still counts.
-  const ui = commit(repo.path, { "packages/ui/package.json": member("ui", ["left-pad"]) });
-  assert.equal(run(box, targets(ui)).installs?.[0]?.why, "manifest");
+  // packages/new/ is ignored; it gains a package.json, a member npm ci reads, that the lockfile doesn't name.
+  mkdirSync(join(repo.path, "packages", "new"));
+  writeFileSync(join(repo.path, "packages", "new", "package.json"), member("new"));
+  assert.equal(git(repo.path, "status", "--porcelain"), "", "git doesn't see it");
+  const added = run(box, targets);
+  assert.equal(reasonOf(added), "dependency install failed (npm ci): lockfile is out of date with package.json");
+  assert.equal(added.installs?.[0]?.why, "manifest");
+  // Gone again: it installs (the failed one recorded nothing), and passes.
+  rmSync(join(repo.path, "packages", "new"), { recursive: true });
+  assert.equal(run(box, targets).installs?.[0]?.why, "norecord");
+  // A build's own package.json in dist/, which git ignores: it installs once, then it's part of the key.
+  mkdirSync(join(repo.path, "dist", "cjs"), { recursive: true });
+  writeFileSync(join(repo.path, "dist", "cjs", "package.json"), '{"type":"commonjs"}\n');
+  assert.equal(run(box, targets).installs?.[0]?.why, "manifest");
+  assert.equal(run(box, targets).installs?.[0]?.why, "unchanged");
+  // Files of other names in an ignored folder, and node_modules (never walked, links to folders and all): nothing.
+  writeFileSync(join(repo.path, "dist", "index.js"), "module.exports = 1;\n");
+  mkdirSync(join(repo.path, "node_modules", ".cache", "x"), { recursive: true });
+  writeFileSync(join(repo.path, "node_modules", ".cache", "x", "package.json"), member("x"));
+  symlinkSync("../../packages", join(repo.path, "node_modules", ".cache", "packages"));
+  assert.equal(run(box, targets).installs?.[0]?.why, "unchanged");
+});
+
+test("what the key can't follow has none, so it installs every run: a dependency, override, workspace or setting with a path; install scripts, a pnpmfile, yarn plugins", () => {
+  const box = sandbox();
+  const lock = pnpmLock(["left-pad", "shared"]);
+  const cases: { why: string; files: Record<string, string> }[] = [
+    { why: "local", files: { "package.json": manifest(["left-pad"], { dependencies: { "left-pad": "^0.1.1", shared: "file:../shared" } }) } },
+    { why: "local", files: { "package.json": manifest(["left-pad"], { pnpm: { overrides: { "left-pad": "link:./vendor/left-pad" } } }) } },
+    { why: "local", files: { "package.json": manifest(["left-pad"], { workspaces: ["../shared/*"] }) } },
+    { why: "local", files: { "package.json": manifest(["left-pad"]), "pnpm-workspace.yaml": "packages:\n  - '../shared/*'\n" } },
+    { why: "local", files: { "package.json": manifest(["left-pad"]), ".npmrc": "cafile=../certs/ca.pem\n" } },
+    { why: "scripts", files: { "package.json": manifest(["left-pad"], { scripts: { test: needs("left-pad"), build: needs("left-pad"), postinstall: "node scripts/generate.js" } }) } },
+    { why: "scripts", files: { "package.json": manifest(["left-pad"]), "tools/cli/package.json": JSON.stringify({ name: "cli", scripts: { prepare: "node build.js" } }) } },
+    { why: "scripts", files: { "package.json": manifest(["left-pad"]), ".pnpmfile.cjs": "module.exports = { hooks: {} };\n" } },
+    { why: "scripts", files: { "package.json": manifest(["left-pad"]), ".yarn/plugins/plugin.cjs": "module.exports = {};\n" } },
+  ];
+  for (const [index, { why, files }] of cases.entries()) {
+    const repo = checkout(box, { "pnpm-lock.yaml": lock, ...files }, `unfollowed-${index}`);
+    for (let i = 0; i < 2; i++) {
+      const outcome = run(box, [{ path: repo.path, head: repo.head }]);
+      assert.equal(outcome.ok, true, `${Object.keys(files).join(" ")}: ${reasonOf(outcome)}`);
+      assert.equal(outcome.installs?.[0]?.why, why, JSON.stringify(files));
+    }
+  }
+  assert.deepEqual(box.records(), []);
+  // A path that's no dependency's (a script's), or a workspace: protocol: those count as usual.
+  const fine = checkout(box, { "pnpm-lock.yaml": lock, "package.json": manifest(["left-pad"], { scripts: { test: "./scripts/test.sh", build: needs("left-pad") }, devDependencies: { shared: "workspace:*" } }), "scripts/test.sh": "#!/bin/sh\ntrue\n" }, "unfollowed-fine");
+  assert.equal(run(box, [{ path: fine.path, head: fine.head }]).installs?.[0]?.why, "nomodules");
+  assert.equal(run(box, [{ path: fine.path, head: fine.head }]).installs?.[0]?.why, "unchanged");
+});
+
+test("outside the checkout: node_modules installed into since, the managers' environment or the user's settings changed, each installs again; a check's cache doesn't", () => {
+  const box = sandbox();
+  const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]), "patches/left-pad.patch": "--- a\n+++ b\n", ".yarn/releases/yarn.cjs": "// release\n" });
+  const targets = [{ path: web.path, head: web.head }];
+  const why = (env: NodeJS.ProcessEnv = {}) => run(box, targets, { env }).installs?.[0]?.why;
+  assert.equal(why(), "nomodules");
+  assert.equal(why(), "unchanged");
+  // Another install since (a package added at node_modules' top, or a manager's own file rewritten): it installs.
+  mkdirSync(join(web.path, "node_modules", "extra"));
+  assert.equal(why(), "modules");
+  assert.equal(why(), "unchanged");
+  writeFileSync(join(web.path, "node_modules", ".modules.yaml"), "layoutVersion: 5\n");
+  assert.equal(why(), "modules");
+  // A check's cache in node_modules: not an install.
+  mkdirSync(join(web.path, "node_modules", ".cache", "babel"), { recursive: true });
+  assert.equal(why(), "unchanged");
+  // The managers' environment: it installs; one named like a credential doesn't count.
+  assert.equal(why({ npm_config_node_linker: "hoisted" }), "environment");
+  assert.equal(why({ npm_config_node_linker: "hoisted", npm_config__auth: "changes-every-day" }), "unchanged");
+  // The user's own settings files (another home here, then its .npmrc): by their stat, never read.
+  const home = join(box.dir, "home");
+  mkdirSync(home);
+  const env = { npm_config_node_linker: "hoisted", HOME: home };
+  assert.equal(why(env), "environment");
+  assert.equal(why(env), "unchanged");
+  writeFileSync(join(home, ".npmrc"), "node-linker=isolated\n");
+  assert.equal(why(env), "environment");
+  // A tracked patch, or a file in .yarn: in the checkout.
+  const patched = commit(web.path, { "patches/left-pad.patch": "--- a\n+++ b\n@@ -1 +1 @@\n" });
+  assert.equal(run(box, [{ path: web.path, head: patched }], { env }).installs?.[0]?.why, "manifest");
+  const release = commit(web.path, { ".yarn/releases/yarn.cjs": "// another release\n" });
+  assert.equal(run(box, [{ path: web.path, head: release }], { env }).installs?.[0]?.why, "manifest");
 });
 
 test("the key fails closed: a package.json, lockfile or package manager setting that isn't committed, or git failing, installs and records nothing", () => {
@@ -332,7 +430,7 @@ test("the key fails closed: a package.json, lockfile or package manager setting 
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  assert.match(plan(), /^skip unchanged [0-9a-f]{64}-[0-9a-f]{64} pnpm pnpm-lock\.yaml pnpm install --frozen-lockfile$/);
+  assert.match(plan(), /^skip unchanged [0-9a-f]{64}-[0-9a-f]{64}-[0-9a-f]{64} pnpm pnpm-lock\.yaml pnpm install --frozen-lockfile$/);
   // Edited and not committed, or new and untracked, anywhere but node_modules: no key, so it installs and forgets the record.
   const edits: [string, string][] = [
     ["package.json", manifest(["left-pad", "thumbhash"])],
@@ -355,7 +453,7 @@ test("the key fails closed: a package.json, lockfile or package manager setting 
   // Some other file, or one in node_modules: the key is the commit's.
   writeFileSync(join(web.path, "notes.txt"), "draft\n");
   writeFileSync(join(web.path, "node_modules", "package.json"), member("modules"));
-  assert.match(plan(), /^run norecord [0-9a-f]{64}-[0-9a-f]{64} pnpm /);
+  assert.match(plan(), /^run norecord [0-9a-f]{64}-[0-9a-f]{64}-[0-9a-f]{64} pnpm /);
   rmSync(join(web.path, "notes.txt"));
   // git can't read the commit: no key.
   assert.equal(plan("0".repeat(40)), "run nokey none pnpm pnpm-lock.yaml pnpm install --frozen-lockfile");
@@ -404,6 +502,15 @@ test("off never installs; always installs before every run", () => {
     assert.equal(states(always)[0], "dependency install: ran pnpm install --frozen-lockfile (set to always) in N s");
   }
   assert.equal(box.installs().length, 2);
+  assert.equal(box.records().length, 1, "always records the key it installed");
+  // always where there's no key (a link among the inputs): it installs all the same, and records none.
+  symlinkSync("package.json", join(web.path, ".npmrc"));
+  const linked = commit(web.path, {});
+  const noKey = run(box, [{ path: web.path, head: linked }], { install: "always" });
+  assert.equal(noKey.ok, true, reasonOf(noKey));
+  assert.equal(noKey.installs?.[0]?.why, "always");
+  assert.equal(box.installs().length, 3);
+  assert.deepEqual(box.records(), []);
   assert.throws(() => checksScript(targets, null, "sometimes" as DependencyInstall), /isn't a dependency install setting \(frozen, always, off\)/);
 });
 

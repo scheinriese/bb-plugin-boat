@@ -1764,24 +1764,39 @@ orchestrator chat:
   the key isn't the one recorded at the last install that passed in that
   checkout (`$XDG_STATE_HOME/harbormaster/installs/`, never in the
   checkout; removed before an install runs), or node_modules (or Yarn's
-  `.pnp.cjs`) is missing; `always` every run; `off` never. The key is
-  deliberately more than the install reads, and parses no lockfile or
-  workspace glob: the git blob ID (from `git ls-tree -r` of the pin) of
-  every tracked file, anywhere but under node_modules, named
-  `package.json`, `pnpm-workspace.yaml`, a lockfile's name, `.npmrc`,
-  `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs` or `bunfig.toml`, with
-  `packageManager` and the command. Its first part is the lockfiles' alone
-  (a change says `changed`; the rest says `manifest`). So a dependency
-  added to a package.json, or a workspace member added under a glob, runs
-  the install, which fails as out of date; a package.json that isn't a
-  member's (a test fixture) only installs once more. The blob IDs come from
-  git's object store, which the verification just checked, so a tracked
-  link counts as its own text, never its target. It fails closed: one of
-  those files changed or new and not committed (`dirty`), or git failing
-  (`nokey`), installs and records nothing (the check run refuses such a
-  checkout before the install anyway). The lockfile only picks the command
-  (`npm-shrinkwrap.json` before `package-lock.json`, as `npm ci` reads
-  it). No package.json or no lockfile skips it. It runs with stdin closed and its own limit
+  `.pnp.cjs`) is missing, or node_modules was installed into since (the
+  record also holds a stamp of each manager's own files in it and of each
+  package at its top; a check's cache in a dot folder doesn't count; says
+  `modules`); `always` every run; `off` never. The key is deliberately more
+  than the install reads, and parses no lockfile or workspace glob. Its
+  three parts: the git blob ID (from `git ls-tree -r` of the pin, whose
+  objects the verification just checked) of every tracked lockfile (a
+  change says `changed`); the same of every tracked `package.json`,
+  `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
+  `.pnpmfile.cjs`, `bunfig.toml`, file in `.yarn/` and `.patch` file, and
+  the bytes of each file git ignores under one of those names (found with
+  `git ls-files --others --ignored --directory`, then a walk of each
+  ignored folder that never enters node_modules), with `packageManager` and
+  the command (`manifest`); and node's version and platform, the command on
+  `PATH`, the user's package manager settings files (by their stat, never
+  read) and the managers' environment variables, none named like a
+  credential (`environment`). Nothing under node_modules counts. So a
+  dependency added to a package.json, or a workspace member added under a
+  glob, in an ignored folder or not, runs the install, which fails as out
+  of date; a package.json that isn't a member's (a test fixture, a build's
+  `dist/package.json`) only installs once more. Where the key can't follow
+  what the install reads, there is none: it installs every run, records
+  nothing and says why: one of those files changed or new and not
+  committed (`dirty`; the check run refuses such a checkout before the
+  install anyway); one of them a link, tracked or ignored, or a link to a
+  folder a workspace glob could walk (`linked`); more than 50,000 ignored
+  files to look through (`ignored`); a dependency, override, workspace or
+  setting with a path, in the checkout or out of it (`local`); install
+  scripts in any package.json, a `.pnpmfile.cjs` or yarn plugins, code that
+  can read any file (`scripts`); or git failing (`nokey`). The lockfile
+  only picks the command (`npm-shrinkwrap.json` before
+  `package-lock.json`, as `npm ci` reads it). No package.json or no
+  lockfile skips it. It runs with stdin closed and its own limit
   (`INSTALL_LIMIT_SECONDS`, 15 minutes). A failure stops the run
   (`BOAT_INSTALL_DONE` with its code and its last 20 lines): `parseChecks`
   refuses with "dependency install failed (<command>): <cause>" (the

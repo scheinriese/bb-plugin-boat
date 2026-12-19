@@ -413,25 +413,34 @@ try {
  * it), its version from packageManager through corepack when the sandbox
  * has it, and yarn's flag from its major version (packageManager, or a
  * berry lockfile's __metadata). The key is deliberately more than the
- * install reads, and parses no lockfile or workspace glob: the git blob ID
- * of every file the pin tracks named package.json, pnpm-workspace.yaml, a
- * lockfile's name, .npmrc, .yarnrc, .yarnrc.yml, .pnpmfile.cjs or
- * bunfig.toml, anywhere but under node_modules, as git ls-tree lists them
- * (from git's object store, which VERIFY just checked against their IDs, so
- * a link counts as its own text, never its target), with packageManager and
- * the command; its first part the lockfiles' alone. So a dependency or a
- * workspace member added to any package.json installs, and its frozen
- * install fails as out of date instead of the run skipping it; a
- * package.json that isn't a member's only installs once more. It fails
- * closed: one of those files changed or new and not committed (dirty), or
- * git failing (nokey), installs and records nothing. The record of the last
- * install that passed here holds the key, in the sandbox user's state
- * folder (never in the checkout), one file per checkout. frozen skips when
- * the record matches and node_modules (or yarn's .pnp.cjs) is there, and
- * says which part changed when it doesn't (changed: a lockfile; manifest:
- * the rest); always never skips. A run forgets the record first, so only an
- * install that passed records one (`record <state> <key> <command>`, none
- * for the key `none`). Exported so tests can run its plan by itself.
+ * install reads, and parses no lockfile or workspace glob. Its three parts:
+ * the git blob ID (git ls-tree -r of the pin, whose objects VERIFY just
+ * checked) of every tracked lockfile; the same of every tracked
+ * package.json, pnpm-workspace.yaml, .npmrc, .yarnrc, .yarnrc.yml,
+ * .pnpmfile.cjs, bunfig.toml, file in .yarn and .patch, and the bytes of
+ * each file git ignores under one of those names (a workspace member in an
+ * ignored folder), with packageManager and the command; and node's version
+ * and platform, the command on PATH, the user's package manager settings
+ * files (by their stat, never read) and the managers' environment variables
+ * (none named like a credential). None under node_modules counts. Where it
+ * can't tell what the install reads, there is no key: it installs and
+ * records none, and says why: one of those files changed or new and not
+ * committed (dirty); one of them a link, or a link to a folder a workspace
+ * glob could walk, tracked or ignored (linked); more ignored files than it
+ * looks through, never walking node_modules (ignored); a dependency,
+ * override, workspace or setting with a path, in or out of the checkout
+ * (local); install scripts in any package.json, a pnpmfile or yarn plugins,
+ * code that can read any file (scripts); or git failing (nokey). The record
+ * of the last install that passed here holds the key and a stamp of
+ * node_modules as it left it (each manager's own files, and each package at
+ * its top), in the sandbox user's state folder (never in the checkout), one
+ * file per checkout. frozen skips when both match and node_modules (or
+ * yarn's .pnp.cjs) is there, and says which part changed when they don't
+ * (changed: a lockfile; manifest: the rest of the checkout; environment:
+ * outside it; modules: node_modules, installed into since); always never
+ * skips. A run forgets the record first, so only an install that passed
+ * records one (`record <state> <key> <command>`, none for the key `none`).
+ * Exported so tests can run its plan by itself.
  */
 export const DEPS = String.raw`
 const { execFileSync } = require("child_process");
@@ -441,12 +450,21 @@ const crypto = require("crypto");
 const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const recordFile = (state) => path.join(state, sha(fs.realpathSync(".")).slice(0, 40) + ".json");
 const say = (...fields) => { process.stdout.write(fields.join(" ") + "\n"); process.exit(0); };
+// A file's place and identity on disk (never followed through a link), or null when it isn't there.
+const stamp = (file) => { try { const stat = fs.lstatSync(file); return [file, stat.size, stat.mtimeMs, stat.ino]; } catch { return [file, null]; } };
+// node_modules as an install leaves it: the files each manager writes at every install, and each package at its top.
+const MARKERS = ["node_modules/.package-lock.json", "node_modules/.modules.yaml", "node_modules/.pnpm/lock.yaml", "node_modules/.yarn-integrity", "node_modules/.yarn-state.yml", ".yarn/install-state.gz", ".pnp.cjs", ".pnp.js"];
+const modules = () => {
+  let top = [];
+  try { top = fs.readdirSync("node_modules").filter((name) => !name.startsWith(".")).sort().map((name) => stamp(path.posix.join("node_modules", name))); } catch {}
+  return sha(JSON.stringify([MARKERS.map(stamp), top]));
+};
 const [action, ...args] = process.argv.slice(1);
 if (action === "record") {
   const [state, key, ...command] = args;
   if (key === "none") { fs.rmSync(recordFile(state), { force: true }); process.exit(0); }
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(recordFile(state), JSON.stringify({ key, checkout: fs.realpathSync("."), command: command.join(" "), at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+  fs.writeFileSync(recordFile(state), JSON.stringify({ key, modules: modules(), checkout: fs.realpathSync("."), command: command.join(" "), at: new Date().toISOString() }) + "\n", { mode: 0o600 });
   process.exit(0);
 }
 const [mode, state, corepack, pin, target, index] = args;
@@ -467,17 +485,54 @@ const berry = () => (pinned !== null && pinned[1] === "yarn" ? Number(pinned[2])
 const flags = manager === "npm" ? "ci" : manager === "yarn" ? (berry() ? "install --immutable" : "install --frozen-lockfile") : "install --frozen-lockfile";
 const viaCorepack = corepack === "1" && pinned !== null && pinned[1] === manager && manager !== "bun";
 const command = (viaCorepack ? "corepack " : "") + manager + " " + flags;
-// The key: the git blob of every file the commit tracks under one of these names, anywhere but in node_modules, as
-// git's own tree lists it (a link counts as its text, never its target), with packageManager and the command. It
-// reads no lockfile or glob for members, so it may count more than the install reads: that only installs more.
+// The key has three parts. The lockfiles: the git blob of every tracked file, anywhere but in node_modules, named as a
+// lockfile. What else the install reads in the checkout: the same of each package.json, package manager setting, file
+// in .yarn and patch, and the bytes of each such name git ignores (a workspace member it can't see). And what it reads
+// outside: node, the manager on PATH, the user's settings and the environment. It reads no lockfile or glob for
+// members, so it may count more than the install reads: that only installs more. Where it can't tell what the install
+// reads, there is no key, so it installs and records none: one of those files not committed (dirty), a link
+// among them or one that leads to a folder (linked), more ignored files than it looks through (ignored), a dependency,
+// workspace or setting with a path (local), code the repo runs at install (scripts), or git failing (nokey).
 const LOCKS = new Set(LOCKFILES.map(([file]) => file));
-const NAMES = new Set([...LOCKS, "package.json", "pnpm-workspace.yaml", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml"]);
-const counts = (file) => NAMES.has(path.posix.basename(file)) && !/(^|\/)node_modules\//.test(file);
+const NAMES = new Set([...LOCKS, "package.json", "pnpm-workspace.yaml", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", "bunfig.toml"]);
+const SETTINGS = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", "bunfig.toml"]);
+const SCRIPTS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies", "pnpm:devPreinstall"];
+const SPECS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "resolutions", "overrides"];
+const LOCAL = /^(file|link|portal|exec|git\+file):|^(\.{1,2}|~)?\/|^\.{1,2}$|#(\.\.|~)?\//i;
+const MAX_FILE = 1 << 22;
+const MAX_IGNORED = 50000;
+const base = (file) => path.posix.basename(file);
+const inModules = (file) => /(^|\/)node_modules(\/|$)/.test(file);
+const named = (file) => !inModules(file) && NAMES.has(base(file));
+const counted = (file) => !inModules(file) && (NAMES.has(base(file)) || file.startsWith(".yarn/") || file.endsWith(".patch"));
+const isDir = (file) => { try { return fs.statSync(file).isDirectory(); } catch { return false; } };
+const closed = (why) => { throw { closed: why }; };
+// What a package.json or setting says that the key can't follow: code the install runs, or a path to elsewhere.
+const scan = (file, text) => {
+  const name = base(file);
+  if (name === ".pnpmfile.cjs" || name === ".pnpmfile.mjs") closed("scripts");
+  if (SETTINGS.has(name) && /\.\.[\/\\]/.test(text)) closed("local");
+  if (name !== "package.json") return;
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  if (json === null || typeof json !== "object") return;
+  const scripts = json.scripts && typeof json.scripts === "object" ? json.scripts : {};
+  if (SCRIPTS.some((script) => typeof scripts[script] === "string" && scripts[script].trim() !== "")) closed("scripts");
+  const globs = Array.isArray(json.workspaces) ? json.workspaces : json.workspaces && Array.isArray(json.workspaces.packages) ? json.workspaces.packages : [];
+  if (globs.some((glob) => typeof glob === "string" && (/^[\/\\~]/.test(glob) || /(^|[\/\\])\.\.([\/\\]|$)/.test(glob)))) closed("local");
+  const local = (value, depth = 0) => (typeof value === "string" ? LOCAL.test(value.trim()) : value !== null && typeof value === "object" && depth < 20 ? Object.values(value).some((each) => local(each, depth + 1)) : false);
+  const pnpm = json.pnpm && typeof json.pnpm === "object" ? json.pnpm : {};
+  if ([...SPECS.map((field) => json[field]), pnpm.overrides, pnpm.patchedDependencies].some((value) => local(value))) closed("local");
+};
+const read = (file) => {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_FILE) closed("nokey");
+  return fs.readFileSync(file);
+};
 let key = null;
-let lockKey = null;
-let dirty = false;
+let shut = null;
 try {
-  if (!pin || !target || !index) throw new Error("no commit, checkout or index");
+  if (!pin || !target || !index) closed("nokey");
   // git as the check run's: this checkout's own .git and work tree, its settings pinned, and a fresh index from the pin.
   const config = ${JSON.stringify(PINNED_GIT_CONFIG.flatMap((setting) => ["-c", setting]))};
   const env = { ...process.env, GIT_INDEX_FILE: index, GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" };
@@ -485,37 +540,97 @@ try {
   fs.rmSync(index, { force: true });
   fs.rmSync(index + ".lock", { force: true });
   git("read-tree", pin);
-  // One of those files changed, or new, and not committed: the key isn't the commit's, so there's none.
+  // One of those files changed, or new, and not committed: the key wouldn't be the commit's.
   const changes = git("status", "--porcelain", "-z", "--untracked-files=all").split("\0");
   for (let at = 0; at < changes.length; at++) {
     if (changes[at] === "") continue;
-    if (counts(changes[at].slice(3))) dirty = true;
-    if (/[RC]/.test(changes[at].slice(0, 2)) && counts(changes[++at] || "")) dirty = true;
+    if (counted(changes[at].slice(3))) closed("dirty");
+    if (/[RC]/.test(changes[at].slice(0, 2)) && counted(changes[++at] || "")) closed("dirty");
   }
-  const files = git("ls-tree", "-r", "-z", "--full-tree", pin)
+  const entries = git("ls-tree", "-r", "-z", "--full-tree", pin)
     .split("\0")
     .filter((entry) => entry !== "")
     .map((entry) => {
       const tab = entry.indexOf("\t");
       const [kind, type, oid] = entry.slice(0, tab).split(" ");
-      if (tab < 0 || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(oid || "")) throw new Error("ls-tree: " + entry.slice(0, 100));
+      if (tab < 0 || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(oid || "")) closed("nokey");
       return [entry.slice(tab + 1), kind, type, oid];
-    })
-    .filter(([file, , type]) => type === "blob" && counts(file))
-    .map(([file, kind, , oid]) => [file, kind, oid]);
-  if (!dirty) {
-    lockKey = sha(JSON.stringify(files.filter(([file]) => LOCKS.has(path.posix.basename(file)))));
-    key = lockKey + "-" + sha(JSON.stringify([files, declared, command]));
+    });
+  const root = fs.realpathSync(".");
+  const files = [];
+  for (const [file, kind, type, oid] of entries) {
+    if (inModules(file)) continue;
+    // A link the install would read through (its target is what it reads), or one to a folder a workspace glob could walk.
+    if (kind === "120000" && (counted(file) || isDir(file))) closed("linked");
+    if (file.startsWith(".yarn/plugins/")) closed("scripts");
+    if (type !== "blob" || !counted(file)) continue;
+    // On disk too: no link anywhere on its way.
+    if (fs.realpathSync(file) !== path.join(root, file)) closed("linked");
+    if (named(file) && !LOCKS.has(base(file))) scan(file, read(file).toString("utf8"));
+    files.push([file, kind, oid]);
   }
-} catch {
+  // Files git ignores under those names (a workspace member in an ignored folder, say), by their bytes. git lists an
+  // ignored folder whole, never walking it; this walk looks inside each, but never in node_modules or a .git.
+  const ignored = [];
+  let budget = MAX_IGNORED;
+  const walk = (file) => {
+    if (inModules(file) || base(file) === ".git") return;
+    if (--budget < 0) closed("ignored");
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) {
+      if (named(file) || isDir(file)) closed("linked");
+    } else if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(file).sort()) walk(path.posix.join(file, entry));
+    } else if (named(file)) {
+      const content = read(file);
+      if (!LOCKS.has(base(file))) scan(file, content.toString("utf8"));
+      ignored.push([file, sha(content)]);
+    }
+  };
+  for (const entry of git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").split("\0")) if (entry !== "") walk(entry.replace(/\/+$/, ""));
+  const home = process.env.HOME || "";
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const onPath = (name) => {
+    for (const dir of String(process.env.PATH || "").split(path.delimiter)) {
+      if (dir === "") continue;
+      try { return stamp(fs.realpathSync(path.join(dir, name))); } catch {}
+    }
+    return null;
+  };
+  const userSettings = [path.join(home, ".npmrc"), path.join(home, ".yarnrc"), path.join(home, ".yarnrc.yml"), path.join(home, ".bunfig.toml"), path.join(xdg, ".bunfig.toml"), path.join(xdg, "pnpm", "rc"), path.join(path.dirname(path.dirname(process.execPath)), "etc", "npmrc"), process.env.NPM_CONFIG_USERCONFIG || process.env.npm_config_userconfig || ""];
+  // The environment's settings for the managers (never one named like a credential).
+  const variables = Object.keys(process.env)
+    .filter((name) => /^(npm_config_|pnpm_config_|yarn_|bun_|corepack_)|^(node_env|node_options)$/i.test(name) && !/token|auth|pass|secret|_key$/i.test(name))
+    .sort()
+    .map((name) => [name, process.env[name]]);
+  const lockKey = sha(JSON.stringify(files.filter(([file]) => LOCKS.has(base(file)))));
+  key = [lockKey, sha(JSON.stringify([files, ignored, declared, command])), sha(JSON.stringify([process.version, process.platform, process.arch, onPath(command.split(" ")[0]), userSettings.map(stamp), variables]))].join("-");
+} catch (error) {
   key = null;
+  shut = error && typeof error.closed === "string" ? error.closed : "nokey";
 }
 try { if (index) fs.rmSync(index, { force: true }); } catch {}
 let file = null;
 let recorded = null;
-try { file = recordFile(state); recorded = String(JSON.parse(fs.readFileSync(file, "utf8")).key); } catch {}
+let recordedModules = null;
+try {
+  file = recordFile(state);
+  const record = JSON.parse(fs.readFileSync(file, "utf8"));
+  recorded = String(record.key).split("-");
+  recordedModules = String(record.modules);
+} catch {}
+const now = key === null ? [] : key.split("-");
 const installed = ["node_modules", ".pnp.cjs", ".pnp.js"].some((name) => fs.existsSync(name));
-const why = mode === "always" ? "always" : dirty ? "dirty" : key === null ? "nokey" : !installed ? "nomodules" : recorded === null ? "norecord" : recorded === key ? null : recorded.split("-")[0] !== lockKey ? "changed" : "manifest";
+const why =
+  mode === "always" ? "always"
+  : shut !== null ? shut
+  : !installed ? "nomodules"
+  : recorded === null ? "norecord"
+  : recorded[0] !== now[0] ? "changed"
+  : recorded[1] !== now[1] ? "manifest"
+  : recorded[2] !== now[2] ? "environment"
+  : recordedModules !== modules() ? "modules"
+  : null;
 if (why === null) say("skip", "unchanged", key, manager, lockfile, command);
 // Only an install that passes records one, and only with a key: until then, none (a record that can't be removed refuses the run).
 if (file !== null) fs.rmSync(file, { force: true });
@@ -758,8 +873,14 @@ export const INSTALL_WHY: Record<string, string> = {
   norecord: "no record of an earlier install",
   changed: "lockfile changed",
   manifest: "package.json or the package manager's settings changed",
+  environment: "node, the package manager or its settings outside the checkout changed",
+  modules: "node_modules changed since the last install",
   dirty: "a package.json, lockfile or package manager setting isn't the commit's",
-  nokey: "the plugin couldn't read the commit's files from git",
+  linked: "a package.json, lockfile or package manager setting is a link, or a link leads to a folder",
+  ignored: "the checkout has more files git ignores than the plugin looks through",
+  local: "a dependency, workspace or package manager setting points at a path",
+  scripts: "the repo runs its own code when it installs (install scripts, a pnpmfile or yarn plugins)",
+  nokey: "the plugin couldn't read the commit's files",
 };
 
 /**
