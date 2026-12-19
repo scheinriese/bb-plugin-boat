@@ -134,6 +134,44 @@ test("a pinned ship pushes the literal approved commit when the base is its ance
   assert.equal(git(worker, "rev-parse", "HEAD"), approved);
 });
 
+test("a pinned ship with an untouched second repo: its base moved on, it pushes nothing there and the other repo lands; a commit or another HEAD there still refuses everything", () => {
+  const web = repos();
+  const docs = repos();
+  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
+  const webBase = git(web.worker, "rev-parse", "origin/main");
+  // acme/docs as reviewed: no commit of the task's, on the base the review saw.
+  const docsHead = git(docs.worker, "rev-parse", "HEAD");
+  // Then its main moves on (a release commit) after the review.
+  commit(docs.base, "CHANGELOG.md", "release\n", "Release");
+  git(docs.base, "push", "--quiet", "origin", "HEAD:main");
+  const released = git(docs.origin, "rev-parse", "main");
+  const targets = (untouched: boolean, head = docsHead) => [
+    { path: web.worker, baseBranch: "main", expect: { head: approved, base: webBase } },
+    { path: docs.worker, baseBranch: "main", expect: { head, base: docsHead, ...(untouched ? { untouched: true as const } : {}) } },
+  ];
+  // Pinned to its reviewed base as before, it refuses, and nothing is pushed anywhere.
+  const strict = parseShipOutput(run(shipScript(targets(false))), targets(false));
+  assert.deepEqual([strict.failure?.reason, strict.failure?.target?.path, strict.shipped.length], ["moved", docs.worker, 0]);
+  assert.equal(git(web.origin, "rev-parse", "main"), webBase);
+  // A commit of the task's there (not on its base): refused as untouched too, and nothing is pushed anywhere.
+  const stray = commit(docs.worker, "b.txt", "b\n", "Unreviewed docs");
+  const ahead = parseShipOutput(run(shipScript(targets(true, stray))), targets(true, stray));
+  assert.deepEqual([ahead.failure?.reason, ahead.failure?.target?.path, ahead.shipped.length], ["moved", docs.worker, 0]);
+  // Another HEAD than the pinned one: refused.
+  const other = parseShipOutput(run(shipScript(targets(true))), targets(true));
+  assert.deepEqual([other.failure?.reason, other.failure?.detail.at(-1)], ["moved", `head ${stray}`]);
+  assert.equal(git(web.origin, "rev-parse", "main"), webBase);
+  // Back at the reviewed commit and untouched: acme/web lands exactly as approved; acme/docs pushes nothing.
+  git(docs.worker, "reset", "--quiet", "--hard", docsHead);
+  const out = run(shipScript(targets(true)));
+  const parsed = parseShipOutput(out, targets(true));
+  assert.equal(parsed.failure, null, out);
+  assert.deepEqual(parsed.shipped.map((entry) => [entry.path, entry.sha, entry.commits]), [[web.worker, approved, 1]]);
+  assert.equal(git(web.origin, "rev-parse", "main"), approved);
+  assert.equal(git(docs.origin, "rev-parse", "main"), released, "acme/docs's main is where its release left it");
+  assert.equal(git(docs.worker, "rev-parse", "HEAD"), docsHead, "never rebased");
+});
+
 test("the ship's heads read says whether each checkout is clean: uncommitted or untracked files are dirty; no line, or two, leaves it unknown", () => {
   const { worker } = repos();
   const targets = [{ path: worker, baseBranch: "main" }];

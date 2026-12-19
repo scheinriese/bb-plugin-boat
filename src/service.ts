@@ -5950,7 +5950,7 @@ export class BoatService {
         if (pin === undefined) return target;
         const head = pin.find((repo) => repo.path === target.path);
         if (!head) throw new TaskError(`Not shipped: ${target.path} has no approved head.`, "approval_stale");
-        return { ...target, expect: { head: head.head, base: head.base } };
+        return { ...target, expect: { head: head.head, base: head.base, ...(head.untouched ? { untouched: true as const } : {}) } };
       });
       // The approval's last word, with nothing awaited between it and the push
       // (auto delivery: a Pause up to here stops it).

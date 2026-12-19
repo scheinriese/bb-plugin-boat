@@ -209,6 +209,9 @@ export function parseGithubAccess(
  * the pinned commit, the fetched base must be its ancestor (and the reviewed
  * base, when one is pinned), and the push sends that literal SHA as a
  * fast-forward. A base that moved past it, or any other head, pushes nothing.
+ * An untouched one (a checkout the task didn't change) pushes nothing
+ * itself: HEAD must be the pinned commit and already on the fetched base,
+ * wherever that base moved.
  *
  * Each repo that landed prints what it pushed, how many commits, and the
  * base it went onto: the fetched base, read before the push (a push moves
@@ -240,9 +243,10 @@ ${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missin
 DIRTY=$(git status --porcelain)
 [ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
 OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"${target.expect ? `
-[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"${target.expect.base ? `
+[ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"${target.expect.untouched ? `
+[ "$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${shellQuote(target.expect.head)})" = "0" ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : `${target.expect.base ? `
 [ "$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})" = ${shellQuote(target.expect.base)} ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}
-git merge-base --is-ancestor ${shellQuote(`origin/${target.baseBranch}`)} ${shellQuote(target.expect.head)} || fail ${index} diverged "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : ""}`)}
+git merge-base --is-ancestor ${shellQuote(`origin/${target.baseBranch}`)} ${shellQuote(target.expect.head)} || fail ${index} diverged "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"`}` : ""}`)}
 ${each((target, index) => `cd ${shellQuote(target.path)}
 AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${target.expect ? shellQuote(target.expect.head) : "HEAD"})
 ONTO_${index}=$(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})${target.expect ? "" : `
