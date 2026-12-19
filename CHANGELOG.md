@@ -31,7 +31,10 @@
   pushed, and the owner had to approve again. The ship step now says when
   it stopped before its first push, and only then the use comes back,
   once. A push that started, or an outcome the plugin can't read, keeps
-  it spent.
+  it spent. No checkout's hooks run during the ship step any more (every
+  git call has them off), untouched repos are read once more right before
+  the first push, and a refusal only counts as before any push when no
+  checkout's own config could have git run a program of its own.
 - **A waiting request that started another way never starts a second
   task.** A request queued for usage still fired later, after the owner had
   OK'd starting it on the other agent and the lead dispatched it again:

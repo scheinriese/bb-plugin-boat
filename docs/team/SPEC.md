@@ -1253,7 +1253,17 @@ that certainly pushed nothing: the ship script's own checks refused before
 its first push (an untouched repo that got a file after the last read,
 say), so it printed `BOAT_SHIP_BEFORE_PUSH` and exited 4, never printed
 `BOAT_SHIP_PUSHING` (said right before the first push), and nothing
-landed (`beforePush` in `src/sandbox-repos.ts`, `refusedBeforePush`). Then
+landed (`beforePush` in `src/sandbox-repos.ts`, `refusedBeforePush`). The
+script says so only when nothing of a checkout's own can have run: every
+git call in it runs through a `git` function with hooks off
+(`core.hooksPath=/dev/null`), and fsmonitor, signing, the `ext::`
+transport, submodule recursion and tag following off too (`SAFE_GIT_FN`
+in `src/review-heads.ts`); and, read before any other git call, no
+checkout's own config names a program git could run (a filter or merge
+driver, a credential helper, an ssh, proxy or askpass command, a remote's
+upload-pack or receive-pack, a URL rewrite) and none has submodules
+(`boat_runs_nothing`). Otherwise a refusal there exits 3 and the use stays
+spent. Then
 `restoreGrantUse` gives that use back, but only while the grant's and the
 ask's revisions are still exactly what the spend left (no other use,
 Cancel, revoke or answer since): at most once, never past the grant's
@@ -1594,8 +1604,9 @@ orchestrator chat:
   again; a different head refuses, in any repo. A moved base refuses in the
   task's own repo, and in every other repo the task changed: commits on top
   of its base (when reviewed, or now), or uncommitted or untracked files
-  now, or anything that could hide one (`CLEAN_TREE_FN` in
-  `src/review-heads.ts`; `headCheck`, `leftUntouched`). The read runs `git
+  now, or anything that could hide one (`boat_clean_tree` in
+  `src/review-heads.ts`; `headCheck`, `leftUntouched`), its git calls run
+  with no hook of the checkout's (`SAFE_GIT_FN`). The read runs `git
   status --porcelain --untracked-files=all` with git's environment
   variables unset and no fsmonitor, untracked cache, global excludes or
   attributes, case folding, line-ending, file-mode or stat shortcut, and
@@ -1841,7 +1852,10 @@ orchestrator chat:
   tree must still be clean by the same read (else `dirty`), HEAD
   still the reviewed commit and already on the fetched base,
   wherever that is, and nothing is pushed there; anything else reports
-  `moved`, and nothing is pushed in any repo. A merge re-reads the pull request inside the merge's own
+  `moved`, and nothing is pushed in any repo. It's read again right before
+  the first push, after every fetch and rebase (clean, still the reviewed
+  commit). No checkout's hook runs during the ship script: every git call
+  in it, the push included, runs with hooks off (`SAFE_GIT_FN`). A merge re-reads the pull request inside the merge's own
   guard and refuses if its head changed.
 - Each refusal names what failed and what to do ("request a new review at
   the new head", "the checks the plugin ran failed: test exited 1",

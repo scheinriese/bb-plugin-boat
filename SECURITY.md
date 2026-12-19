@@ -259,7 +259,9 @@ like) and counts as changed anything in the checkout that tells git to
 look away: files marked skip-worktree or assume-unchanged (a sparse
 checkout too), the checkout's own exclude or attributes rules, a filter
 driver in its own config, or a .gitignore git doesn't track that hides
-files. The push step reads an untouched repo the same way once more. A refusal names the repo ("acme/docs main moved
+files. The push step reads an untouched repo the same way once more,
+right before the first push. No checkout's hooks run during the ship: every
+git call in it runs with hooks off, and with no fsmonitor either. A refusal names the repo ("acme/docs main moved
 since review …"), from the task's record, never from the checkout's remote
 URL. If the code you ship builds against such a repo, its base moving isn't
 caught yet: the plugin can't be told that one repo is a build input of
@@ -373,8 +375,13 @@ and pushes nothing. A ship under your explicit OK in the chat or a Team
 grant is pinned the same way, to the head it was approved at. A second
 repo the task didn't touch pushes nothing (above). A Team grant's use is
 spent right before the push; it comes back only when the sandbox's ship
-step refused before its first push and said so, and only once. A push
-that started, or an outcome the plugin can't read, keeps it spent.
+step refused before its first push and said so, and only once. It says so
+only when nothing of the checkouts' own can have run: hooks are off for
+every git call, and no checkout's own config names a program git could
+run (a credential helper, a filter driver, an ssh command and the like)
+and none has submodules. A push that started, or an outcome the plugin
+can't read, keeps it spent. This doesn't cover a sandbox whose git itself
+was replaced: anything in the sandbox can push with its GitHub login.
 
 Only you turn it on, and only by saying so in your own message in that
 project's orchestrator chat ("Turn on auto-ship") or, with Team on, in the
