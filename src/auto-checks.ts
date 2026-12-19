@@ -410,11 +410,15 @@ try {
  * comes from the lockfile (package.json's packageManager picks among
  * several), its version from packageManager through corepack when the
  * sandbox has it, and yarn's flag from its major version (packageManager, or
- * a berry lockfile's __metadata). The key has two parts: the lockfile's
- * bytes, then package.json's (the root's, and each workspace member's the
- * lockfile lists: pnpm's importers, npm's packages, yarn berry's
- * @workspace: entries; never one outside the checkout or in node_modules),
- * the packageManager and the command. So a dependency added to package.json
+ * a berry lockfile's __metadata); npm-shrinkwrap.json comes before
+ * package-lock.json, as npm ci reads it. The key has two parts: the
+ * lockfile's bytes, then package.json's (the root's, and each workspace
+ * member's: those the lockfile lists, pnpm's importers, npm's packages, yarn
+ * berry's @workspace: entries, bun.lock's workspaces; for a lockfile that
+ * lists none it can read, yarn 1's or bun.lockb, the folders package.json's
+ * workspaces globs match; each resolved through links first, and never one
+ * that resolves outside the checkout or into node_modules), the
+ * packageManager and the command. So a dependency added to package.json
  * alone installs too, and its frozen install fails as out of date instead
  * of the run skipping it. The record of the last install that passed here
  * holds the key, in the sandbox user's state folder (never in the
@@ -447,7 +451,7 @@ try { manifest = JSON.parse(fs.readFileSync("package.json", "utf8")); } catch {}
 if (manifest === null || typeof manifest !== "object") say("skip", "badpackage");
 const declared = typeof manifest.packageManager === "string" ? manifest.packageManager.trim() : "";
 const pinned = /^(npm|pnpm|yarn|bun)@(\d+)/.exec(declared);
-const LOCKFILES = [["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["package-lock.json", "npm"], ["npm-shrinkwrap.json", "npm"]];
+const LOCKFILES = [["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["npm-shrinkwrap.json", "npm"], ["package-lock.json", "npm"]];
 const present = LOCKFILES.filter(([file]) => isFile(file));
 if (present.length === 0) say("skip", "nolockfile");
 const [lockfile, manager] = present.find(([, name]) => pinned !== null && name === pinned[1]) || present[0];
@@ -456,24 +460,83 @@ const berry = () => (pinned !== null && pinned[1] === "yarn" ? Number(pinned[2])
 const flags = manager === "npm" ? "ci" : manager === "yarn" ? (berry() ? "install --immutable" : "install --frozen-lockfile") : "install --frozen-lockfile";
 const viaCorepack = corepack === "1" && pinned !== null && pinned[1] === manager && manager !== "bun";
 const command = (viaCorepack ? "corepack " : "") + manager + " " + flags;
-// The workspace members the lockfile lists (folders relative to the checkout), read from its own text; none it can't read.
+// The workspace members (folders relative to the checkout) the lockfile lists, read from its own text; where it
+// can't list them (yarn 1's, bun.lockb, one that doesn't parse), those package.json's workspaces globs match.
+const root = fs.realpathSync(".");
+const MAX_MEMBERS = 2000;
+// A resolved path in the checkout, and not in its node_modules.
+const inside = (real) => {
+  const rel = path.relative(root, real);
+  return rel !== "" && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel) && !rel.split(path.sep).includes("node_modules");
+};
+const clean = (entry) => path.posix.normalize(String(entry).replace(/\\/g, "/")).replace(/\/+$/, "");
 const members = new Set();
+let listed = false;
 try {
   const text = bytes.toString("utf8");
   if (manager === "pnpm") {
     const importers = /^importers:[ \t]*\n((?:[ \t].*\n|[ \t]*\n)*)/m.exec(text);
     if (importers) for (const entry of importers[1].matchAll(/^  (?![ \t#])(.+?):[ \t]*$/gm)) members.add(entry[1].trim().replace(/^(['"])(.*)\1$/, "$2"));
+    listed = true;
   } else if (manager === "npm") {
     for (const entry of Object.keys(JSON.parse(text).packages || {})) members.add(entry);
+    listed = true;
   } else if (manager === "yarn") {
     for (const entry of text.matchAll(/@workspace:([^",\s]+)/g)) members.add(entry[1]);
+    listed = /^__metadata:/m.test(text);
+  } else if (lockfile === "bun.lock") {
+    for (const entry of Object.keys(JSON.parse(text.replace(/,(\s*[}\]])/g, "$1")).workspaces || {})) members.add(entry);
+    listed = true;
   }
 } catch {}
-const manifests = [...new Set([...members].map((entry) => path.posix.normalize(String(entry).replace(/\\/g, "/")).replace(/\/+$/, "")))]
+if (!listed) {
+  // The real folders in one (none outside the checkout, hidden or node_modules; never through a link).
+  const folders = (dir) => {
+    try {
+      if (dir !== "." && !inside(fs.realpathSync(dir))) return [];
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules").map((entry) => path.posix.join(dir, entry.name));
+    } catch {
+      return [];
+    }
+  };
+  const below = (dir) => {
+    const found = [dir];
+    for (let at = 0; at < found.length && found.length < MAX_MEMBERS; at++) found.push(...folders(found[at]));
+    return found;
+  };
+  const globs = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces && Array.isArray(manifest.workspaces.packages) ? manifest.workspaces.packages : [];
+  for (const glob of globs.slice(0, 100)) {
+    // A negated glob is left out (it only ever removes members), as is one outside the checkout.
+    if (typeof glob !== "string" || glob.startsWith("!")) continue;
+    const pattern = clean(glob);
+    if (pattern === "." || pattern === ".." || pattern.startsWith("../") || path.posix.isAbsolute(pattern)) continue;
+    let dirs = ["."];
+    for (const part of pattern.split("/")) {
+      if (part === "**") dirs = dirs.flatMap(below);
+      else if (/[*?]/.test(part)) {
+        const match = new RegExp("^" + part.replace(/[.+^$(){}|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+        dirs = dirs.flatMap((dir) => folders(dir).filter((sub) => match.test(path.posix.basename(sub))));
+      } else dirs = dirs.map((dir) => path.posix.join(dir, part));
+      dirs = [...new Set(dirs)].slice(0, MAX_MEMBERS);
+    }
+    for (const dir of dirs) members.add(dir);
+    if (members.size >= MAX_MEMBERS) break;
+  }
+}
+// Each member's package.json, resolved first: one that resolves outside the checkout or into node_modules (through a
+// link), or isn't a file there, isn't read and doesn't count.
+const manifests = [...new Set([...members].map(clean))]
   .filter((dir) => dir !== "." && dir !== "" && !path.posix.isAbsolute(dir) && dir !== ".." && !dir.startsWith("../") && !/^[\^~*]/.test(dir) && !/(^|\/)node_modules(\/|$)/.test(dir))
   .sort()
-  .slice(0, 2000)
-  .map((dir) => { let hash = "-"; try { hash = sha(fs.readFileSync(path.posix.join(dir, "package.json"))); } catch {} return [dir, hash]; });
+  .slice(0, MAX_MEMBERS)
+  .flatMap((dir) => {
+    try {
+      const real = fs.realpathSync(path.posix.join(dir, "package.json"));
+      return inside(real) && fs.statSync(real).isFile() ? [[dir, sha(fs.readFileSync(real))]] : [];
+    } catch {
+      return [];
+    }
+  });
 const lockKey = sha(JSON.stringify([lockfile, sha(bytes)]));
 const key = lockKey + "-" + sha(JSON.stringify([sha(fs.readFileSync("package.json")), manifests, declared, command]));
 let file = null;

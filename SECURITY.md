@@ -310,8 +310,9 @@ the commit's lockfile. A failing install refuses the ship with its own
 reason and the last lines of its output, with anything shaped like a
 token, or a password in a link, hidden. The record of the last install
 that passed (a hash of the lockfile, package.json and the workspace
-members' the lockfile lists, `packageManager` and the command)
-lives in the sandbox user's state folder
+members', `packageManager` and the command; a member's package.json
+that resolves, through a link, outside the checkout or into node_modules
+isn't read) lives in the sandbox user's state folder
 (`~/.local/state/harbormaster/installs`), never in the checkout, so it
 never shows in git; changing or deleting it only makes the plugin
 install again or skip an install, never changes what's verified or

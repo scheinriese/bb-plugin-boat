@@ -1753,7 +1753,7 @@ orchestrator chat:
   installs its dependencies with the lockfile frozen (`DEPS`), so a
   sandbox whose node_modules came from an older snapshot doesn't fail
   them. The lockfile picks the manager (`pnpm-lock.yaml`, `yarn.lock`,
-  `bun.lock`/`bun.lockb`, `package-lock.json`/`npm-shrinkwrap.json`;
+  `bun.lock`/`bun.lockb`, `npm-shrinkwrap.json`/`package-lock.json`;
   package.json's `packageManager` picks among several) and its command:
   `pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`
   (Yarn 2+, by `packageManager` or a lockfile with `__metadata`) or
@@ -1765,10 +1765,14 @@ orchestrator chat:
   checkout (`$XDG_STATE_HOME/harbormaster/installs/`, never in the
   checkout; removed before an install runs), or node_modules (or Yarn's
   `.pnp.cjs`) is missing; `always` every run; `off` never. The key is the
-  lockfile's hash (a change says `changed`), then package.json's, each
-  workspace member's the lockfile lists (pnpm's `importers`, npm's
-  `packages`, yarn berry's `@workspace:` entries; none outside the
-  checkout or in node_modules; Yarn 1 and bun: the root's only),
+  lockfile's hash (a change says `changed`; `npm-shrinkwrap.json` comes
+  before `package-lock.json`, as `npm ci` reads it), then package.json's,
+  each workspace member's (those the lockfile lists: pnpm's `importers`,
+  npm's `packages`, yarn berry's `@workspace:` entries, `bun.lock`'s
+  `workspaces`; for Yarn 1's lockfile and `bun.lockb`, which don't list
+  them, the folders package.json's `workspaces` globs match, never through
+  a link; each member's package.json resolved through links first, and
+  none read that resolves outside the checkout or into node_modules),
   `packageManager` and the command (a change there says `manifest`), so a
   dependency added to package.json alone runs the install, which fails as
   out of date. No package.json or no lockfile

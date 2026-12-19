@@ -36,7 +36,7 @@ if (mode === "login") {
     `${name} error code E401`,
   ]);
 }
-const LOCKFILES = { pnpm: ["pnpm-lock.yaml"], npm: ["package-lock.json", "npm-shrinkwrap.json"], yarn: ["yarn.lock"], bun: ["bun.lock", "bun.lockb"] };
+const LOCKFILES = { pnpm: ["pnpm-lock.yaml"], npm: ["npm-shrinkwrap.json", "package-lock.json"], yarn: ["yarn.lock"], bun: ["bun.lock", "bun.lockb"] };
 const lockfile = (LOCKFILES[name] ?? []).find((file) => existsSync(file));
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });

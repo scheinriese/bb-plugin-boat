@@ -42,7 +42,7 @@
   install --frozen-lockfile`, from the lockfile it finds, at the version
   `packageManager` pins through corepack. By default (`frozen`) it runs
   only when the lockfile or package.json (the root's, and each workspace
-  member's the lockfile lists) changed since the sandbox's last install
+  member's) changed since the sandbox's last install
   that passed, or that record or node_modules is missing; the record is
   kept in the sandbox user's state folder, never in the repo. So a
   dependency added to package.json without updating the lockfile refuses
