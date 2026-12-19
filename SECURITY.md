@@ -170,7 +170,8 @@ ships, or merges its pull requests, with no OK per item. What you trust
 then is the independent review's verdict, plus what the plugin checks or
 runs itself right before every push or merge: the approving review is by a
 separate review task, the head it recorded is the current head (and the
-base hasn't moved), and the checks passed on that head. For pull requests
+base hasn't moved, in the task's own repo and every repo it changed), and
+the checks passed on that head. For pull requests
 the plugin reads GitHub's checks on the head. For projects that ship
 without pull requests, the plugin runs the checks itself in the task's
 sandbox at that exact commit and records each exit code; a review's own
@@ -239,6 +240,21 @@ submodules can't be verified this way and don't ship automatically. Those
 checks are only as good as the project's scripts, which
 live in the branch the task's agent wrote. Keep CI and branch rules on the
 base branch.
+
+**A second repo the task didn't touch.** A task can have checkouts of
+other repos of its project that it never changes. One of their bases moving
+since the review (an automated release commit, say) doesn't stop the ship:
+such a repo pushes nothing, and the push checks that its HEAD is still the
+reviewed commit and already on its base. The ship's entry in Delivery says
+what moved. A repo counts as untouched only when, right before the push,
+the plugin reads that it has no commits on top of its base (at the review
+and now) and no uncommitted or untracked files; when it can't tell, it
+counts as changed and its moved base refuses, as a moved base always does
+in the task's own repo. A refusal names the repo ("acme/docs main moved
+since review …"), from the task's record, never from the checkout's remote
+URL. If the code you ship builds against such a repo, its base moving isn't
+caught yet: the plugin can't be told that one repo is a build input of
+another. Keep CI on the base branch for that.
 
 **A repo with no checks defined.** A repo whose approved commit has no
 package.json, and none of the project's checks for it, runs no checks, but

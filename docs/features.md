@@ -582,7 +582,9 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
   project keeps landing as before (commits, or pull requests), and then:
   - `boat_ship` ships the commits, or merges the pull request, without
     asking you, only when a separate review task approved the exact head,
-    the base hasn't moved, and the checks passed on that head: GitHub's
+    the base hasn't moved (in the task's own repo and any repo it changed;
+    a second repo it didn't touch pushes nothing, so its base may move on,
+    and the ship's entry says so), and the checks passed on that head: GitHub's
     checks for pull requests; otherwise Harbormaster runs, in each repo,
     the project's own checks for that repo if you set them (below), else
     `npm test` (and `typecheck` and `build` when the approved commit's

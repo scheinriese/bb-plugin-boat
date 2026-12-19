@@ -1579,8 +1579,23 @@ orchestrator chat:
   projects the pull request's head and base when the review started
   (`review-pr-start`).
 - **The head is the reviewed head.** The plugin fetches and reads the heads
-  again; a different head or a moved base refuses. After a rebase or new
-  commits, a new approving review at the new head is enough: no owner OK.
+  again; a different head refuses, in any repo. A moved base refuses in the
+  task's own repo, and in every other repo the task changed: commits on top
+  of its base (when reviewed, or now), or uncommitted or untracked files
+  now (the read runs `git status --porcelain --untracked-files=all` with no
+  fsmonitor hook; `headCheck`). A repo whose state can't be read (no
+  status, or two answers for it) counts as changed. A repo the task didn't
+  touch pushes nothing, so its base moving (an automated release commit,
+  say) doesn't refuse: its push is pinned as untouched (below), and the
+  ship's audit entry says so ("acme/docs main moved since review t_…
+  (reviewed on …, now …); the task didn't change acme/docs, so it didn't
+  block the ship"). Each refusal names the repo and its branch, as
+  owner/name from the task's record (never a remote URL, which can carry a
+  token), else the checkout's folder: "acme/docs main moved since review
+  t_… (reviewed on …, now …)". After a rebase or new commits, a new
+  approving review at the new head is enough: no owner OK. Not yet: a
+  project can't mark a repo as a build input of another, so that an
+  untouched one moving still refuses; until it can, it doesn't.
 - **The checks passed, as the plugin saw them.** Pull requests: every check
   GitHub reports on that head passed (not only the required ones; none at
   all refuses). Push projects: the plugin runs the checks itself in the
@@ -1798,7 +1813,10 @@ orchestrator chat:
   reviewed base, and that base is an ancestor of the commit. It never
   rebases: it pushes the literal commit (`<sha>:refs/heads/<base>`, a
   fast-forward, never forced), else reports `moved` or `diverged` and
-  pushes nothing. A merge re-reads the pull request inside the merge's own
+  pushes nothing. An untouched repo whose base moved (above) is pinned as
+  `untouched`: HEAD must still be the reviewed commit and already on the
+  fetched base, wherever that moved, and nothing is pushed there; anything
+  else reports `moved`, and nothing is pushed in any repo. A merge re-reads the pull request inside the merge's own
   guard and refuses if its head changed.
 - Each refusal names what failed and what to do ("request a new review at
   the new head", "the checks the plugin ran failed: test exited 1",
