@@ -172,18 +172,24 @@ test("a pinned ship with an untouched second repo: its base moved on, it pushes 
   assert.equal(git(docs.worker, "rev-parse", "HEAD"), docsHead, "never rebased");
 });
 
-test("the ship's heads read says whether each checkout is clean: uncommitted or untracked files are dirty; no line, or two, leaves it unknown", () => {
-  const { worker } = repos();
+test("the ship's heads read says whether each checkout is clean (uncommitted or untracked files are dirty) and how far behind its base it is; no line, or two, leaves it unknown", () => {
+  const { base, worker } = repos();
   const targets = [{ path: worker, baseBranch: "main" }];
   const read = (options: { tree?: boolean } = { tree: true }) => {
     const result = spawnSync("bash", ["-c", headsScript(targets, options)], { env: ENV, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
-  assert.equal(parseHeads(read(), targets)?.[0]?.dirty, false);
+  assert.deepEqual([parseHeads(read(), targets)?.[0]?.dirty, parseHeads(read(), targets)?.[0]?.behind], [false, 0]);
   // Without asking for the tree (the review's own reads), no line and no state: what the review records is unchanged.
-  assert.doesNotMatch(read({}), /BOAT_TREE/);
+  assert.doesNotMatch(read({}), /BOAT_TREE|BOAT_BEHIND/);
   assert.equal(Object.hasOwn(parseHeads(read({}), targets)![0]!, "dirty"), false);
+  assert.equal(Object.hasOwn(parseHeads(read({}), targets)![0]!, "behind"), false);
+  // The base moved on (fetched): the head lacks one of its commits.
+  commit(base, "b.txt", "b\n", "Another ship");
+  git(base, "push", "--quiet", "origin", "HEAD:main");
+  git(worker, "fetch", "--quiet", "origin", "main");
+  assert.deepEqual([parseHeads(read(), targets)?.[0]?.commits, parseHeads(read(), targets)?.[0]?.behind], [0, 1]);
   // An untracked file, even with git told not to show untracked files.
   git(worker, "config", "status.showUntrackedFiles", "no");
   writeFileSync(join(worker, "notes.txt"), "draft\n");
@@ -199,6 +205,7 @@ test("the ship's heads read says whether each checkout is clean: uncommitted or 
   const head = read();
   assert.equal(parseHeads(`${head}BOAT_TREE 0 clean\n`, targets)?.[0]?.dirty, undefined);
   assert.equal(parseHeads(head.replace(/^BOAT_TREE .*$/m, "BOAT_TREE 0 maybe"), targets)?.[0]?.dirty, undefined);
+  assert.equal(parseHeads(`${head}BOAT_BEHIND 0 0\n`, targets)?.[0]?.behind, undefined);
 });
 
 /** A checkout with a package.json of these scripts, committed. */

@@ -7,19 +7,22 @@ import { shellQuote } from "./providers/shell.ts";
 export interface HeadTarget { path: string; baseBranch: string }
 
 /**
- * A head as read now. `dirty`, only when the read asked for the tree
- * (`tree`): whether the checkout has uncommitted or untracked files; absent
- * when it wasn't read or couldn't be (count it as changed).
+ * A head as read now. Only when the read asked for the tree (`tree`):
+ * `dirty`, whether the checkout has uncommitted or untracked files, absent
+ * when it couldn't be read (count it as changed); and `behind`, how many
+ * commits of the base the head doesn't have (0: the base is an ancestor of
+ * the head, so a pinned push of it is a fast-forward).
  */
-export type HeadRead = RepoHead & { dirty?: boolean };
+export type HeadRead = RepoHead & { dirty?: boolean; behind?: number };
 
 /**
  * Read-only in the checkout: HEAD, the base as last fetched, the branch and
  * the commit count. `fetch` first brings origin/<base> up to date (auto
  * delivery compares the base GitHub has now, src/auto-ship.ts). `tree` also
- * says whether the checkout is clean (no uncommitted or untracked files,
- * with no fsmonitor hook answering for git); a status git can't read prints
- * nothing, so that state stays unknown.
+ * counts the base's commits the head doesn't have, and says whether the
+ * checkout is clean (no uncommitted or untracked files, with no fsmonitor
+ * hook answering for git); a status git can't read prints nothing, so that
+ * state stays unknown.
  */
 export function headsScript(targets: readonly HeadTarget[], options: { fetch?: boolean; tree?: boolean } = {}): string {
   return `set -eu\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_OPTIONAL_LOCKS=0\n${targets.map((target, index) => {
@@ -30,6 +33,8 @@ BASE_SHA=$(git rev-parse --verify ${base})
 BRANCH=$(git symbolic-ref --short HEAD)
 COUNT=$(git rev-list --count "$BASE_SHA..$HEAD_SHA")
 printf 'BOAT_HEAD ${index} %s %s %s %s\\n' "$HEAD_SHA" "$BASE_SHA" "$BRANCH" "$COUNT"${options.tree ? `
+BEHIND=$(git rev-list --count "$HEAD_SHA..$BASE_SHA")
+printf 'BOAT_BEHIND ${index} %s\\n' "$BEHIND"
 if TREE=$(git -c core.fsmonitor=false status --porcelain --untracked-files=all 2>/dev/null); then
   if [ -z "$TREE" ]; then printf 'BOAT_TREE ${index} clean\\n'; else printf 'BOAT_TREE ${index} dirty\\n'; fi
 fi` : ""}`;
@@ -45,7 +50,12 @@ export function parseHeads(stdout: string, targets: readonly HeadTarget[]): Head
     // Exactly one line per checkout: a second one (something else in the sandbox printing) leaves it unknown.
     const trees = [...stdout.matchAll(new RegExp(`^BOAT_TREE ${index} (\\S+)$`, "gm"))].map((line) => line[1]);
     const tree = trees.length === 1 && (trees[0] === "clean" || trees[0] === "dirty") ? trees[0] : null;
-    heads.push({ path: target.path, head: match[1]!, base: match[2]!, branch: match[3]!, commits: Number(match[4]), ...(tree ? { dirty: tree === "dirty" } : {}) });
+    const behinds = [...stdout.matchAll(new RegExp(`^BOAT_BEHIND ${index} (\\S+)$`, "gm"))].map((line) => line[1]);
+    const behind = behinds.length === 1 && /^\d+$/.test(behinds[0]!) && Number.isSafeInteger(Number(behinds[0])) ? Number(behinds[0]) : null;
+    heads.push({
+      path: target.path, head: match[1]!, base: match[2]!, branch: match[3]!, commits: Number(match[4]),
+      ...(tree ? { dirty: tree === "dirty" } : {}), ...(behind !== null ? { behind } : {}),
+    });
   }
   return heads.length > 0 ? heads : null;
 }
