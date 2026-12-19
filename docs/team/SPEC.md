@@ -1735,18 +1735,50 @@ orchestrator chat:
   another HEAD, a dirty tree, a changed or hidden file, a fresh
   index that can't be built, an exec error, no end marker) refuses with an "Auto-ship failed" row and notice. The
   review's own CHECKS line is kept for information and never counts.
-  The run streams (`boat exec --timeout 9360`, above 600: the run's limit
-  plus a minute; src/providers/boat/api.ts): a held exec is one silent
+  The run streams (`boat exec --timeout 10260`, or 9360 with the dependency
+  install off; above 600: the run's limit plus a minute;
+  src/providers/boat/api.ts): a held exec is one silent
   request that a VPN can drop at 60 s. A dropped stream is reattached
   (`--attach <pid>`), with boat's offsets counting each byte once, until
   the run's limit (`checksTimeoutMs`: 50 minutes per check and 5 more, 155
   minutes for package.json's three, so every check can use its whole limit
-  in turn), when the plugin stops
+  in turn, and the install's 15 more unless it's off), when the plugin stops
   it (`--kill <pid>`); boat's own limit stops it if bb can't. A drop is
   never a check result: only the run's lines and the exit event's code
   are (the CLI itself exits 0). `parseChecks` takes the run only with its
   end marker and exit code 0, so lines a check's process writes into the
   run's output (`/proc/<pid>/fd/1`) before killing it never pass.
+- **The dependency install.** Before a repo's checks (package.json's or
+  the project's own), right after `pinned` verified the checkout, the run
+  installs its dependencies with the lockfile frozen (`DEPS`), so a
+  sandbox whose node_modules came from an older snapshot doesn't fail
+  them. The lockfile picks the manager (`pnpm-lock.yaml`, `yarn.lock`,
+  `bun.lock`/`bun.lockb`, `package-lock.json`/`npm-shrinkwrap.json`;
+  package.json's `packageManager` picks among several) and its command:
+  `pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`
+  (Yarn 2+, by `packageManager` or a lockfile with `__metadata`) or
+  `--frozen-lockfile` (Yarn 1), `bun install --frozen-lockfile`; through
+  `corepack <manager>` when `packageManager` pins that manager and the
+  sandbox has corepack. The project's `dependencyInstall` (`bb boat
+  project set <id> --install`) decides when: `frozen` (the default) when
+  the hash of the lockfile, `packageManager` and the command isn't the one
+  recorded at the last install that passed in that checkout
+  (`$XDG_STATE_HOME/harbormaster/installs/`, never in the checkout; removed
+  before an install runs), or node_modules (or Yarn's `.pnp.cjs`) is
+  missing; `always` every run; `off` never. No package.json or no lockfile
+  skips it. It runs with stdin closed and its own limit
+  (`INSTALL_LIMIT_SECONDS`, 15 minutes). A failure stops the run
+  (`BOAT_INSTALL_DONE` with its code and its last 20 lines): `parseChecks`
+  refuses with "dependency install failed (<command>): <cause>" (the
+  lockfile out of date with package.json, the registry refusing access or
+  out of reach, a timeout, a missing manager, or its last line), with
+  tokens and passwords in links hidden, never as a failing check. After
+  it, `git status` against a fresh index from the pin must be empty: a
+  tracked file it changed, or a file it left that git doesn't ignore,
+  stops the run too, and nothing is recorded. Each repo's install (ran,
+  skipped and why, failed, its command and seconds) is in the outcome
+  (`installs`), the ship's audit entry and the task's history
+  (`dependency-install`).
 - **A project's own checks.** A project can have checks of its own
   (`projectChecksSchema`: up to 8, each a name of letters, digits, dots,
   dashes and underscores, a one-line command and the repo it runs in,

@@ -292,6 +292,31 @@ the review alone: a ship needs at least one repo that ran checks, and one
 where every repo would run none is refused. To gate such a repo, give it
 checks of its own (`--check name@owner/repo=command`, below).
 
+**The dependency install before the checks.** Before a repo's checks,
+the plugin installs its dependencies with the lockfile frozen
+(`pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`
+or `--frozen-lockfile`, `bun install --frozen-lockfile`), so a sandbox
+whose node_modules came from an older snapshot doesn't fail them. It does
+so only after the checkout is verified as the approved commit, so the
+package.json and lockfile it reads are the commit's. It runs what the
+checks would run anyway (the install scripts of the repo and its
+packages), with the sandbox's own registry login, and a 15-minute limit of
+its own. Afterwards `git status`, against a fresh index built from the
+commit, must be empty: an install that changed a tracked file, or left a
+file git doesn't ignore, refuses the ship, and the verification above
+runs again before each check. node_modules is outside what the plugin
+verifies, as it always was (git ignores it); the install makes it match
+the commit's lockfile. A failing install refuses the ship with its own
+reason and the last lines of its output, with anything shaped like a
+token, or a password in a link, hidden. The record of the last install
+that passed (a hash of the lockfile, `packageManager` and the command)
+lives in the sandbox user's state folder
+(`~/.local/state/harbormaster/installs`), never in the checkout, so it
+never shows in git; changing or deleting it only makes the plugin
+install again or skip an install, never changes what's verified or
+pushed. `bb boat project set <id> --install off` turns it off for a
+project, `always` installs before every run.
+
 **A project's own checks.** Where package.json's scripts aren't the right
 gates (a repo whose real checks need other tooling, or whose full build
 can't run in a sandbox), a project can have checks of its own. Each names

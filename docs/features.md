@@ -632,6 +632,22 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     doesn't; the same commands in another repo have another id).
     Nothing changes before; any change sends "Checks changed for <project>"
     (SECURITY.md has the details).
+  - Before a repo's checks, Harbormaster installs its dependencies with the
+    lockfile frozen, so a sandbox whose node_modules came from an older
+    snapshot doesn't fail them: `pnpm install --frozen-lockfile`, `npm ci`,
+    `yarn install --immutable` (`--frozen-lockfile` for Yarn 1) or `bun
+    install --frozen-lockfile`, picked from the lockfile, at the version
+    package.json's `packageManager` pins (through corepack). By default it
+    installs only when the lockfile changed since the sandbox's last
+    install, or node_modules is missing; `bb boat project set web-app
+    --install always` installs before every run, `--install off` never
+    (`bb boat project list` shows it). A repo without a lockfile or
+    package.json skips it. The ship's audit entry and the task's history
+    say what ran or why it was skipped, and how long it took. An install
+    that fails refuses the ship with that reason ("dependency install
+    failed (pnpm install --frozen-lockfile): lockfile is out of date with
+    package.json"), not as a failing test, and so does one that changes the
+    checkout; the ship still pushes exactly the reviewed commit.
   - **Pause**, **Turn off** and **Pause all auto-ships** in Delivery stop
     it at once, even a ship running its checks or in its 30 seconds; say
     "stop auto-ship" in the chat to turn it off. To resume, send "Resume auto-ship"

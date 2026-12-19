@@ -30,6 +30,30 @@
   file edited and given back its old size and modification time reads as
   clean; and the OK in the chief's chat has no two-repo end-to-end test
   yet (it uses the same rule as auto-ship, which has).
+- **Ship checks install dependencies first, so a stale snapshot can't
+  fail them.** A sandbox started from a saved snapshot keeps the
+  node_modules it was saved with. Once the lockfile gained a package,
+  Harbormaster's own test and build failed there for a missing module, and
+  the ship was refused (the base branch failed the same way). Now, before a
+  repo's checks (package.json's or the project's own) and once its
+  checkout is verified as the approved commit, the plugin runs the repo's
+  frozen install: `pnpm install --frozen-lockfile`, `npm ci`, `yarn
+  install --immutable` (Yarn 2+) or `--frozen-lockfile` (Yarn 1), or `bun
+  install --frozen-lockfile`, from the lockfile it finds, at the version
+  `packageManager` pins through corepack. By default (`frozen`) it runs
+  only when the lockfile changed since the sandbox's last install that
+  passed, or that record or node_modules is missing; the record is kept in
+  the sandbox user's state folder, never in the repo. `bb boat project set
+  <id> --install always` installs before every run, `--install off` never;
+  `bb boat project list` shows it. The ship's audit entry and the task's
+  history say what ran or why it was skipped, the command and how long it
+  took. An install that fails refuses the ship with its own reason ("Not
+  shipped: dependency install failed (pnpm install --frozen-lockfile):
+  lockfile is out of date with package.json."), never as a failing test,
+  with tokens in its output hidden. One that changes a tracked file, or
+  leaves a file git doesn't ignore, refuses too: the ship still pushes
+  exactly the reviewed commit. The install has a 15-minute limit of its
+  own, on top of the checks' limits.
 - **A waiting request that started another way never starts a second
   task.** A request queued for usage still fired later, after the owner had
   OK'd starting it on the other agent and the lead dispatched it again:
