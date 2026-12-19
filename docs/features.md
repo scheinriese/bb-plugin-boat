@@ -638,8 +638,10 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     `yarn install --immutable` (`--frozen-lockfile` for Yarn 1) or `bun
     install --frozen-lockfile`, picked from the lockfile, at the version
     package.json's `packageManager` pins (through corepack). By default it
-    installs only when the lockfile changed since the sandbox's last
-    install, or node_modules is missing; `bb boat project set web-app
+    installs only when the lockfile or package.json (and the workspace
+    members' the lockfile lists) changed since the sandbox's last install,
+    or node_modules is missing, so a dependency added to package.json alone
+    fails as out of date instead of being skipped; `bb boat project set web-app
     --install always` installs before every run, `--install off` never
     (`bb boat project list` shows it). A repo without a lockfile or
     package.json skips it. The ship's audit entry and the task's history

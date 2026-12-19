@@ -219,7 +219,7 @@ export const projectSchema = z.object({
   /** The sandbox provider its new work runs on (Settings › Runs on); null or absent: the default, boat.dev. */
   sandboxSystem: z.enum(["linux", "macos"]).optional(),
   sandboxProvider: z.string().nullable().optional(),
-  /** The dependency install before the ship checks Harbormaster runs: frozen (absent; when the lockfile changed), always or off. */
+  /** The dependency install before the ship checks Harbormaster runs: frozen (absent; when the lockfile or package.json changed), always or off. */
   dependencyInstall: z.enum(["frozen", "always", "off"]).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),

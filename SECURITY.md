@@ -309,7 +309,8 @@ verifies, as it always was (git ignores it); the install makes it match
 the commit's lockfile. A failing install refuses the ship with its own
 reason and the last lines of its output, with anything shaped like a
 token, or a password in a link, hidden. The record of the last install
-that passed (a hash of the lockfile, `packageManager` and the command)
+that passed (a hash of the lockfile, package.json and the workspace
+members' the lockfile lists, `packageManager` and the command)
 lives in the sandbox user's state folder
 (`~/.local/state/harbormaster/installs`), never in the checkout, so it
 never shows in git; changing or deleting it only makes the plugin

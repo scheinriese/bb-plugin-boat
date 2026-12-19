@@ -33,7 +33,7 @@
 // Before a repo's checks, once its checkout is verified as the pin, the run
 // installs its dependencies from the lockfile, frozen (DEPS, the project's
 // dependencyInstall): a sandbox's node_modules from an older snapshot never
-// fails the checks. An install that fails, or that changes the checkout,
+// fails the checks, and a package.json its lockfile doesn't match refuses. An install that fails, or that changes the checkout,
 // refuses the ship with that reason, never as a failing check.
 import { createHash } from "node:crypto";
 import { checkEntry } from "../contract-consent.ts";
@@ -91,9 +91,10 @@ export const CHECKS_TIMEOUT_MS = checksTimeoutMs();
 /**
  * Whether a ship's check run installs a repo's dependencies first, with its
  * lockfile frozen (a project's dependencyInstall, `bb boat project set <id>
- * --install`): frozen (the default) when the lockfile changed since this
- * sandbox's last install the plugin ran there, or that record or
- * node_modules is missing; always, before every check run; off, never.
+ * --install`): frozen (the default) when the lockfile or package.json
+ * changed since this sandbox's last install the plugin ran there, or that
+ * record or node_modules is missing; always, before every check run; off,
+ * never.
  */
 export const DEPENDENCY_INSTALL_MODES = ["frozen", "always", "off"] as const;
 export type DependencyInstall = (typeof DEPENDENCY_INSTALL_MODES)[number];
@@ -409,13 +410,20 @@ try {
  * comes from the lockfile (package.json's packageManager picks among
  * several), its version from packageManager through corepack when the
  * sandbox has it, and yarn's flag from its major version (packageManager, or
- * a berry lockfile's __metadata). The key hashes the lockfile's bytes with
- * the packageManager and the command; the record of the last install that
- * passed here holds it, in the sandbox user's state folder (never in the
+ * a berry lockfile's __metadata). The key has two parts: the lockfile's
+ * bytes, then package.json's (the root's, and each workspace member's the
+ * lockfile lists: pnpm's importers, npm's packages, yarn berry's
+ * @workspace: entries; never one outside the checkout or in node_modules),
+ * the packageManager and the command. So a dependency added to package.json
+ * alone installs too, and its frozen install fails as out of date instead
+ * of the run skipping it. The record of the last install that passed here
+ * holds the key, in the sandbox user's state folder (never in the
  * checkout), one file per checkout. frozen skips when the record matches
- * and node_modules (or yarn's .pnp.cjs) is there; always never skips. A run
- * forgets the record first, so only an install that passed records one
- * (`record <state> <key> <command>`).
+ * and node_modules (or yarn's .pnp.cjs) is there, and says which part
+ * changed when it doesn't (changed: the lockfile; manifest: package.json or
+ * the package manager); always never skips. A run forgets the record first,
+ * so only an install that passed records one (`record <state> <key>
+ * <command>`).
  */
 const DEPS = String.raw`
 const fs = require("fs");
@@ -448,12 +456,31 @@ const berry = () => (pinned !== null && pinned[1] === "yarn" ? Number(pinned[2])
 const flags = manager === "npm" ? "ci" : manager === "yarn" ? (berry() ? "install --immutable" : "install --frozen-lockfile") : "install --frozen-lockfile";
 const viaCorepack = corepack === "1" && pinned !== null && pinned[1] === manager && manager !== "bun";
 const command = (viaCorepack ? "corepack " : "") + manager + " " + flags;
-const key = sha(JSON.stringify([lockfile, sha(bytes), declared, command]));
+// The workspace members the lockfile lists (folders relative to the checkout), read from its own text; none it can't read.
+const members = new Set();
+try {
+  const text = bytes.toString("utf8");
+  if (manager === "pnpm") {
+    const importers = /^importers:[ \t]*\n((?:[ \t].*\n|[ \t]*\n)*)/m.exec(text);
+    if (importers) for (const entry of importers[1].matchAll(/^  (?![ \t#])(.+?):[ \t]*$/gm)) members.add(entry[1].trim().replace(/^(['"])(.*)\1$/, "$2"));
+  } else if (manager === "npm") {
+    for (const entry of Object.keys(JSON.parse(text).packages || {})) members.add(entry);
+  } else if (manager === "yarn") {
+    for (const entry of text.matchAll(/@workspace:([^",\s]+)/g)) members.add(entry[1]);
+  }
+} catch {}
+const manifests = [...new Set([...members].map((entry) => path.posix.normalize(String(entry).replace(/\\/g, "/")).replace(/\/+$/, "")))]
+  .filter((dir) => dir !== "." && dir !== "" && !path.posix.isAbsolute(dir) && dir !== ".." && !dir.startsWith("../") && !/^[\^~*]/.test(dir) && !/(^|\/)node_modules(\/|$)/.test(dir))
+  .sort()
+  .slice(0, 2000)
+  .map((dir) => { let hash = "-"; try { hash = sha(fs.readFileSync(path.posix.join(dir, "package.json"))); } catch {} return [dir, hash]; });
+const lockKey = sha(JSON.stringify([lockfile, sha(bytes)]));
+const key = lockKey + "-" + sha(JSON.stringify([sha(fs.readFileSync("package.json")), manifests, declared, command]));
 let file = null;
 let recorded = null;
-try { file = recordFile(state); recorded = JSON.parse(fs.readFileSync(file, "utf8")).key; } catch {}
+try { file = recordFile(state); recorded = String(JSON.parse(fs.readFileSync(file, "utf8")).key); } catch {}
 const installed = ["node_modules", ".pnp.cjs", ".pnp.js"].some((name) => fs.existsSync(name));
-const why = mode === "always" ? "always" : !installed ? "nomodules" : recorded === null ? "norecord" : recorded !== key ? "changed" : null;
+const why = mode === "always" ? "always" : !installed ? "nomodules" : recorded === null ? "norecord" : recorded === key ? null : recorded.split("-")[0] !== lockKey ? "changed" : "manifest";
 if (why === null) say("skip", "unchanged", key, manager, lockfile, command);
 // Only an install that passes records one: until then, none (a record that can't be removed refuses the run).
 if (file !== null) fs.rmSync(file, { force: true });
@@ -695,6 +722,7 @@ export const INSTALL_WHY: Record<string, string> = {
   nomodules: "no node_modules",
   norecord: "no record of an earlier install",
   changed: "lockfile changed",
+  manifest: "package.json or the package manager changed",
 };
 
 /**

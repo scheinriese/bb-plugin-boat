@@ -1761,11 +1761,17 @@ orchestrator chat:
   `corepack <manager>` when `packageManager` pins that manager and the
   sandbox has corepack. The project's `dependencyInstall` (`bb boat
   project set <id> --install`) decides when: `frozen` (the default) when
-  the hash of the lockfile, `packageManager` and the command isn't the one
-  recorded at the last install that passed in that checkout
-  (`$XDG_STATE_HOME/harbormaster/installs/`, never in the checkout; removed
-  before an install runs), or node_modules (or Yarn's `.pnp.cjs`) is
-  missing; `always` every run; `off` never. No package.json or no lockfile
+  the key isn't the one recorded at the last install that passed in that
+  checkout (`$XDG_STATE_HOME/harbormaster/installs/`, never in the
+  checkout; removed before an install runs), or node_modules (or Yarn's
+  `.pnp.cjs`) is missing; `always` every run; `off` never. The key is the
+  lockfile's hash (a change says `changed`), then package.json's, each
+  workspace member's the lockfile lists (pnpm's `importers`, npm's
+  `packages`, yarn berry's `@workspace:` entries; none outside the
+  checkout or in node_modules; Yarn 1 and bun: the root's only),
+  `packageManager` and the command (a change there says `manifest`), so a
+  dependency added to package.json alone runs the install, which fails as
+  out of date. No package.json or no lockfile
   skips it. It runs with stdin closed and its own limit
   (`INSTALL_LIMIT_SECONDS`, 15 minutes). A failure stops the run
   (`BOAT_INSTALL_DONE` with its code and its last 20 lines): `parseChecks`

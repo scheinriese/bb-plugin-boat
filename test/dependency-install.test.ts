@@ -132,26 +132,76 @@ test("an unchanged lockfile skips the install, and says so; node_modules or the 
   assert.deepEqual(again.installs, [{ path: web.path, repo: null, state: "skipped", why: "unchanged", command: "pnpm install --frozen-lockfile", seconds: null, exitCode: null, detail: [] }]);
   assert.equal(states(again)[0], "dependency install: skipped (lockfile unchanged since the last install): pnpm install --frozen-lockfile");
   assert.equal(box.installs().length, 1, "it didn't run again");
-  // The record is the lockfile's (with packageManager and the command): a commit that changes neither doesn't install.
-  const scripts = commit(web.path, { "package.json": manifest(["left-pad"], { description: "Web app" }) });
-  assert.equal(run(box, [{ path: web.path, head: scripts }]).installs?.[0]?.why, "unchanged");
+  // The record is the lockfile's and package.json's (with packageManager and the command): package.json alone
+  // changing installs, and says so; the same commit again doesn't.
+  const described = commit(web.path, { "package.json": manifest(["left-pad"], { description: "Web app" }) });
+  const manifestChanged = run(box, [{ path: web.path, head: described }]);
+  assert.equal(states(manifestChanged)[0], "dependency install: ran pnpm install --frozen-lockfile (package.json or the package manager changed) in N s");
+  assert.equal(run(box, [{ path: web.path, head: described }]).installs?.[0]?.why, "unchanged");
   // A packageManager that pins another version does (through corepack, here).
   const pinned = commit(web.path, { "package.json": manifest(["left-pad"], { packageManager: "pnpm@9.12.0" }) });
-  assert.deepEqual(run(box, [{ path: web.path, head: pinned }]).installs?.map((install) => `${install.why} ${install.command}`), ["changed corepack pnpm install --frozen-lockfile"]);
+  assert.deepEqual(run(box, [{ path: web.path, head: pinned }]).installs?.map((install) => `${install.why} ${install.command}`), ["manifest corepack pnpm install --frozen-lockfile"]);
   git(web.path, "reset", "--quiet", "--hard", web.head);
-  assert.equal(run(box, targets).installs?.[0]?.why, "changed");
-  assert.equal(box.installs().length, 3);
+  assert.equal(run(box, targets).installs?.[0]?.why, "manifest");
+  assert.equal(box.installs().length, 4);
   // node_modules gone: it installs.
   rmSync(join(web.path, "node_modules"), { recursive: true });
   assert.equal(run(box, targets).installs?.[0]?.why, "nomodules");
   // The record gone (a sandbox from a snapshot taken before this): it installs.
   rmSync(box.state, { recursive: true });
   assert.equal(run(box, targets).installs?.[0]?.why, "norecord");
-  assert.equal(box.installs().length, 5);
+  assert.equal(box.installs().length, 6);
   // A record is per checkout: another checkout of the same lockfile installs its own.
   const api = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) }, "api");
   mkdirSync(join(api.path, "node_modules"));
   assert.equal(run(box, [{ path: api.path, head: api.head }]).installs?.[0]?.why, "norecord");
+});
+
+test("package.json changed and the lockfile didn't: the frozen install runs, and the ship is refused with its reason, never skipped", () => {
+  const box = sandbox();
+  const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
+  assert.equal(run(box, [{ path: web.path, head: web.head }]).ok, true);
+  // thumbhash added to package.json only: the lockfile is the same bytes, the installed node_modules the old ones.
+  const head = commit(web.path, { "package.json": manifest(["left-pad", "thumbhash"]) });
+  assert.equal(git(web.path, "diff", "--name-only", web.head, head), "package.json");
+  const outcome = run(box, [{ path: web.path, head }]);
+  assert.equal(reasonOf(outcome), "dependency install failed (pnpm install --frozen-lockfile): lockfile is out of date with package.json");
+  assert.deepEqual(outcome.runs, [], "no check ran: never a test or build failure");
+  assert.equal(states(outcome)[0], "dependency install: failed: pnpm install --frozen-lockfile (package.json or the package manager changed) after N s: lockfile is out of date with package.json");
+  assert.deepEqual(box.installs(), ["pnpm install --frozen-lockfile", "pnpm install --frozen-lockfile"]);
+  // It stays refused (a failed install records nothing): the next run installs, and fails, again.
+  assert.equal(reasonOf(run(box, [{ path: web.path, head }])), reasonOf(outcome));
+  assert.equal(box.installs().length, 3);
+});
+
+test("a workspace's members: the package.json of each one the lockfile lists counts, for pnpm, npm and yarn; none outside the checkout", () => {
+  const box = sandbox();
+  const member = (name: string, deps: string[] = []) => JSON.stringify({ name, version: "1.0.0", dependencies: Object.fromEntries(deps.map((dep) => [dep, "^0.1.1"])) });
+  // The lockfile names a member outside the checkout and one in node_modules: neither is read.
+  writeFileSync(join(box.dir, "package.json"), member("outside"));
+  const cases: { name: string; files: Record<string, string> }[] = [
+    {
+      name: "pnpm",
+      files: {
+        "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+        "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\n  packages/ui:\n    dependencies:\n      left-pad:\n        specifier: ^0.1.1\n\n  '..':\n    dependencies: {}\n\npackages:\n\n  left-pad@0.1.1:\n    resolution: {}\n`,
+      },
+    },
+    { name: "npm", files: { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { workspaces: ["packages/*"] }, "packages/ui": {}, "node_modules/ui": { resolved: "packages/ui", link: true }, "node_modules/left-pad": {}, "../": {} } }) } },
+    { name: "yarn", files: { "yarn.lock": '__metadata:\n  version: 8\n\n"acme-web@workspace:.":\n  version: 0.0.0-use.local\n\n"left-pad@npm:^0.1.1":\n  version: 0.1.1\n\n"ui@workspace:^, ui@workspace:packages/ui":\n  version: 0.0.0-use.local\n\n"up@workspace:..":\n  version: 0.0.0-use.local\n' } },
+  ];
+  for (const { name, files } of cases) {
+    const repo = checkout(box, { "package.json": manifest(["left-pad"], { workspaces: ["packages/*"] }), "packages/ui/package.json": member("ui", ["left-pad"]), "packages/docs/package.json": member("docs"), ...files }, `workspace-${name}`);
+    const targets = (head: string) => [{ path: repo.path, head }];
+    assert.equal(run(box, targets(repo.head)).ok, true, name);
+    // A member the lockfile lists changed: it installs.
+    const ui = commit(repo.path, { "packages/ui/package.json": member("ui", ["left-pad", "thumbhash"]) });
+    assert.equal(run(box, targets(ui)).installs?.[0]?.why, "manifest", `${name}: packages/ui`);
+    // A package.json it doesn't list, or one outside the checkout, changed: it doesn't.
+    const docs = commit(repo.path, { "packages/docs/package.json": member("docs", ["thumbhash"]) });
+    writeFileSync(join(box.dir, "package.json"), member("outside", [name]));
+    assert.equal(run(box, targets(docs)).installs?.[0]?.why, "unchanged", `${name}: packages/docs and ../package.json`);
+  }
 });
 
 test("off never installs; always installs before every run", () => {

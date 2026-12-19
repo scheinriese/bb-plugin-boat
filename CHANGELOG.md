@@ -41,9 +41,12 @@
   install --immutable` (Yarn 2+) or `--frozen-lockfile` (Yarn 1), or `bun
   install --frozen-lockfile`, from the lockfile it finds, at the version
   `packageManager` pins through corepack. By default (`frozen`) it runs
-  only when the lockfile changed since the sandbox's last install that
-  passed, or that record or node_modules is missing; the record is kept in
-  the sandbox user's state folder, never in the repo. `bb boat project set
+  only when the lockfile or package.json (the root's, and each workspace
+  member's the lockfile lists) changed since the sandbox's last install
+  that passed, or that record or node_modules is missing; the record is
+  kept in the sandbox user's state folder, never in the repo. So a
+  dependency added to package.json without updating the lockfile refuses
+  the ship as out of date, instead of the install being skipped. `bb boat project set
   <id> --install always` installs before every run, `--install off` never;
   `bb boat project list` shows it. The ship's audit entry and the task's
   history say what ran or why it was skipped, the command and how long it

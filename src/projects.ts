@@ -143,8 +143,9 @@ export interface BoatProject {
   checksAt?: string;
   /**
    * Before the ship checks the plugin runs, each repo's frozen dependency
-   * install (src/auto-checks.ts): only when its lockfile changed since the
-   * sandbox's last one (frozen), before every run (always), or never (off).
+   * install (src/auto-checks.ts): only when its lockfile or package.json
+   * changed since the sandbox's last one (frozen), before every run
+   * (always), or never (off).
    * Absent: frozen.
    */
   dependencyInstall?: DependencyInstall;
