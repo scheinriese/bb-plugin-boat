@@ -85,7 +85,8 @@ function run(box: Box, targets: CheckTarget[], options: { checks?: ProjectCheck[
   return { ...parseChecks(result.stdout, targets, result.status, checks), stdout: result.stdout, stderr: result.stderr };
 }
 const reasonOf = (outcome: { ok: boolean; reason?: string }) => (outcome.ok ? "ok" : outcome.reason!);
-const states = (outcome: ReturnType<typeof run>) => checkStates(outcome.runs, outcome.installs).map(({ name, state }) => `${name}: ${state}`);
+/** The audit's lines, an install's duration as N (it's the sandbox's wall clock). */
+const states = (outcome: ReturnType<typeof run>) => checkStates(outcome.runs, outcome.installs).map(({ name, state }) => `${name}: ${state.replace(/\b(in|after) \d+ s\b/, "$1 N s")}`);
 
 test("the repro: a snapshot's stale node_modules and a newer lockfile; the frozen install runs, then test and build pass", () => {
   const box = sandbox();
@@ -94,7 +95,7 @@ test("the repro: a snapshot's stale node_modules and a newer lockfile; the froze
   const first = run(box, [{ path: web.path, head: web.head }]);
   assert.equal(first.ok, true, reasonOf(first));
   assert.deepEqual(states(first), [
-    "dependency install: ran pnpm install --frozen-lockfile (no node_modules) in 0 s",
+    "dependency install: ran pnpm install --frozen-lockfile (no node_modules) in N s",
     "test: pass (exit 0)",
     "typecheck: none",
     "build: pass (exit 0)",
@@ -111,7 +112,7 @@ test("the repro: a snapshot's stale node_modules and a newer lockfile; the froze
   const fresh = run(box, [{ path: web.path, head }]);
   assert.equal(fresh.ok, true, reasonOf(fresh));
   assert.deepEqual(states(fresh), [
-    "dependency install: ran pnpm install --frozen-lockfile (lockfile changed) in 0 s",
+    "dependency install: ran pnpm install --frozen-lockfile (lockfile changed) in N s",
     "test: pass (exit 0)",
     "typecheck: none",
     "build: pass (exit 0)",
@@ -164,7 +165,7 @@ test("off never installs; always installs before every run", () => {
   for (let i = 0; i < 2; i++) {
     const always = run(box, targets, { install: "always" });
     assert.equal(always.ok, true, reasonOf(always));
-    assert.equal(states(always)[0], "dependency install: ran pnpm install --frozen-lockfile (set to always) in 0 s");
+    assert.equal(states(always)[0], "dependency install: ran pnpm install --frozen-lockfile (set to always) in N s");
   }
   assert.equal(box.installs().length, 2);
   assert.throws(() => checksScript(targets, null, "sometimes" as DependencyInstall), /isn't a dependency install setting \(frozen, always, off\)/);
@@ -180,7 +181,7 @@ test("a lockfile that doesn't match package.json: the frozen install fails, and 
   assert.doesNotMatch(outcome.stdout, /^BOAT_CHECK \d/m);
   assert.equal(outcome.installs?.[0]?.state, "failed");
   assert.equal(outcome.installs?.[0]?.exitCode, 1);
-  assert.match(states(outcome)[0]!, /^dependency install: failed: pnpm install --frozen-lockfile \(no node_modules\) after \d+ s: lockfile is out of date with package\.json$/);
+  assert.match(states(outcome)[0]!, /^dependency install: failed: pnpm install --frozen-lockfile \(no node_modules\) after N s: lockfile is out of date with package\.json$/);
   assert.deepEqual(box.records(), [], "a failed install records nothing");
   // Each manager's own words for it read the same.
   const cases: [Record<string, string>, string][] = [
@@ -302,8 +303,8 @@ test("every repo of a ship installs before its own checks, the project's own che
   const both = run(box, targets, { checks });
   assert.equal(both.ok, true, reasonOf(both));
   assert.deepEqual(states(both), [
-    "web:dependency install: ran pnpm install --frozen-lockfile (no node_modules) in 0 s",
-    "api:dependency install: ran npm ci (no node_modules) in 0 s",
+    "web:dependency install: ran pnpm install --frozen-lockfile (no node_modules) in N s",
+    "api:dependency install: ran npm ci (no node_modules) in N s",
     "web:test: pass (exit 0)",
     "web:typecheck: none",
     "web:build: pass (exit 0)",
