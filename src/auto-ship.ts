@@ -688,7 +688,7 @@ export class AutoShip {
     };
   }
 
-  /** The dependency install a ship of this task runs before its checks: its project's, as it is now (frozen without one). */
+  /** The dependency install a ship of this task runs before its checks: its project's, as it is now (always without one). */
   private dependencyInstall(task: Task): DependencyInstall {
     const project = task.boatProject ? this.deps.projects.get(task.boatProject) : null;
     return project?.dependencyInstall ?? DEFAULT_DEPENDENCY_INSTALL;

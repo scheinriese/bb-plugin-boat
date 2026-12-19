@@ -296,7 +296,9 @@ checks of its own (`--check name@owner/repo=command`, below).
 the plugin installs its dependencies with the lockfile frozen
 (`pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`
 or `--frozen-lockfile`, `bun install --frozen-lockfile`), so a sandbox
-whose node_modules came from an older snapshot doesn't fail them. It does
+whose node_modules came from an older snapshot doesn't fail them. By
+default it does so before every check run (`always`), so a node_modules
+that isn't the commit's can never reach the checks. It does
 so only after the checkout is verified as the approved commit, so the
 package.json and lockfile it reads are the commit's. It runs what the
 checks would run anyway (the install scripts of the repo and its
@@ -308,10 +310,13 @@ runs again before each check. node_modules is outside what the plugin
 verifies, as it always was (git ignores it); the install makes it match
 the commit's lockfile. A failing install refuses the ship with its own
 reason and the last lines of its output, with anything shaped like a
-token, or a password in a link, hidden. The record of the last install
-that passed (a hash of the git blob IDs of every tracked package.json,
-lockfile and package manager settings file outside node_modules, the
-bytes of ignored files of those names, `packageManager`, the command,
+token, or a password in a link, hidden. A project can opt into `frozen`,
+which skips the install when nothing it can follow changed; it can't see
+everything an install reads (a dependency's own install script can read
+any file in the repo), which is why it isn't the default. The record of
+the last install that passed (a hash of the git blob IDs of every tracked package.json,
+lockfile, package manager settings file, patch and file in `.yarn/`
+outside node_modules, the bytes of ignored such files, `packageManager`, the command,
 node's version and the managers' environment, with no variable named like
 a credential, and the user's settings files by their stat, never read;
 and a stamp of node_modules as the install left it) lives in the sandbox
@@ -322,8 +327,8 @@ install again or skip an install, never changes what's verified or
 pushed. It reads none of those files through a link: a link among them,
 or one to a folder, means it installs every time and records nothing, as
 does a path to elsewhere or install-time code of the repo's own, which the
-record can't follow. `bb boat project set <id> --install off` turns it off for a
-project, `always` installs before every run.
+record can't follow. `bb boat project set <id> --install frozen` opts a
+project into skipping, `off` turns the install off.
 
 **A project's own checks.** Where package.json's scripts aren't the right
 gates (a repo whose real checks need other tooling, or whose full build

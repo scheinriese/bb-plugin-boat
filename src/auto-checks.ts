@@ -32,7 +32,7 @@
 // A ship needs at least one repo that ran checks: never the review alone.
 // Before a repo's checks, once its checkout is verified as the pin, the run
 // installs its dependencies from the lockfile, frozen (DEPS, the project's
-// dependencyInstall): a sandbox's node_modules from an older snapshot never
+// dependencyInstall, every run by default): a sandbox's node_modules from an older snapshot never
 // fails the checks, and a package.json its lockfile doesn't match refuses. An install that fails, or that changes the checkout,
 // refuses the ship with that reason, never as a failing check.
 import { createHash } from "node:crypto";
@@ -91,14 +91,18 @@ export const CHECKS_TIMEOUT_MS = checksTimeoutMs();
 /**
  * Whether a ship's check run installs a repo's dependencies first, with its
  * lockfile frozen (a project's dependencyInstall, `bb boat project set <id>
- * --install`): frozen (the default) when the lockfile or package.json
- * changed since this sandbox's last install the plugin ran there, or that
- * record or node_modules is missing; always, before every check run; off,
- * never.
+ * --install`): always (the default), before every check run, so a
+ * node_modules that isn't the commit's never reaches the checks; frozen, a
+ * faster mode with known limits, only when DEPS's key (what the install
+ * reads that it can follow) changed since this sandbox's last install the
+ * plugin ran there, node_modules was installed into since, or that record
+ * or node_modules is missing; off, never. always is the default because no
+ * key sees everything an install reads: a dependency's own install script
+ * can read any file in the repo.
  */
 export const DEPENDENCY_INSTALL_MODES = ["frozen", "always", "off"] as const;
 export type DependencyInstall = (typeof DEPENDENCY_INSTALL_MODES)[number];
-export const DEFAULT_DEPENDENCY_INSTALL: DependencyInstall = "frozen";
+export const DEFAULT_DEPENDENCY_INSTALL: DependencyInstall = "always";
 /** The install's own time limit in the sandbox: 15 minutes, apart from the checks' own. */
 export const INSTALL_LIMIT_SECONDS = 900;
 
@@ -418,8 +422,9 @@ try {
  * checked) of every tracked lockfile; the same of every tracked
  * package.json, pnpm-workspace.yaml, .npmrc, .yarnrc, .yarnrc.yml,
  * .pnpmfile.cjs, bunfig.toml, file in .yarn and .patch, and the bytes of
- * each file git ignores under one of those names (a workspace member in an
- * ignored folder), with packageManager and the command; and node's version
+ * each such file git ignores (a workspace member in an ignored folder, an
+ * ignored patch; never what yarn writes in .yarn at install: its cache and
+ * state), with packageManager and the command; and node's version
  * and platform, the command on PATH, the user's package manager settings
  * files (by their stat, never read) and the managers' environment variables
  * (none named like a credential). None under node_modules counts. Where it
@@ -434,7 +439,8 @@ try {
  * of the last install that passed here holds the key and a stamp of
  * node_modules as it left it (each manager's own files, and each package at
  * its top), in the sandbox user's state folder (never in the checkout), one
- * file per checkout. frozen skips when both match and node_modules (or
+ * file per checkout. Only the frozen mode (opt-in, faster, with the limits
+ * above; always is the default) skips: when both match and node_modules (or
  * yarn's .pnp.cjs) is there, and says which part changed when they don't
  * (changed: a lockfile; manifest: the rest of the checkout; environment:
  * outside it; modules: node_modules, installed into since); always never
@@ -505,6 +511,8 @@ const base = (file) => path.posix.basename(file);
 const inModules = (file) => /(^|\/)node_modules(\/|$)/.test(file);
 const named = (file) => !inModules(file) && NAMES.has(base(file));
 const counted = (file) => !inModules(file) && (NAMES.has(base(file)) || file.startsWith(".yarn/") || file.endsWith(".patch"));
+// What yarn writes in .yarn at install (its cache, checked against the lockfile, and its state): never an input.
+const YARN_OUTPUT = /^\.yarn\/(cache|unplugged|install-state\.gz|build-state\.yml|__virtual__)(\/|$)/;
 const isDir = (file) => { try { return fs.statSync(file).isDirectory(); } catch { return false; } };
 const closed = (why) => { throw { closed: why }; };
 // What a package.json or setting says that the key can't follow: code the install runs, or a path to elsewhere.
@@ -569,21 +577,23 @@ try {
     if (named(file) && !LOCKS.has(base(file))) scan(file, read(file).toString("utf8"));
     files.push([file, kind, oid]);
   }
-  // Files git ignores under those names (a workspace member in an ignored folder, say), by their bytes. git lists an
-  // ignored folder whole, never walking it; this walk looks inside each, but never in node_modules or a .git.
+  // Files git ignores that it would count tracked (a workspace member in an ignored folder, a patch, a yarn release),
+  // by their bytes. git lists an ignored folder whole, never walking it; this walk looks inside each, but never in
+  // node_modules, a .git or what yarn writes at install.
   const ignored = [];
   let budget = MAX_IGNORED;
   const walk = (file) => {
-    if (inModules(file) || base(file) === ".git") return;
+    if (inModules(file) || base(file) === ".git" || YARN_OUTPUT.test(file)) return;
     if (--budget < 0) closed("ignored");
     const stat = fs.lstatSync(file);
     if (stat.isSymbolicLink()) {
-      if (named(file) || isDir(file)) closed("linked");
+      if (counted(file) || isDir(file)) closed("linked");
     } else if (stat.isDirectory()) {
       for (const entry of fs.readdirSync(file).sort()) walk(path.posix.join(file, entry));
-    } else if (named(file)) {
+    } else if (counted(file)) {
+      if (file.startsWith(".yarn/plugins/")) closed("scripts");
       const content = read(file);
-      if (!LOCKS.has(base(file))) scan(file, content.toString("utf8"));
+      if (named(file) && !LOCKS.has(base(file))) scan(file, content.toString("utf8"));
       ignored.push([file, sha(content)]);
     }
   };

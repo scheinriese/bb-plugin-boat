@@ -1760,23 +1760,31 @@ orchestrator chat:
   `--frozen-lockfile` (Yarn 1), `bun install --frozen-lockfile`; through
   `corepack <manager>` when `packageManager` pins that manager and the
   sandbox has corepack. The project's `dependencyInstall` (`bb boat
-  project set <id> --install`) decides when: `frozen` (the default) when
-  the key isn't the one recorded at the last install that passed in that
+  project set <id> --install`) decides when: `always` (the default) every
+  run, so a node_modules that isn't the commit's can never reach the
+  checks; `off` never; `frozen`, opt-in, a faster mode with known limits,
+  when the key isn't the one recorded at the last install that passed in that
   checkout (`$XDG_STATE_HOME/harbormaster/installs/`, never in the
   checkout; removed before an install runs), or node_modules (or Yarn's
   `.pnp.cjs`) is missing, or node_modules was installed into since (the
   record also holds a stamp of each manager's own files in it and of each
   package at its top; a check's cache in a dot folder doesn't count; says
-  `modules`); `always` every run; `off` never. The key is deliberately more
+  `modules`). `always` is the default because no key can see everything
+  an install reads: a dependency's own install script can read any file in
+  the repo (`@prisma/client` generating from the repo's schema, say), and
+  four rounds of review each found another input the key missed. The
+  record is kept under `always` too, so a project can switch to `frozen`
+  at any time. The key is deliberately more
   than the install reads, and parses no lockfile or workspace glob. Its
   three parts: the git blob ID (from `git ls-tree -r` of the pin, whose
   objects the verification just checked) of every tracked lockfile (a
   change says `changed`); the same of every tracked `package.json`,
   `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
   `.pnpmfile.cjs`, `bunfig.toml`, file in `.yarn/` and `.patch` file, and
-  the bytes of each file git ignores under one of those names (found with
-  `git ls-files --others --ignored --directory`, then a walk of each
-  ignored folder that never enters node_modules), with `packageManager` and
+  the bytes of each such file git ignores (found with `git ls-files
+  --others --ignored --directory`, then a walk of each ignored folder that
+  never enters node_modules, nor yarn's own cache and state in `.yarn/`;
+  an ignored yarn plugin is `scripts`), with `packageManager` and
   the command (`manifest`); and node's version and platform, the command on
   `PATH`, the user's package manager settings files (by their stat, never
   read) and the managers' environment variables, none named like a
@@ -1806,9 +1814,10 @@ orchestrator chat:
   it, `git status` against a fresh index from the pin must be empty: a
   tracked file it changed, or a file it left that git doesn't ignore,
   stops the run too, and nothing is recorded. Each repo's install (ran,
-  skipped and why, failed, its command and seconds) is in the outcome
-  (`installs`), the ship's audit entry and the task's history
-  (`dependency-install`).
+  skipped and why, failed, its command and seconds, from
+  `BOAT_INSTALL_DONE <repo> <code> <seconds>` in the run's output) is in
+  the outcome (`installs`), the ship's audit entry, the task's history
+  (`dependency-install`) and the plugin's log.
 - **A project's own checks.** A project can have checks of its own
   (`projectChecksSchema`: up to 8, each a name of letters, digits, dots,
   dashes and underscores, a one-line command and the repo it runs in,

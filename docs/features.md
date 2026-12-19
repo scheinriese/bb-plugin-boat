@@ -638,15 +638,18 @@ Each project picks one (Settings → Plugins → Harbormaster → Projects →
     `yarn install --immutable` (`--frozen-lockfile` for Yarn 1) or `bun
     install --frozen-lockfile`, picked from the lockfile, at the version
     package.json's `packageManager` pins (through corepack). By default it
-    installs only when a lockfile, package.json (any of them) or package
-    manager settings file, node or the manager changed since the sandbox's
-    last install, something else installed into node_modules since, or
-    node_modules is missing (and every time where it can't follow what the
-    install reads: a link among those files, a dependency or workspace with
-    a path, the repo's own install scripts), so a dependency added to package.json alone
-    fails as out of date instead of being skipped; `bb boat project set web-app
-    --install always` installs before every run, `--install off` never
-    (`bb boat project list` shows it). A repo without a lockfile or
+    installs before every check run (`always`), so stale node_modules never
+    get through and a dependency added to package.json alone fails as out
+    of date. `bb boat project set web-app --install frozen` opts into a
+    faster mode with known limits: it installs only when a lockfile,
+    package.json (any of them), package manager settings file or patch,
+    node or the manager changed since the sandbox's last install, something
+    else installed into node_modules since, or node_modules is missing (and
+    every time where it can't follow what the install reads: a link among
+    those files, a dependency or workspace with a path, the repo's own
+    install scripts); it can't see what a dependency's own install script
+    reads. `--install off` never installs (`bb boat project list` shows
+    the setting). A repo without a lockfile or
     package.json skips it. The ship's audit entry and the task's history
     say what ran or why it was skipped, and how long it took. An install
     that fails refuses the ship with that reason ("dependency install

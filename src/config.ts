@@ -9,6 +9,7 @@
 import type { PluginSettingDescriptor, PluginSettingValue } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { sameChecks } from "../contract-consent.ts";
+import { DEFAULT_DEPENDENCY_INSTALL } from "./auto-checks.ts";
 import { landing, normalizeProject, projectChecksSchema, projectInputSchema, slugify, type BoatProject, type ProjectInput, type ProjectStore } from "./projects.ts";
 import { MAX_PROTOCOL_CHARS, type ProtocolFile } from "./protocol.ts";
 import {
@@ -337,8 +338,8 @@ export async function planImport(deps: ConfigDeps, text: string, options: { repl
     // Its own checks stay as they are, whatever the file says; the summary says when the file's differ.
     const listed = projectChecksSchema.safeParse(fileChecks ?? []);
     if (!listed.success || !sameChecks(listed.data, before?.checks)) checksNotRestored.push(id);
-    // Likewise its dependency install only when it isn't the default: absent means frozen.
-    const input = { ...rest, id, neverPaidClaude: entry.neverPaidClaude ?? false, dependencyInstall: entry.dependencyInstall ?? "frozen" } as ProjectInput & { id: string };
+    // Likewise its dependency install only when it isn't the default: absent means always.
+    const input = { ...rest, id, neverPaidClaude: entry.neverPaidClaude ?? false, dependencyInstall: entry.dependencyInstall ?? DEFAULT_DEPENDENCY_INSTALL } as ProjectInput & { id: string };
     // Its own export doesn't turn an auto project off: the file says how it lands.
     if (before?.delivery === "auto" && input.delivery === landing(before)) delete input.delivery;
     let normalized: BoatProject;

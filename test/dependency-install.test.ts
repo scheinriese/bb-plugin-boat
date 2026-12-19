@@ -2,9 +2,9 @@
 // sandbox's node_modules from an older snapshot never fails the checks. With
 // real git and bash, and fake package managers (test/fixtures/fake-package-manager.mjs)
 // so nothing touches the network: the lockfile picks the manager and its
-// frozen command, the install runs only when a tracked package.json, lockfile
-// or package manager setting changed since the sandbox's last one (frozen),
-// every time (always) or never (off), and one
+// frozen command, the install runs every time (always, the default), only
+// when what it reads changed since the sandbox's last one, as far as the
+// plugin can tell (frozen, opt-in), or never (off), and one
 // that fails or changes the checkout refuses the ship with that reason,
 // never as a failing check.
 import assert from "node:assert/strict";
@@ -17,11 +17,13 @@ import { fileURLToPath } from "node:url";
 import plugin from "../server.ts";
 import {
   CHECKS_TIMEOUT_MS,
+  DEFAULT_DEPENDENCY_INSTALL,
   checksScript,
   checksTimeoutMs,
   checkStates,
   DEPS,
   INSTALL_LIMIT_SECONDS,
+  installText,
   parseChecks,
   redactSecrets,
   type CheckTarget,
@@ -106,18 +108,20 @@ function run(box: Box, targets: CheckTarget[], options: { checks?: ProjectCheck[
   const result = spawnSync("bash", ["-c", checksScript(targets, checks, options.install)], { env: { ...box.env, ...options.env }, encoding: "utf8" });
   return { ...parseChecks(result.stdout, targets, result.status, checks), stdout: result.stdout, stderr: result.stderr };
 }
+/** A run in the frozen mode (opt-in): the install only when its key changed. */
+const frozen = (box: Box, targets: CheckTarget[], options: Parameters<typeof run>[2] = {}) => run(box, targets, { install: "frozen", ...options });
 const reasonOf = (outcome: { ok: boolean; reason?: string }) => (outcome.ok ? "ok" : outcome.reason!);
 /** The audit's lines, an install's duration as N (it's the sandbox's wall clock). */
 const states = (outcome: ReturnType<typeof run>) => checkStates(outcome.runs, outcome.installs).map(({ name, state }) => `${name}: ${state.replace(/\b(in|after) \d+ s\b/, "$1 N s")}`);
 
-test("the repro: a snapshot's stale node_modules and a newer lockfile; the frozen install runs, then test and build pass", () => {
+test("the repro, under the default: a snapshot's stale node_modules and a newer lockfile; the install runs, then test and build pass", () => {
   const box = sandbox();
   // The snapshot: installed at the older lockfile (one package).
   const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
   const first = run(box, [{ path: web.path, head: web.head }]);
   assert.equal(first.ok, true, reasonOf(first));
   assert.deepEqual(states(first), [
-    "dependency install: ran pnpm install --frozen-lockfile (no node_modules) in N s",
+    "dependency install: ran pnpm install --frozen-lockfile (set to always) in N s",
     "test: pass (exit 0)",
     "typecheck: none",
     "build: pass (exit 0)",
@@ -130,26 +134,55 @@ test("the repro: a snapshot's stale node_modules and a newer lockfile; the froze
   // Without the install (off, as before): test and build exit 1, and the ship is refused.
   const stale = run(box, [{ path: web.path, head }], { install: "off" });
   assert.match(reasonOf(stale), /^the checks the plugin ran failed: test exited 1, build exited 1$/);
-  // With it: the lockfile changed, so it installs, and the checks pass.
+  // With it (the default): it installs, and the checks pass.
   const fresh = run(box, [{ path: web.path, head }]);
   assert.equal(fresh.ok, true, reasonOf(fresh));
   assert.deepEqual(states(fresh), [
-    "dependency install: ran pnpm install --frozen-lockfile (lockfile changed) in N s",
+    "dependency install: ran pnpm install --frozen-lockfile (set to always) in N s",
     "test: pass (exit 0)",
     "typecheck: none",
     "build: pass (exit 0)",
   ]);
   assert.deepEqual(box.installs(), ["pnpm install --frozen-lockfile", "pnpm install --frozen-lockfile"]);
   // It ran in the verified checkout, after the checks of HEAD, and the checks still verified it after.
-  assert.match(fresh.stdout, /^BOAT_CHECK_REQUIRED 0 test build\nBOAT_INSTALL 0 run changed pnpm install --frozen-lockfile\nBOAT_INSTALL_DONE 0 0 \d+\nBOAT_CHECK 0 test 0$/m);
+  assert.match(fresh.stdout, /^BOAT_CHECK_REQUIRED 0 test build\nBOAT_INSTALL 0 run always pnpm install --frozen-lockfile\nBOAT_INSTALL_DONE 0 0 \d+\nBOAT_CHECK 0 test 0$/m);
+  // frozen gets there too, as the lockfile changed.
+  const again = commit(web.path, { "package.json": manifest(["left-pad", "thumbhash", "nanoid"]), "pnpm-lock.yaml": pnpmLock(["left-pad", "thumbhash", "nanoid"]) });
+  const viaKey = frozen(box, [{ path: web.path, head: again }]);
+  assert.equal(viaKey.ok, true, reasonOf(viaKey));
+  assert.equal(states(viaKey)[0], "dependency install: ran pnpm install --frozen-lockfile (lockfile changed) in N s");
 });
 
-test("an unchanged lockfile skips the install, and says so; node_modules or the record gone installs again", () => {
+test("the default is always: with no setting, every run installs, however little changed, and says how long it took, in the run's output, the audit's lines and the task's history", () => {
+  assert.equal(DEFAULT_DEPENDENCY_INSTALL, "always");
   const box = sandbox();
   const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
   const targets = [{ path: web.path, head: web.head }];
-  assert.equal(run(box, targets).ok, true);
-  const again = run(box, targets);
+  for (let i = 0; i < 3; i++) {
+    const outcome = run(box, targets);
+    assert.equal(outcome.ok, true, reasonOf(outcome));
+    const install = outcome.installs?.[0];
+    assert.equal(install?.state, "ran");
+    assert.equal(install?.why, "always");
+    assert.equal(typeof install?.seconds, "number");
+    assert.match(outcome.stdout, /^BOAT_INSTALL 0 run always pnpm install --frozen-lockfile\nBOAT_INSTALL_DONE 0 0 (\d+)$/m);
+    assert.equal(Number(/^BOAT_INSTALL_DONE 0 0 (\d+)$/m.exec(outcome.stdout)?.[1]), install?.seconds);
+    assert.equal(states(outcome)[0], "dependency install: ran pnpm install --frozen-lockfile (set to always) in N s");
+    assert.equal(installText(install!), `ran pnpm install --frozen-lockfile (set to always) in ${install?.seconds} s`);
+  }
+  assert.equal(box.installs().length, 3, "never skipped");
+  // Even a commit that changed nothing it reads, and node_modules left as the last install left it.
+  const docs = commit(web.path, { "README.md": "# Web\n" });
+  assert.equal(run(box, [{ path: web.path, head: docs }]).installs?.[0]?.why, "always");
+  assert.equal(box.installs().length, 4);
+});
+
+test("frozen: an unchanged lockfile skips the install, and says so; node_modules or the record gone installs again", () => {
+  const box = sandbox();
+  const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
+  const targets = [{ path: web.path, head: web.head }];
+  assert.equal(frozen(box, targets).ok, true);
+  const again = frozen(box, targets);
   assert.equal(again.ok, true, reasonOf(again));
   assert.deepEqual(again.installs, [{ path: web.path, repo: null, state: "skipped", why: "unchanged", command: "pnpm install --frozen-lockfile", seconds: null, exitCode: null, detail: [] }]);
   assert.equal(states(again)[0], "dependency install: skipped (lockfile unchanged since the last install): pnpm install --frozen-lockfile");
@@ -157,46 +190,46 @@ test("an unchanged lockfile skips the install, and says so; node_modules or the 
   // The record is the lockfile's and package.json's (with packageManager and the command): package.json alone
   // changing installs, and says so; the same commit again doesn't.
   const described = commit(web.path, { "package.json": manifest(["left-pad"], { description: "Web app" }) });
-  const manifestChanged = run(box, [{ path: web.path, head: described }]);
+  const manifestChanged = frozen(box, [{ path: web.path, head: described }]);
   assert.equal(states(manifestChanged)[0], "dependency install: ran pnpm install --frozen-lockfile (package.json or the package manager's settings changed) in N s");
-  assert.equal(run(box, [{ path: web.path, head: described }]).installs?.[0]?.why, "unchanged");
+  assert.equal(frozen(box, [{ path: web.path, head: described }]).installs?.[0]?.why, "unchanged");
   // A packageManager that pins another version does (through corepack, here).
   const pinned = commit(web.path, { "package.json": manifest(["left-pad"], { packageManager: "pnpm@9.12.0" }) });
-  assert.deepEqual(run(box, [{ path: web.path, head: pinned }]).installs?.map((install) => `${install.why} ${install.command}`), ["manifest corepack pnpm install --frozen-lockfile"]);
+  assert.deepEqual(frozen(box, [{ path: web.path, head: pinned }]).installs?.map((install) => `${install.why} ${install.command}`), ["manifest corepack pnpm install --frozen-lockfile"]);
   git(web.path, "reset", "--quiet", "--hard", web.head);
-  assert.equal(run(box, targets).installs?.[0]?.why, "manifest");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "manifest");
   assert.equal(box.installs().length, 4);
   // node_modules gone: it installs.
   rmSync(join(web.path, "node_modules"), { recursive: true });
-  assert.equal(run(box, targets).installs?.[0]?.why, "nomodules");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "nomodules");
   // The record gone (a sandbox from a snapshot taken before this): it installs.
   rmSync(box.state, { recursive: true });
-  assert.equal(run(box, targets).installs?.[0]?.why, "norecord");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "norecord");
   assert.equal(box.installs().length, 6);
   // A record is per checkout: another checkout of the same lockfile installs its own.
   const api = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) }, "api");
   mkdirSync(join(api.path, "node_modules"));
-  assert.equal(run(box, [{ path: api.path, head: api.head }]).installs?.[0]?.why, "norecord");
+  assert.equal(frozen(box, [{ path: api.path, head: api.head }]).installs?.[0]?.why, "norecord");
 });
 
-test("package.json changed and the lockfile didn't: the frozen install runs, and the ship is refused with its reason, never skipped", () => {
+test("frozen: package.json changed and the lockfile didn't: the install runs, and the ship is refused with its reason, never skipped", () => {
   const box = sandbox();
   const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
-  assert.equal(run(box, [{ path: web.path, head: web.head }]).ok, true);
+  assert.equal(frozen(box, [{ path: web.path, head: web.head }]).ok, true);
   // thumbhash added to package.json only: the lockfile is the same bytes, the installed node_modules the old ones.
   const head = commit(web.path, { "package.json": manifest(["left-pad", "thumbhash"]) });
   assert.equal(git(web.path, "diff", "--name-only", web.head, head), "package.json");
-  const outcome = run(box, [{ path: web.path, head }]);
+  const outcome = frozen(box, [{ path: web.path, head }]);
   assert.equal(reasonOf(outcome), "dependency install failed (pnpm install --frozen-lockfile): lockfile is out of date with package.json");
   assert.deepEqual(outcome.runs, [], "no check ran: never a test or build failure");
   assert.equal(states(outcome)[0], "dependency install: failed: pnpm install --frozen-lockfile (package.json or the package manager's settings changed) after N s: lockfile is out of date with package.json");
   assert.deepEqual(box.installs(), ["pnpm install --frozen-lockfile", "pnpm install --frozen-lockfile"]);
   // It stays refused (a failed install records nothing): the next run installs, and fails, again.
-  assert.equal(reasonOf(run(box, [{ path: web.path, head }])), reasonOf(outcome));
+  assert.equal(reasonOf(frozen(box, [{ path: web.path, head }])), reasonOf(outcome));
   assert.equal(box.installs().length, 3);
 });
 
-test("every tracked package.json counts: a workspace member's, for each manager and however its glob reads, and one that isn't a member's; none outside the checkout", () => {
+test("frozen: every tracked package.json counts: a workspace member's, for each manager and however its glob reads, and one that isn't a member's; none outside the checkout", () => {
   const box = sandbox();
   writeFileSync(join(box.dir, "package.json"), member("outside"));
   const cases: { name: string; files: Record<string, string>; workspaces?: unknown }[] = [
@@ -217,17 +250,17 @@ test("every tracked package.json counts: a workspace member's, for each manager 
   for (const { name, files, workspaces = ["packages/*"] } of cases) {
     const repo = checkout(box, { "package.json": manifest(["left-pad"], { workspaces }), "packages/ui/package.json": member("ui", ["left-pad"]), "fixtures/app/package.json": member("app"), ...files }, `workspace-${name.replace(/\W+/g, "-")}`);
     const targets = (head: string) => [{ path: repo.path, head }];
-    const first = run(box, targets(repo.head));
+    const first = frozen(box, targets(repo.head));
     assert.equal(first.ok, true, `${name}: ${reasonOf(first)}`);
     // Only a member's package.json changed: it installs.
     const ui = commit(repo.path, { "packages/ui/package.json": member("ui") });
-    assert.equal(run(box, targets(ui)).installs?.[0]?.why, "manifest", `${name}: packages/ui`);
+    assert.equal(frozen(box, targets(ui)).installs?.[0]?.why, "manifest", `${name}: packages/ui`);
     // A package.json outside the checkout changed: it doesn't.
     writeFileSync(join(box.dir, "package.json"), member("outside", [name]));
-    assert.equal(run(box, targets(ui)).installs?.[0]?.why, "unchanged", `${name}: ../package.json`);
+    assert.equal(frozen(box, targets(ui)).installs?.[0]?.why, "unchanged", `${name}: ../package.json`);
     // One that isn't a member's (a test fixture) changed: it installs once more, which never skips one it needed.
     const app = commit(repo.path, { "fixtures/app/package.json": member("app", ["thumbhash"]) });
-    assert.equal(run(box, targets(app)).installs?.[0]?.why, "manifest", `${name}: fixtures/app`);
+    assert.equal(frozen(box, targets(app)).installs?.[0]?.why, "manifest", `${name}: fixtures/app`);
   }
   // In node_modules, even tracked (added past .gitignore): it doesn't count.
   const vendored = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) }, "vendored");
@@ -239,12 +272,12 @@ test("every tracked package.json counts: a workspace member's, for each manager 
     return git(vendored.path, "rev-parse", "HEAD");
   };
   const vendoredHead = vendor([]);
-  const firstVendored = run(box, [{ path: vendored.path, head: vendoredHead }]);
+  const firstVendored = frozen(box, [{ path: vendored.path, head: vendoredHead }]);
   assert.equal(firstVendored.ok, true, reasonOf(firstVendored));
-  assert.equal(run(box, [{ path: vendored.path, head: vendor(["thumbhash"]) }]).installs?.[0]?.why, "unchanged");
+  assert.equal(frozen(box, [{ path: vendored.path, head: vendor(["thumbhash"]) }]).installs?.[0]?.why, "unchanged");
 });
 
-test("a workspace member added under an existing glob: the key changes, so the frozen install runs and refuses the ship as out of date (pnpm, bun.lock)", () => {
+test("frozen: a workspace member added under an existing glob: the key changes, so the frozen install runs and refuses the ship as out of date (pnpm, bun.lock)", () => {
   const box = sandbox();
   const cases: { name: string; command: string; files: Record<string, string>; extra?: Record<string, unknown> }[] = [
     {
@@ -259,18 +292,18 @@ test("a workspace member added under an existing glob: the key changes, so the f
   ];
   for (const { name, command, files, extra } of cases) {
     const repo = checkout(box, { "package.json": manifest(["left-pad"], extra), "packages/ui/package.json": member("ui"), ...files }, `added-${name}`);
-    const first = run(box, [{ path: repo.path, head: repo.head }]);
+    const first = frozen(box, [{ path: repo.path, head: repo.head }]);
     assert.equal(first.ok, true, `${name}: ${reasonOf(first)}`);
     const head = commit(repo.path, { "packages/new/package.json": member("new") });
     assert.equal(git(repo.path, "diff", "--name-only", repo.head, head), "packages/new/package.json");
-    const outcome = run(box, [{ path: repo.path, head }]);
+    const outcome = frozen(box, [{ path: repo.path, head }]);
     assert.equal(reasonOf(outcome), `dependency install failed (${command}): lockfile is out of date with package.json`, name);
     assert.equal(outcome.installs?.[0]?.why, "manifest", name);
     assert.deepEqual(outcome.runs, [], `${name}: no check ran`);
   }
 });
 
-test("a link among the install's inputs, or one to a folder, has no key: it installs every run, whatever its target does, and records nothing", () => {
+test("frozen: a link among the install's inputs, or one to a folder, has no key: it installs every run, whatever its target does, and records nothing", () => {
   const box = sandbox();
   mkdirSync(join(box.dir, "outside-ws"));
   writeFileSync(join(box.dir, "outside-ws", "package.json"), member("outside-ws"));
@@ -296,7 +329,7 @@ test("a link among the install's inputs, or one to a folder, has no key: it inst
     setup?.(repo.path);
     const head = commit(repo.path, {});
     assert.equal(git(repo.path, "ls-files", at) === "", ignore === true, `${name}: tracked or not`);
-    const first = run(box, [{ path: repo.path, head }]);
+    const first = frozen(box, [{ path: repo.path, head }]);
     assert.equal(first.ok, true, `${name}: ${reasonOf(first)}`);
     assert.equal(states(first)[0], "dependency install: ran pnpm install --frozen-lockfile (a package.json, lockfile or package manager setting is a link, or a link leads to a folder) in N s", name);
     // The target changed: it installs (and would without that too: nothing was recorded).
@@ -305,12 +338,12 @@ test("a link among the install's inputs, or one to a folder, has no key: it inst
     if (index === 0) {
       // The linked member gained a dependency its lockfile doesn't name: the frozen install refuses, as npm ci would.
       writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["left-pad", "thumbhash"]));
-      const refused = run(box, [{ path: repo.path, head }]);
+      const refused = frozen(box, [{ path: repo.path, head }]);
       assert.equal(reasonOf(refused), "dependency install failed (pnpm install --frozen-lockfile): lockfile is out of date with package.json");
       assert.equal(refused.installs?.[0]?.why, "linked");
       writeFileSync(join(box.dir, "outside-pkg.json"), member("outside-pkg", ["left-pad"]));
     }
-    const again = run(box, [{ path: repo.path, head }]);
+    const again = frozen(box, [{ path: repo.path, head }]);
     assert.equal(again.ok, true, `${name}: ${reasonOf(again)}`);
     assert.equal(again.installs?.[0]?.why, "linked", name);
     rmSync(join(repo.path, "node_modules"), { recursive: true });
@@ -320,41 +353,66 @@ test("a link among the install's inputs, or one to a folder, has no key: it inst
   const docs = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]), "CLAUDE.md": "# Notes\n" }, "links-docs");
   symlinkSync("CLAUDE.md", join(docs.path, "AGENTS.md"));
   const docsHead = commit(docs.path, {});
-  assert.equal(run(box, [{ path: docs.path, head: docsHead }]).installs?.[0]?.why, "nomodules");
-  assert.equal(run(box, [{ path: docs.path, head: docsHead }]).installs?.[0]?.why, "unchanged");
+  assert.equal(frozen(box, [{ path: docs.path, head: docsHead }]).installs?.[0]?.why, "nomodules");
+  assert.equal(frozen(box, [{ path: docs.path, head: docsHead }]).installs?.[0]?.why, "unchanged");
 });
 
-test("files git ignores under those names count by their bytes: a workspace member in an ignored folder installs, and refuses when the lockfile doesn't name it; a build's own package.json installs once", () => {
+test("frozen: files git ignores that it would count tracked count by their bytes: a workspace member in an ignored folder installs, and refuses when the lockfile doesn't name it; a build's own package.json installs once", () => {
   const box = sandbox();
   const lock = JSON.stringify({ lockfileVersion: 3, packages: { "": { workspaces: ["packages/*"] }, "packages/ui": {}, "node_modules/left-pad": {} } });
-  const repo = checkout(box, { ".gitignore": "node_modules/\npackages/new/\ndist/\n", "package.json": manifest(["left-pad"], { workspaces: ["packages/*"] }), "packages/ui/package.json": member("ui"), "package-lock.json": lock }, "ignored");
+  const repo = checkout(box, { ".gitignore": "node_modules/\npackages/new/\ndist/\npatches/\n.yarn/\n", "package.json": manifest(["left-pad"], { workspaces: ["packages/*"] }), "packages/ui/package.json": member("ui"), "package-lock.json": lock }, "ignored");
   const targets = [{ path: repo.path, head: repo.head }];
-  const first = run(box, targets);
+  const first = frozen(box, targets);
   assert.equal(first.ok, true, reasonOf(first));
   // packages/new/ is ignored; it gains a package.json, a member npm ci reads, that the lockfile doesn't name.
   mkdirSync(join(repo.path, "packages", "new"));
   writeFileSync(join(repo.path, "packages", "new", "package.json"), member("new"));
   assert.equal(git(repo.path, "status", "--porcelain"), "", "git doesn't see it");
-  const added = run(box, targets);
+  const added = frozen(box, targets);
   assert.equal(reasonOf(added), "dependency install failed (npm ci): lockfile is out of date with package.json");
   assert.equal(added.installs?.[0]?.why, "manifest");
   // Gone again: it installs (the failed one recorded nothing), and passes.
   rmSync(join(repo.path, "packages", "new"), { recursive: true });
-  assert.equal(run(box, targets).installs?.[0]?.why, "norecord");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "norecord");
   // A build's own package.json in dist/, which git ignores: it installs once, then it's part of the key.
   mkdirSync(join(repo.path, "dist", "cjs"), { recursive: true });
   writeFileSync(join(repo.path, "dist", "cjs", "package.json"), '{"type":"commonjs"}\n');
-  assert.equal(run(box, targets).installs?.[0]?.why, "manifest");
-  assert.equal(run(box, targets).installs?.[0]?.why, "unchanged");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "manifest");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "unchanged");
+  // An ignored patch, or an ignored file in .yarn (a release): they count as tracked ones do.
+  mkdirSync(join(repo.path, "patches"), { recursive: true });
+  writeFileSync(join(repo.path, "patches", "left-pad@0.1.1.patch"), "--- a/index.js\n+++ b/index.js\n");
+  mkdirSync(join(repo.path, ".yarn", "releases"), { recursive: true });
+  writeFileSync(join(repo.path, ".yarn", "releases", "yarn-4.5.0.cjs"), "// release\n");
+  assert.equal(git(repo.path, "status", "--porcelain"), "", "git doesn't see them");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "manifest");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "unchanged");
+  writeFileSync(join(repo.path, "patches", "left-pad@0.1.1.patch"), "--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "manifest", "a patch changed");
+  writeFileSync(join(repo.path, ".yarn", "releases", "yarn-4.5.0.cjs"), "// another release\n");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "manifest", "a release changed");
+  // What yarn writes there at install: its cache isn't an input; its state says an install ran since (modules).
+  mkdirSync(join(repo.path, ".yarn", "cache"), { recursive: true });
+  writeFileSync(join(repo.path, ".yarn", "cache", "left-pad-npm-0.1.1-abc.zip"), "zip");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "unchanged");
+  writeFileSync(join(repo.path, ".yarn", "install-state.gz"), "state");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "modules");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "unchanged");
+  // An ignored yarn plugin is code the install runs: no key.
+  mkdirSync(join(repo.path, ".yarn", "plugins"), { recursive: true });
+  writeFileSync(join(repo.path, ".yarn", "plugins", "plugin.cjs"), "module.exports = {};\n");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "scripts");
+  rmSync(join(repo.path, ".yarn", "plugins"), { recursive: true });
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "norecord");
   // Files of other names in an ignored folder, and node_modules (never walked, links to folders and all): nothing.
   writeFileSync(join(repo.path, "dist", "index.js"), "module.exports = 1;\n");
   mkdirSync(join(repo.path, "node_modules", ".cache", "x"), { recursive: true });
   writeFileSync(join(repo.path, "node_modules", ".cache", "x", "package.json"), member("x"));
   symlinkSync("../../packages", join(repo.path, "node_modules", ".cache", "packages"));
-  assert.equal(run(box, targets).installs?.[0]?.why, "unchanged");
+  assert.equal(frozen(box, targets).installs?.[0]?.why, "unchanged");
 });
 
-test("what the key can't follow has none, so it installs every run: a dependency, override, workspace or setting with a path; install scripts, a pnpmfile, yarn plugins", () => {
+test("frozen: what the key can't follow has none, so it installs every run: a dependency, override, workspace or setting with a path; install scripts, a pnpmfile, yarn plugins", () => {
   const box = sandbox();
   const lock = pnpmLock(["left-pad", "shared"]);
   const cases: { why: string; files: Record<string, string> }[] = [
@@ -371,7 +429,7 @@ test("what the key can't follow has none, so it installs every run: a dependency
   for (const [index, { why, files }] of cases.entries()) {
     const repo = checkout(box, { "pnpm-lock.yaml": lock, ...files }, `unfollowed-${index}`);
     for (let i = 0; i < 2; i++) {
-      const outcome = run(box, [{ path: repo.path, head: repo.head }]);
+      const outcome = frozen(box, [{ path: repo.path, head: repo.head }]);
       assert.equal(outcome.ok, true, `${Object.keys(files).join(" ")}: ${reasonOf(outcome)}`);
       assert.equal(outcome.installs?.[0]?.why, why, JSON.stringify(files));
     }
@@ -379,15 +437,15 @@ test("what the key can't follow has none, so it installs every run: a dependency
   assert.deepEqual(box.records(), []);
   // A path that's no dependency's (a script's), or a workspace: protocol: those count as usual.
   const fine = checkout(box, { "pnpm-lock.yaml": lock, "package.json": manifest(["left-pad"], { scripts: { test: "./scripts/test.sh", build: needs("left-pad") }, devDependencies: { shared: "workspace:*" } }), "scripts/test.sh": "#!/bin/sh\ntrue\n" }, "unfollowed-fine");
-  assert.equal(run(box, [{ path: fine.path, head: fine.head }]).installs?.[0]?.why, "nomodules");
-  assert.equal(run(box, [{ path: fine.path, head: fine.head }]).installs?.[0]?.why, "unchanged");
+  assert.equal(frozen(box, [{ path: fine.path, head: fine.head }]).installs?.[0]?.why, "nomodules");
+  assert.equal(frozen(box, [{ path: fine.path, head: fine.head }]).installs?.[0]?.why, "unchanged");
 });
 
-test("outside the checkout: node_modules installed into since, the managers' environment or the user's settings changed, each installs again; a check's cache doesn't", () => {
+test("frozen: outside the checkout, node_modules installed into since, the managers' environment or the user's settings changed, each installs again; a check's cache doesn't", () => {
   const box = sandbox();
   const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]), "patches/left-pad.patch": "--- a\n+++ b\n", ".yarn/releases/yarn.cjs": "// release\n" });
   const targets = [{ path: web.path, head: web.head }];
-  const why = (env: NodeJS.ProcessEnv = {}) => run(box, targets, { env }).installs?.[0]?.why;
+  const why = (env: NodeJS.ProcessEnv = {}) => frozen(box, targets, { env }).installs?.[0]?.why;
   assert.equal(why(), "nomodules");
   assert.equal(why(), "unchanged");
   // Another install since (a package added at node_modules' top, or a manager's own file rewritten): it installs.
@@ -412,16 +470,16 @@ test("outside the checkout: node_modules installed into since, the managers' env
   assert.equal(why(env), "environment");
   // A tracked patch, or a file in .yarn: in the checkout.
   const patched = commit(web.path, { "patches/left-pad.patch": "--- a\n+++ b\n@@ -1 +1 @@\n" });
-  assert.equal(run(box, [{ path: web.path, head: patched }], { env }).installs?.[0]?.why, "manifest");
+  assert.equal(frozen(box, [{ path: web.path, head: patched }], { env }).installs?.[0]?.why, "manifest");
   const release = commit(web.path, { ".yarn/releases/yarn.cjs": "// another release\n" });
-  assert.equal(run(box, [{ path: web.path, head: release }], { env }).installs?.[0]?.why, "manifest");
+  assert.equal(frozen(box, [{ path: web.path, head: release }], { env }).installs?.[0]?.why, "manifest");
 });
 
-test("the key fails closed: a package.json, lockfile or package manager setting that isn't committed, or git failing, installs and records nothing", () => {
+test("frozen: the key fails closed: a package.json, lockfile or package manager setting that isn't committed, or git failing, installs and records nothing", () => {
   const box = sandbox();
   const web = checkout(box, { "package.json": manifest(["left-pad"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
   const targets = [{ path: web.path, head: web.head }];
-  assert.equal(run(box, targets).ok, true);
+  assert.equal(frozen(box, targets).ok, true);
   assert.equal(box.records().length, 1);
   // DEPS's plan by itself, as the run calls it in the verified checkout.
   const stateDir = join(box.state, "harbormaster", "installs");
@@ -463,25 +521,25 @@ test("the key fails closed: a package.json, lockfile or package manager setting 
   // In a check run, a checkout that isn't the commit refuses before any install.
   const installs = box.installs().length;
   writeFileSync(join(web.path, "package.json"), manifest(["left-pad", "thumbhash"]));
-  assert.match(reasonOf(run(box, targets)), /isn't the approved commit's/);
+  assert.match(reasonOf(frozen(box, targets)), /isn't the approved commit's/);
   assert.equal(box.installs().length, installs, "nothing installed");
 });
 
-test("npm-shrinkwrap.json comes before package-lock.json, as npm ci reads it: the shrinkwrap alone changing installs, and refuses when it's out of date", () => {
+test("npm-shrinkwrap.json comes before package-lock.json, as npm ci reads it; frozen: the shrinkwrap alone changing installs, and refuses when it's out of date", () => {
   const box = sandbox();
   const web = checkout(box, { "package.json": manifest(["left-pad"]), "package-lock.json": npmLock(["left-pad"]), "npm-shrinkwrap.json": npmLock(["left-pad"]) });
   const targets = (head: string) => [{ path: web.path, head }];
-  const first = run(box, targets(web.head));
+  const first = frozen(box, targets(web.head));
   assert.equal(first.ok, true, reasonOf(first));
   // thumbhash added to package.json and the shrinkwrap; package-lock.json is stale, and npm ci doesn't read it.
   const added = commit(web.path, { "package.json": manifest(["left-pad", "thumbhash"]), "npm-shrinkwrap.json": npmLock(["left-pad", "thumbhash"]) });
-  const fresh = run(box, targets(added));
+  const fresh = frozen(box, targets(added));
   assert.equal(fresh.ok, true, reasonOf(fresh));
   assert.equal(states(fresh)[0], "dependency install: ran npm ci (lockfile changed) in N s");
   // Only the shrinkwrap changed (thumbhash dropped): the lockfile changed, so it installs, and fails as out of date.
   const dropped = commit(web.path, { "npm-shrinkwrap.json": npmLock(["left-pad"]) });
   assert.equal(git(web.path, "diff", "--name-only", added, dropped), "npm-shrinkwrap.json");
-  const outcome = run(box, targets(dropped));
+  const outcome = frozen(box, targets(dropped));
   assert.equal(reasonOf(outcome), "dependency install failed (npm ci): lockfile is out of date with package.json");
   assert.equal(outcome.installs?.[0]?.why, "changed");
   assert.deepEqual(outcome.runs, [], "no check ran");
@@ -514,7 +572,7 @@ test("off never installs; always installs before every run", () => {
   assert.throws(() => checksScript(targets, null, "sometimes" as DependencyInstall), /isn't a dependency install setting \(frozen, always, off\)/);
 });
 
-test("a lockfile that doesn't match package.json: the frozen install fails, and the ship is refused with that reason, not a failing test", () => {
+test("a lockfile that doesn't match package.json, under the default: the install fails, and the ship is refused with that reason, not a failing test", () => {
   const box = sandbox();
   // package.json gained thumbhash; the lockfile didn't.
   const web = checkout(box, { "package.json": manifest(["left-pad", "thumbhash"]), "pnpm-lock.yaml": pnpmLock(["left-pad"]) });
@@ -524,7 +582,7 @@ test("a lockfile that doesn't match package.json: the frozen install fails, and 
   assert.doesNotMatch(outcome.stdout, /^BOAT_CHECK \d/m);
   assert.equal(outcome.installs?.[0]?.state, "failed");
   assert.equal(outcome.installs?.[0]?.exitCode, 1);
-  assert.match(states(outcome)[0]!, /^dependency install: failed: pnpm install --frozen-lockfile \(no node_modules\) after N s: lockfile is out of date with package\.json$/);
+  assert.match(states(outcome)[0]!, /^dependency install: failed: pnpm install --frozen-lockfile \(set to always\) after N s: lockfile is out of date with package\.json$/);
   assert.deepEqual(box.records(), [], "a failed install records nothing");
   // Each manager's own words for it read the same.
   const cases: [Record<string, string>, string][] = [
@@ -646,8 +704,8 @@ test("every repo of a ship installs before its own checks, the project's own che
   const both = run(box, targets, { checks });
   assert.equal(both.ok, true, reasonOf(both));
   assert.deepEqual(states(both), [
-    "web:dependency install: ran pnpm install --frozen-lockfile (no node_modules) in N s",
-    "api:dependency install: ran npm ci (no node_modules) in N s",
+    "web:dependency install: ran pnpm install --frozen-lockfile (set to always) in N s",
+    "api:dependency install: ran npm ci (set to always) in N s",
     "web:test: pass (exit 0)",
     "web:typecheck: none",
     "web:build: pass (exit 0)",
@@ -661,14 +719,15 @@ test("every repo of a ship installs before its own checks, the project's own che
   assert.deepEqual(refused.runs.map((check) => `${check.name}=${check.state}`), ["test=pass", "typecheck=none", "build=pass"]);
 });
 
-test("the setting: frozen by default and not written down; bb boat project set --install changes it, shows it with the project, and a backup restores it", async (t) => {
+test("the setting: always by default and not written down; bb boat project set --install changes it, shows it with the project, and a backup restores it", async (t) => {
   // The project model.
   const base = { name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }] };
   assert.equal("dependencyInstall" in normalizeProject(base), false);
   const off = normalizeProject({ ...base, dependencyInstall: "off" });
   assert.equal(off.dependencyInstall, "off");
   assert.equal(normalizeProject(base, off).dependencyInstall, "off", "left out: kept");
-  assert.equal("dependencyInstall" in normalizeProject({ ...base, dependencyInstall: "frozen" }, off), false);
+  assert.equal(normalizeProject({ ...base, dependencyInstall: "frozen" }).dependencyInstall, "frozen");
+  assert.equal("dependencyInstall" in normalizeProject({ ...base, dependencyInstall: "always" }, off), false);
   assert.throws(() => normalizeProject({ ...base, dependencyInstall: "sometimes" as DependencyInstall }));
   // Through the CLI and RPC, in bb's fake host.
   process.env.FAKE_BOAT_STATE = join(mkdtempSync(join(tmpdir(), "boat-deps-cli-")), "state.json");
@@ -688,16 +747,16 @@ test("the setting: frozen by default and not written down; bb boat project set -
   await plugin(bb);
   const added = await harness.runCli(["project", "add", "--name", "Web app", "--repo", "acme/web@main"]);
   assert.equal(added.exitCode, 0, added.stderr);
-  assert.match(added.stdout, /  dependency install frozen/);
+  assert.match(added.stdout, /  dependency install always/);
   const project = async () => ((await harness.callRpc("projects", null)) as { projects: { id: string; dependencyInstall?: string }[] }).projects[0]!;
   assert.equal("dependencyInstall" in (await project()), false);
-  const set = await harness.runCli(["project", "set", "web-app", "--install", "always"]);
+  const set = await harness.runCli(["project", "set", "web-app", "--install", "frozen"]);
   assert.equal(set.exitCode, 0, set.stderr);
-  assert.match(set.stdout, /  dependency install always/);
-  assert.equal((await project()).dependencyInstall, "always");
+  assert.match(set.stdout, /  dependency install frozen/);
+  assert.equal((await project()).dependencyInstall, "frozen");
   // Another change leaves it; the list shows it where it shows the checks.
   assert.equal((await harness.runCli(["project", "set", "web-app", "--delivery", "push"])).exitCode, 0);
-  assert.match((await harness.runCli(["project", "list"])).stdout, /ships after approval.*  dependency install always/);
+  assert.match((await harness.runCli(["project", "list"])).stdout, /ships after approval.*  dependency install frozen/);
   const invalid = await harness.runCli(["project", "set", "web-app", "--install", "sometimes"]);
   assert.notEqual(invalid.exitCode, 0);
   // The settings page's saveProject sets it too, and leaving it out keeps it.
@@ -705,10 +764,10 @@ test("the setting: frozen by default and not written down; bb boat project set -
   assert.equal(saved.project.dependencyInstall, "off");
   await harness.callRpc("saveProject", { id: "web-app", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }], environment: null, snapshot: null, protocolPath: null });
   assert.equal((await project()).dependencyInstall, "off");
-  // A backup has it and restores it; one without it (older, or frozen) puts back the default.
+  // A backup has it and restores it; one without it (older, or always) puts back the default.
   const exported = JSON.parse((await harness.runCli(["config", "export"])).stdout) as { projects: { dependencyInstall?: string }[] };
   assert.equal(exported.projects[0]!.dependencyInstall, "off");
-  assert.equal((await harness.runCli(["project", "set", "web-app", "--install", "frozen"])).exitCode, 0);
+  assert.equal((await harness.runCli(["project", "set", "web-app", "--install", "always"])).exitCode, 0);
   assert.equal("dependencyInstall" in (await project()), false);
   const restore = async (file: unknown) => {
     files.set("/work/backup.json", JSON.stringify(file));

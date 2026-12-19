@@ -6,7 +6,7 @@ import { assertBranch, invalidBranchNames, normalizeRepo, parseBranchList } from
 import { DEFAULT_PROTECTED_BRANCHES } from "./sandbox-repos.ts";
 import { DEFAULT_PROVIDER_ID, MACHINE_TYPES, type MachineType } from "./providers/types.ts";
 import { autoPolicySchema, covers, inScope, sameChecks, type AutoPolicy } from "../contract-consent.ts";
-import { CHECK_NAME, CHECK_REPO, DEPENDENCY_INSTALL_MODES, MAX_CHECK_COMMAND, MAX_PROJECT_CHECKS, type DependencyInstall, type ProjectCheck } from "./auto-checks.ts";
+import { CHECK_NAME, CHECK_REPO, DEFAULT_DEPENDENCY_INSTALL, DEPENDENCY_INSTALL_MODES, MAX_CHECK_COMMAND, MAX_PROJECT_CHECKS, type DependencyInstall, type ProjectCheck } from "./auto-checks.ts";
 
 /** Longest project instructions (they go into every brief of the project's tasks). */
 export const MAX_PROJECT_INSTRUCTIONS = 10_000;
@@ -143,10 +143,10 @@ export interface BoatProject {
   checksAt?: string;
   /**
    * Before the ship checks the plugin runs, each repo's frozen dependency
-   * install (src/auto-checks.ts): only when its lockfile or package.json
-   * changed since the sandbox's last one (frozen), before every run
-   * (always), or never (off).
-   * Absent: frozen.
+   * install (src/auto-checks.ts): before every run (always), only when what
+   * it reads changed since the sandbox's last one, as far as the plugin can
+   * tell (frozen, faster, with known limits), or never (off).
+   * Absent: always.
    */
   dependencyInstall?: DependencyInstall;
   createdAt: string;
@@ -231,7 +231,7 @@ export function normalizeProject(input: ProjectInput, existing?: BoatProject | n
     // Kept only when it has some, so older projects and their backups stay as they were.
     ...(ownChecks.length > 0 ? { checks: ownChecks } : {}),
     ...(checksChanged ? { checksAt: now } : existing?.checksAt ? { checksAt: existing.checksAt } : {}),
-    // Kept only when it isn't the default (frozen), so older projects and their backups stay as they were.
+    // Kept only when it isn't the default (always), so older projects and their backups stay as they were.
     ...installPick(parsed.dependencyInstall ?? existing?.dependencyInstall),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -267,9 +267,9 @@ function providerPick(value: unknown): { sandboxProvider?: string } {
   return typeof value === "string" && /^[a-z0-9-]{1,40}$/.test(value) && value !== DEFAULT_PROVIDER_ID ? { sandboxProvider: value } : {};
 }
 
-/** A project's dependency install, kept only when it isn't the default (frozen). */
+/** A project's dependency install, kept only when it isn't the default (always). */
 function installPick(value: unknown): { dependencyInstall?: DependencyInstall } {
-  return value === "always" || value === "off" ? { dependencyInstall: value } : {};
+  return (value === "frozen" || value === "off") && value !== DEFAULT_DEPENDENCY_INSTALL ? { dependencyInstall: value } : {};
 }
 
 type Row = Record<string, unknown>;

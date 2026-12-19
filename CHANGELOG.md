@@ -40,21 +40,22 @@
   frozen install: `pnpm install --frozen-lockfile`, `npm ci`, `yarn
   install --immutable` (Yarn 2+) or `--frozen-lockfile` (Yarn 1), or `bun
   install --frozen-lockfile`, from the lockfile it finds, at the version
-  `packageManager` pins through corepack. By default (`frozen`) it runs
-  only when a lockfile, package.json (any of them, the workspace members'
-  and more, an ignored one too) or package manager settings file
-  (`.npmrc`, `pnpm-workspace.yaml` and the like), node, the manager or its
-  environment changed since the sandbox's last install that passed, or
-  something else installed into node_modules since, or that record or
-  node_modules is missing; the record is kept in the sandbox user's state
-  folder, never in the repo. Where it can't follow what the install reads
-  (a link among those files, a dependency or workspace with a path,
-  install scripts of the repo's own, a pnpmfile or yarn plugins), it
-  installs every time. So a
-  dependency added to package.json without updating the lockfile refuses
-  the ship as out of date, instead of the install being skipped. `bb boat project set
-  <id> --install always` installs before every run, `--install off` never;
-  `bb boat project list` shows it. The ship's audit entry and the task's
+  `packageManager` pins through corepack. By default (`always`) it runs
+  before every check run, so stale node_modules can never get through,
+  and a dependency added to package.json without updating the lockfile
+  refuses the ship as out of date. `bb boat project set <id> --install
+  frozen` opts into a faster mode with known limits: it installs only
+  when a lockfile, package.json (any of them, the workspace members' and
+  more, an ignored one too), package manager settings file, patch or file
+  in `.yarn/`, node, the manager or its environment changed since the
+  sandbox's last install that passed, something else installed into
+  node_modules since, or that record or node_modules is missing (the
+  record is kept in the sandbox user's state folder, never in the repo),
+  and every time where it can't follow what the install reads (a link
+  among those files, a dependency or workspace with a path, the repo's own
+  install scripts, a pnpmfile or yarn plugins); it can't see what a
+  dependency's own install script reads. `--install off` never installs;
+  `bb boat project list` shows the setting. The ship's audit entry and the task's
   history say what ran or why it was skipped, the command and how long it
   took. An install that fails refuses the ship with its own reason ("Not
   shipped: dependency install failed (pnpm install --frozen-lockfile):

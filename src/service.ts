@@ -5746,8 +5746,8 @@ export class BoatService {
    * task's sandbox at the pinned commits: never an agent's report of them.
    * `checks`: the project's own, as the owner set them and the approval
    * covers; null runs the approved commit's package.json scripts.
-   * `install`: the project's dependency install before them (frozen by
-   * default); each repo's goes into the task's history.
+   * `install`: the project's dependency install before them (always by
+   * default); each repo's goes into the task's history, with how long it took.
    */
   async runChecks(task: Task, targets: readonly CheckTarget[], checks: readonly ProjectCheck[] | null, signal?: AbortSignal, install: DependencyInstall = DEFAULT_DEPENDENCY_INSTALL): Promise<ChecksOutcome> {
     if (task.sandboxId === null || targets.length === 0) return { ok: false, reason: "the task has no checkout to run the checks in", runs: [] };
