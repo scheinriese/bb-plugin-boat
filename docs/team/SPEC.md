@@ -1248,29 +1248,7 @@ path) with what shipped, and the task's `shipped` event names the grant and
 ask. A push that fails after the use was spent (a conflict, say) keeps the
 use spent: the ask records why (`after.failure`, event `effect-failed`), its
 receipt says "failed HH:MM: <reason> · the approval's use was spent; ask
-again", and Today lists it under Problems. The one exception is a ship
-that certainly pushed nothing: the ship script's own checks refused before
-its first push (an untouched repo that got a file after the last read,
-say), so it printed `BOAT_SHIP_BEFORE_PUSH` and exited 4, never printed
-`BOAT_SHIP_PUSHING` (said right before the first push), and nothing
-landed (`beforePush` in `src/sandbox-repos.ts`, `refusedBeforePush`). The
-script says so only when nothing of a checkout's own can have run: every
-git call in it runs through a `git` function with hooks off
-(`core.hooksPath=/dev/null`), and fsmonitor, signing, the `ext::`
-transport, submodule recursion and tag following off too (`SAFE_GIT_FN`
-in `src/review-heads.ts`); and, read before any other git call, no
-checkout's own config names a program git could run (a filter or merge
-driver, a credential helper, an ssh, proxy or askpass command, a remote's
-upload-pack or receive-pack, a URL rewrite) and none has submodules
-(`boat_runs_nothing`). Otherwise a refusal there exits 3 and the use stays
-spent. Then
-`restoreGrantUse` gives that use back, but only while the grant's and the
-ask's revisions are still exactly what the spend left (no other use,
-Cancel, revoke or answer since): at most once, never past the grant's
-uses, and the ask records it (event `grant-restored`, no failure). Any
-other outcome (a push that started, another exit, output that's missing
-or doesn't say so, a timeout) keeps the use spent, so a ship that may have
-pushed never gets a second one.
+again", and Today lists it under Problems.
 
 **When it blocks.** The refusal names both reasons and tells the agent to
 raise a scoped Approve ask (`team_create_ask`, verb Approve, one
@@ -1613,12 +1591,14 @@ orchestrator chat:
   counts as changed an index entry git is told to skip (skip-worktree or
   assume-unchanged: `git ls-files -v` tags `S` or lowercase; a sparse
   checkout counts too), the checkout's own `info/exclude` or
-  `info/attributes` rules, a filter driver in its own config (included
-  files too), an ignored `.gitattributes` git doesn't track, and an
-  untracked `.gitignore` that's ignored by anything but a rule the repo
-  tracks (one that ignores itself; a `.venv/.gitignore` in a folder the
-  repo ignores is fine). A repo whose state can't be read (no status, or
-  two answers for it) counts as changed. A repo the
+  `info/attributes` rules, a filter driver in its own config or its
+  worktree's (included files too), and a `.gitignore` or `.gitattributes`
+  git doesn't track and ignores, unless the folder it's in has no tracked
+  files (`node_modules/<package>/.gitattributes`, a venv's or cache's own
+  `.gitignore` of `*`). It still trusts git status's stat check: a file
+  edited and given back its old size and modification time reads as
+  clean. A repo whose state can't be read (no status, or two answers for
+  it) counts as changed. A repo the
   task didn't touch pushes nothing, so its base moving (an automated
   release commit, say) doesn't refuse, nor does a base it was already
   behind when reviewed: its push is pinned as untouched (below), and when
@@ -1848,14 +1828,20 @@ orchestrator chat:
   reviewed base, and that base is an ancestor of the commit. It never
   rebases: it pushes the literal commit (`<sha>:refs/heads/<base>`, a
   fast-forward, never forced), else reports `moved` or `diverged` and
-  pushes nothing. An untouched repo (above) is pinned as `untouched`: its
-  tree must still be clean by the same read (else `dirty`), HEAD
-  still the reviewed commit and already on the fetched base,
-  wherever that is, and nothing is pushed there; anything else reports
-  `moved`, and nothing is pushed in any repo. It's read again right before
-  the first push, after every fetch and rebase (clean, still the reviewed
-  commit). No checkout's hook runs during the ship script: every git call
-  in it, the push included, runs with hooks off (`SAFE_GIT_FN`). A merge re-reads the pull request inside the merge's own
+  pushes nothing. An untouched repo (above) is pinned as `untouched`: the
+  ship script has no push for it at all. Its tree must still be clean by
+  the same read (else `dirty`), HEAD still the reviewed commit and already
+  on the fetched base, wherever that is; anything else reports `moved`, and
+  nothing is pushed in any repo. That's checked before its fetch and again
+  right before the first push, after every fetch and rebase (another
+  checkout's fetch can move a base two worktrees share). No checkout's hook
+  runs during the ship script: every git call in it, the push included,
+  runs through a `git` function with hooks, fsmonitor, automatic gc and
+  maintenance, replace refs and grafts, signing, the `ext::` transport,
+  submodule recursion and tag following off (`SAFE_GIT_FN`). Each base is
+  fetched with an explicit refspec into `origin/<base>`, and the script's
+  lines (`BOAT_SHIPPED`, `BOAT_SHIP_ERROR`, `BOAT_SHIP_DONE`) count only as
+  whole lines. A merge re-reads the pull request inside the merge's own
   guard and refuses if its head changed.
 - Each refusal names what failed and what to do ("request a new review at
   the new head", "the checks the plugin ran failed: test exited 1",

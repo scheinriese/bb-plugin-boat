@@ -244,9 +244,10 @@ base branch.
 **A second repo the task didn't touch.** A task can have checkouts of
 other repos of its project that it never changes. One of their bases moving
 since the review (an automated release commit, say) doesn't stop the ship,
-nor does a base the checkout was already behind: such a repo pushes
-nothing, and the push checks that its HEAD is still the approved commit
-and already on its base. This holds for every ship with an approved head:
+nor does a base the checkout was already behind: such a repo never pushes
+(the ship step has no push for it), and right before the first push the
+ship step checks that it's still clean, its HEAD still the approved
+commit and already on its base. This holds for every ship with an approved head:
 auto-ship, your OK in the chief's chat, a Team grant and your OK in the
 task's chat. The ship's entry in Delivery (and Your move, and a grant's
 receipt) says what moved. A repo counts as untouched only when, right
@@ -255,13 +256,16 @@ base (when approved and now) and no uncommitted or untracked files; when
 it can't tell, it counts as changed and its moved base refuses, as a moved
 base always does in the task's own repo. That read ignores settings that
 could hide a change (fsmonitor, untracked cache, global excludes and the
-like) and counts as changed anything in the checkout that tells git to
-look away: files marked skip-worktree or assume-unchanged (a sparse
-checkout too), the checkout's own exclude or attributes rules, a filter
-driver in its own config, or a .gitignore git doesn't track that hides
-files. The push step reads an untouched repo the same way once more,
-right before the first push. No checkout's hooks run during the ship: every
-git call in it runs with hooks off, and with no fsmonitor either. A refusal names the repo ("acme/docs main moved
+like) and counts as changed the usual ways to tell git to look away:
+files marked skip-worktree or assume-unchanged (a sparse checkout too),
+the checkout's own exclude or attributes rules, a filter driver in its own
+config, or a .gitignore or .gitattributes git doesn't track and ignores,
+beside tracked files (one inside installed packages or a cache, a folder
+with no tracked files, is fine). It still trusts git status's stat check:
+a file edited and then given back its old size and modification time
+reads as clean. No checkout's hooks run during the ship: every git call in
+it runs with hooks off, and with no fsmonitor, automatic gc or replace
+refs either. A refusal names the repo ("acme/docs main moved
 since review …"), from the task's record, never from the checkout's remote
 URL. If the code you ship builds against such a repo, its base moving isn't
 caught yet: the plugin can't be told that one repo is a build input of
@@ -373,15 +377,7 @@ The push sends exactly the approved commit, never a rebased one: the
 sandbox pushes it only if the base hasn't moved past it, else it refuses
 and pushes nothing. A ship under your explicit OK in the chat or a Team
 grant is pinned the same way, to the head it was approved at. A second
-repo the task didn't touch pushes nothing (above). A Team grant's use is
-spent right before the push; it comes back only when the sandbox's ship
-step refused before its first push and said so, and only once. It says so
-only when nothing of the checkouts' own can have run: hooks are off for
-every git call, and no checkout's own config names a program git could
-run (a credential helper, a filter driver, an ssh command and the like)
-and none has submodules. A push that started, or an outcome the plugin
-can't read, keeps it spent. This doesn't cover a sandbox whose git itself
-was replaced: anything in the sandbox can push with its GitHub login.
+repo the task didn't touch never pushes (above).
 
 Only you turn it on, and only by saying so in your own message in that
 project's orchestrator chat ("Turn on auto-ship") or, with Team on, in the
