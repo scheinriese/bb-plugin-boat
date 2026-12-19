@@ -19,7 +19,7 @@ import { autoShipRpcContract, type AutoShipEntry, type AutoShipProject } from ".
 import { ownerConsentSchema, type OwnerConsent } from "../contract-consent.ts";
 import type { PullRequestFacts } from "../contract-merge.ts";
 import { checksHash } from "../src/auto-checks.ts";
-import { AutoShip, setAutoHoldForTests } from "../src/auto-ship.ts";
+import { AutoShip, headCheck, setAutoHoldForTests } from "../src/auto-ship.ts";
 import { registerAutoShipRpc } from "../src/auto-ship-rpc.ts";
 import { ProjectStore, projectInput } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
@@ -240,7 +240,7 @@ test("a head that isn't the reviewed one or a base that moved refuses; only the 
   await assert.rejects(e.ship("t_ship"), /aren't the ones review t_rev approved \(approved aaaaaaa, now bbbbbbb\)/);
   e.now.head = HEAD_A;
   e.now.base = BASE_2;
-  await assert.rejects(e.ship("t_ship"), /main moved since review t_rev \(reviewed on ccccccc, now ddddddd\)\. \| Have the task rebase onto the latest main/);
+  await assert.rejects(e.ship("t_ship"), /acme\/web main moved since review t_rev \(reviewed on ccccccc, now ddddddd\)\. \| Have the task rebase onto the latest main/);
   e.now.base = BASE_1;
   assert.equal(e.autoShip.log.list({ kinds: ["failed"] }).length, 0, "not failures yet: the orchestrator's to fix");
   const refusals: [Checks, RegExp][] = [
@@ -1017,6 +1017,110 @@ test("checks per repo: a task across two repos ships when one has no package.jso
   ]);
 });
 
+test("a second repo the task didn't touch whose base moved since the review doesn't refuse: it pushes nothing and the ship notes it; a changed, dirty or unreadable one, or the task's own repo, still refuses, naming the repo", async (t) => {
+  const e = await setup(t);
+  const DOCS = "/home/user/work/docs";
+  // acme/docs's checkout, as the review saw it: the commit its base was on, nothing of the task's on top.
+  const DOCS_HEAD = BASE_1;
+  e.projects.save({ id: "web", name: "Web app", repos: [{ repo: "acme/web", baseBranch: "main" }, { repo: "acme/docs", baseBranch: "main" }], delivery: "push" });
+  // What the sandbox shows now for acme/docs: its head, its fetched base, its commits on top, and its tree (null: git status couldn't be read).
+  const docs = { head: DOCS_HEAD, base: BASE_1, commits: 0, tree: "clean" as "clean" | "dirty" | null };
+  const previous = e.env.boat.execResult;
+  e.env.boat.execResult = (script) => {
+    if (script.includes("BOAT_HEAD")) {
+      const heads = `BOAT_HEAD 0 ${e.now.head} ${e.now.base} boat/sticky 2\nBOAT_HEAD 1 ${docs.head} ${docs.base} boat/sticky ${docs.commits}\n`;
+      // The tree's state only when the read asks for it (the ship's), and only when git status could read it.
+      const trees = script.includes("BOAT_TREE") ? `BOAT_TREE 0 clean\n${docs.tree ? `BOAT_TREE 1 ${docs.tree}\n` : ""}` : "";
+      return { exitCode: 0, stdout: heads + trees, stderr: "" };
+    }
+    if (script.includes("BOAT_CHECKS_DONE"))
+      return { exitCode: 0, stdout: `${[0, 1].map((i) => `BOAT_CHECK_REQUIRED ${i} test\nBOAT_CHECK ${i} test 0\nBOAT_CHECK ${i} typecheck none\nBOAT_CHECK ${i} build none`).join("\n")}\nBOAT_CHECKS_DONE\n`, stderr: "" };
+    return previous(script);
+  };
+  /** A task across both repos whose independent review approved acme/web at HEAD_A and acme/docs at `reviewed`, both on BASE_1. */
+  const both = async (id: string, reviewId: string, reviewed: { head: string; commits: number } = { head: DOCS_HEAD, commits: 0 }) => {
+    await e.task(id, { extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: DOCS }] });
+    e.store.insert({ ...e.store.get(id)!, id: reviewId, role: "review", parentTaskId: id, status: "done", title: "Review" });
+    const heads = [{ path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 }, { path: DOCS, head: reviewed.head, base: BASE_1, branch: "boat/sticky", commits: reviewed.commits }];
+    e.store.addEvent(id, "review-head", JSON.stringify({ reviewId, heads, reason: null, checks: {} }));
+    e.store.addEvent(id, "review", `Review ${reviewId}: approve`);
+  };
+  await e.enable();
+
+  // The repro: acme/docs's main moved on (a release commit) since the review; the task never changed acme/docs.
+  docs.base = BASE_2;
+  await both("t_untouched", "t_rev_untouched");
+  await e.ship("t_untouched");
+  // acme/web ships exactly as reviewed; acme/docs pushes nothing, wherever its base moved (ShipTarget.expect.untouched).
+  assert.deepEqual(e.env.boat.ships.at(-1)?.targets, [
+    { path: PATH, baseBranch: "main", expect: { head: HEAD_A, base: BASE_1 } },
+    { path: DOCS, baseBranch: "main", expect: { head: DOCS_HEAD, base: BASE_1, untouched: true } },
+  ]);
+  // The ship's record says what moved, and why it didn't block it.
+  const [shipped] = e.autoShip.log.list({ kinds: ["shipped"] });
+  assert.deepEqual([shipped?.taskId, shipped?.repo, shipped?.head, shipped?.base], ["t_untouched", "acme/web", HEAD_A, BASE_1]);
+  assert.equal(shipped?.detail, "acme/docs main moved since review t_rev_untouched (reviewed on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship.");
+  assert.equal(e.autoShip.log.list({ kinds: ["failed"] }).length, 0);
+
+  // acme/docs has commits of the task's (as reviewed): its moved base refuses, naming the repo.
+  const ships = e.env.boat.ships.length;
+  docs.head = HEAD_B;
+  docs.commits = 1;
+  await both("t_changed", "t_rev_changed", { head: HEAD_B, commits: 1 });
+  await assert.rejects(e.ship("t_changed"), /Not shipped: acme\/docs main moved since review t_rev_changed \(reviewed on ccccccc, now ddddddd\)\. \| Have the task rebase acme\/docs onto the latest main, then request a new review/);
+  // Uncommitted or untracked files in acme/docs now: changed too.
+  docs.head = DOCS_HEAD;
+  docs.commits = 0;
+  docs.tree = "dirty";
+  await both("t_dirty", "t_rev_dirty");
+  await assert.rejects(e.ship("t_dirty"), /Not shipped: acme\/docs main moved since review t_rev_dirty \(reviewed on ccccccc, now ddddddd\)/);
+  // Its tree's state couldn't be read: fail closed, as changed.
+  docs.tree = null;
+  await both("t_unread", "t_rev_unread");
+  await assert.rejects(e.ship("t_unread"), /Not shipped: acme\/docs main moved since review t_rev_unread \(reviewed on ccccccc, now ddddddd\)/);
+  // The task's own repo moving always refuses, named too, even with acme/docs untouched.
+  docs.tree = "clean";
+  e.now.base = BASE_2;
+  await both("t_own", "t_rev_own");
+  await assert.rejects(e.ship("t_own"), /Not shipped: acme\/web main moved since review t_rev_own \(reviewed on ccccccc, now ddddddd\)\. \| Have the task rebase onto the latest main, then request a new review/);
+  assert.equal(e.env.boat.ships.length, ships, "nothing was pushed");
+});
+
+test("headCheck: only the task's own repo and the checkouts it changed refuse over a moved base; an unknown state or checkout counts as changed", () => {
+  const DOCS = "/home/user/work/docs";
+  const task = { repo: "acme/web", repoPath: PATH, baseBranch: "main", extraRepos: [{ repo: "acme/docs", baseBranch: "release", path: DOCS }] };
+  const web = { path: PATH, head: HEAD_A, base: BASE_1, branch: "boat/sticky", commits: 2 };
+  const docs = { path: DOCS, head: BASE_1, base: BASE_1, branch: "boat/sticky", commits: 0 };
+  const moved = { ...docs, base: BASE_2, dirty: false };
+  // Nothing moved; then an untouched acme/docs moved: no refusal, a note naming it and its own base branch.
+  assert.deepEqual(headCheck("t_rev", [web, docs], [web, { ...docs, dirty: false }], task), { why: null, moved: null, untouched: [] });
+  const ok = headCheck("t_rev", [web, docs], [web, moved], task);
+  assert.equal(ok.why, null);
+  assert.deepEqual(ok.untouched, [{ path: DOCS, note: "acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd); the task didn't change acme/docs, so it didn't block the ship" }]);
+  // Commits on top of its base now (its base was rewritten under it, say), a dirty tree, or a tree not read: changed.
+  for (const now of [{ ...moved, commits: 1 }, { ...moved, dirty: true }, { ...moved, dirty: undefined }]) {
+    const refused = headCheck("t_rev", [web, docs], [web, now], task);
+    assert.equal(refused.why, "acme/docs release moved since review t_rev (reviewed on ccccccc, now ddddddd)");
+    assert.deepEqual([refused.moved?.name, refused.moved?.own, refused.untouched], ["acme/docs", false, []]);
+  }
+  // The task's own repo always refuses; with no repo recorded, it's named by its folder.
+  const own = headCheck("t_rev", [web, docs], [{ ...web, base: BASE_2, dirty: false }, moved], task);
+  assert.equal(own.why, "acme/web main moved since review t_rev (reviewed on ccccccc, now ddddddd)");
+  assert.equal(own.moved?.own, true);
+  assert.match(headCheck("t_rev", [web], [{ ...web, base: BASE_2 }], { ...task, repo: null }).why ?? "", /^web main moved since review/);
+  // A checkout the task doesn't list: changed, named by its folder.
+  const stray = { ...docs, path: "/home/user/work/tools" };
+  assert.match(headCheck("t_rev", [web, stray], [web, { ...stray, base: BASE_2, dirty: false }], task).why ?? "", /^tools base moved since review t_rev/);
+  // Every moved base counts: an untouched one listed first doesn't hide a changed one after it.
+  const tools = { path: "/home/user/work/tools", head: HEAD_B, base: BASE_1, branch: "boat/sticky", commits: 1 };
+  const withTools = { ...task, extraRepos: [...task.extraRepos, { repo: "acme/tools", baseBranch: "main", path: tools.path }] };
+  const both = headCheck("t_rev", [web, docs, tools], [web, moved, { ...tools, base: BASE_2, dirty: false }], withTools);
+  assert.equal(both.why, "acme/tools main moved since review t_rev (reviewed on ccccccc, now ddddddd)");
+  assert.deepEqual(both.untouched, []);
+  // A head that isn't the reviewed one is still the first thing it says.
+  assert.match(headCheck("t_rev", [web, docs], [{ ...web, head: HEAD_B }, moved], task).why ?? "", /aren't the ones review t_rev approved \(approved aaaaaaa, now bbbbbbb\)/);
+});
+
 test("Undo is the owner's tap: a revert commit on the base, fast-forward only, else a revert pull request; never forced, never deleted", async (t) => {
   const e = await setup(t);
   await e.enable();
@@ -1130,7 +1234,7 @@ test("pull request projects: auto merges exactly the reviewed head once GitHub's
   record(HEAD_A);
   for (const [over, why] of [
     [{ head: HEAD_B }, /its head isn't the one review t_prrev approved \(approved aaaaaaa, now bbbbbbb\)/],
-    [{ base: BASE_2 }, /main moved since review t_prrev/],
+    [{ base: BASE_2 }, /acme\/web main moved since review t_prrev/],
     [{ checks: [] }, /GitHub has no checks for aaaaaaa/],
     [{ checks: [{ name: "test", state: "FAILURE", url: null }] }, /checks on aaaaaaa didn't all pass \(test: failure\)/],
     [{ checks: [{ name: "test", state: "IN_PROGRESS", url: null }] }, /didn't all pass \(test: in_progress\)/],
