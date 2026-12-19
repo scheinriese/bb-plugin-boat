@@ -5,6 +5,7 @@
 // words the problems (RepoWords) in its own terms.
 import { codeSpan } from "./literal.ts";
 import { shellQuote } from "./providers/shell.ts";
+import { CLEAN_TREE_FN } from "./review-heads.ts";
 import {
   ProviderError,
   type CheckoutMode,
@@ -210,7 +211,9 @@ export function parseGithubAccess(
  * base, when one is pinned), and the push sends that literal SHA as a
  * fast-forward. A base that moved past it, or any other head, pushes nothing.
  * An untouched one (a checkout the task didn't change) pushes nothing
- * itself: HEAD must be the pinned commit and already on the fetched base,
+ * itself: its tree must still be clean as the untouched rule reads it
+ * (CLEAN_TREE_FN, so no index flag or setting of the checkout's own hides
+ * an edit), and HEAD the pinned commit and already on the fetched base,
  * wherever that base moved.
  *
  * Each repo that landed prints what it pushed, how many commits, and the
@@ -221,7 +224,7 @@ export function shipScript(targets: ShipTarget[]): string {
   const each = (body: (target: ShipTarget, index: number) => string) => targets.map(body).join("\n");
   return `set -uo pipefail
 export GIT_TERMINAL_PROMPT=0
-fail() { echo "BOAT_SHIP_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_SHIP_DETAIL /'; exit 3; }
+${targets.some((target) => target.expect?.untouched) ? `${CLEAN_TREE_FN}\n` : ""}fail() { echo "BOAT_SHIP_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -5 | sed 's/^/BOAT_SHIP_DETAIL /'; exit 3; }
 # A rebase that stopped (already aborted): the task's head, the base, the
 # conflicting files ($3, one per line) and the base commits that changed them.
 conflict() {
@@ -240,8 +243,8 @@ conflict() {
   exit 3
 }
 ${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
-DIRTY=$(git status --porcelain)
-[ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"
+${target.expect?.untouched ? `DIRTY=$(boat_clean_tree 2>&1) || fail ${index} dirty "$DIRTY"` : `DIRTY=$(git status --porcelain)
+[ -z "$DIRTY" ] || fail ${index} dirty "$DIRTY"`}
 OUT=$(git fetch --quiet origin ${shellQuote(target.baseBranch)} 2>&1) || fail ${index} fetch "$OUT"${target.expect ? `
 [ "$(git rev-parse HEAD)" = ${shellQuote(target.expect.head)} ] || fail ${index} moved "head $(git rev-parse HEAD)"${target.expect.untouched ? `
 [ "$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..${shellQuote(target.expect.head)})" = "0" ] || fail ${index} moved "base $(git rev-parse ${shellQuote(`origin/${target.baseBranch}`)})"` : `${target.expect.base ? `

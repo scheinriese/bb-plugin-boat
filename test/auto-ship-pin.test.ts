@@ -15,7 +15,8 @@ import { CHECKS_TIMEOUT_MS, checksHash, checksScript, checksTimeoutMs, checkStat
 import { sameChecks } from "../contract-consent.ts";
 import { composeEvidencePrompt, parseChecks } from "../src/briefs.ts";
 import { parseShipOutput, ship, shipScript, type RepoProvider } from "../src/sandbox-repos.ts";
-import { headsScript, parseHeads, sameHeadsAndBase } from "../src/review-heads.ts";
+import { approvedCheck, headsScript, parseHeads, sameHeadsAndBase } from "../src/review-heads.ts";
+import { headCheck } from "../src/auto-ship.ts";
 import type { OrchestratorProject } from "../src/projects.ts";
 import { makeService } from "./fakes.ts";
 import { HEAD_A, headsOutput } from "./ship-heads.ts";
@@ -210,6 +211,102 @@ test("the ship's heads read says whether each checkout is clean (uncommitted or 
   assert.equal(parseHeads(`${head}BOAT_TREE 0 clean\n`, targets)?.[0]?.dirty, undefined);
   assert.equal(parseHeads(head.replace(/^BOAT_TREE .*$/m, "BOAT_TREE 0 maybe"), targets)?.[0]?.dirty, undefined);
   assert.equal(parseHeads(`${head}BOAT_BEHIND 0 0\n`, targets)?.[0]?.behind, undefined);
+});
+
+test("review repro: an edit git is told to skip (skip-worktree, assume-unchanged) in a second repo is a change: the heads read says dirty, every ship path refuses naming the repo, and the ship's last check refuses it as untouched", () => {
+  const web = repos();
+  const docs = repos();
+  const approved = commit(web.worker, "a.txt", "a\n", "Add a");
+  const webBase = git(web.worker, "rev-parse", "origin/main");
+  const targets = [{ path: web.worker, baseBranch: "main" }, { path: docs.worker, baseBranch: "main" }];
+  const task = { repo: "acme/web", repoPath: web.worker, baseBranch: "main", extraRepos: [{ repo: "acme/docs", baseBranch: "main", path: docs.worker }] };
+  const read = (options: { fetch?: boolean; tree?: boolean }) => {
+    const result = spawnSync("bash", ["-c", headsScript(targets, options)], { env: ENV, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return parseHeads(result.stdout, targets)!;
+  };
+  // Approved with acme/docs as it was cloned; then its main moves on.
+  const reviewed = read({});
+  const docsHead = reviewed[1]!.head;
+  commit(docs.base, "CHANGELOG.md", "release\n", "Release");
+  git(docs.base, "push", "--quiet", "origin", "HEAD:main");
+  const pins = [
+    { path: web.worker, baseBranch: "main", expect: { head: approved, base: webBase } },
+    { path: docs.worker, baseBranch: "main", expect: { head: docsHead, base: docsHead, untouched: true as const } },
+  ];
+  for (const flag of ["--skip-worktree", "--assume-unchanged"]) {
+    git(docs.worker, "update-index", flag, "README.md");
+    writeFileSync(join(docs.worker, "README.md"), "edited by the task\n");
+    // Plain git status says clean: the flag hides the edit.
+    assert.equal(git(docs.worker, "status", "--porcelain"), "", flag);
+    const now = read({ fetch: true, tree: true });
+    assert.deepEqual([now[1]!.commits, now[1]!.behind, now[1]!.dirty], [0, 1, true], flag);
+    // A Team grant or the owner's OK (a pin with no base): refused, naming the repo.
+    assert.match(approvedCheck(task, reviewed, now).why ?? "", /^acme\/docs main moved past the approved commit/, flag);
+    assert.deepEqual(approvedCheck(task, reviewed, now).untouched, [], flag);
+    // Auto delivery and the chief's ship: refused, naming the repo.
+    assert.match(headCheck("t_rev", reviewed, now, task).why ?? "", /^acme\/docs main moved since review t_rev/, flag);
+    // Classified untouched before the edit: the ship's own last check still refuses it, and nothing is pushed anywhere.
+    const out = run(shipScript(pins));
+    const parsed = parseShipOutput(out, pins);
+    assert.deepEqual([parsed.failure?.reason, parsed.failure?.target?.path, parsed.shipped.length], ["dirty", docs.worker, 0], out);
+    assert.match(parsed.failure?.detail.join("\n") ?? "", /skip-worktree or assume-unchanged/, flag);
+    assert.equal(git(web.origin, "rev-parse", "main"), webBase, flag);
+    git(docs.worker, "update-index", flag.replace("--", "--no-"), "README.md");
+    git(docs.worker, "checkout", "--quiet", "--", "README.md");
+  }
+  // The flag alone (a sparse checkout, say), with no edit: still counted as changed, since git won't say.
+  git(docs.worker, "update-index", "--skip-worktree", "README.md");
+  assert.equal(read({ tree: true })[1]!.dirty, true);
+  git(docs.worker, "update-index", "--no-skip-worktree", "README.md");
+  // Clean again: untouched, a note instead of a refusal, and the ship lands acme/web.
+  const now = read({ fetch: true, tree: true });
+  assert.equal(now[1]!.dirty, false);
+  assert.deepEqual([approvedCheck(task, reviewed, now).why, approvedCheck(task, reviewed, now).untouched], [null, [docs.worker]]);
+  const out = run(shipScript(pins));
+  assert.deepEqual(parseShipOutput(out, pins).shipped.map((entry) => entry.path), [web.worker], out);
+  assert.equal(git(web.origin, "rev-parse", "main"), approved);
+});
+
+test("the untouched rule's clean read: settings and files of the checkout's own that could hide a change count as changed; an ignored folder's own .gitignore doesn't", () => {
+  const { worker } = repos();
+  writeFileSync(join(worker, ".gitignore"), "build/\n");
+  git(worker, "add", ".");
+  git(worker, "commit", "--quiet", "-m", "Ignore build");
+  const targets = [{ path: worker, baseBranch: "main" }];
+  const dirty = () => {
+    const result = spawnSync("bash", ["-c", headsScript(targets, { tree: true })], { env: ENV, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return parseHeads(result.stdout, targets)![0]!.dirty;
+  };
+  assert.equal(dirty(), false);
+  // A Python venv (or any tool) writing a .gitignore of "*" inside a folder the repo already ignores: clean.
+  mkdirSync(join(worker, "build", ".venv"), { recursive: true });
+  writeFileSync(join(worker, "build", ".venv", ".gitignore"), "*\n");
+  writeFileSync(join(worker, "build", ".venv", "lib.py"), "x = 1\n");
+  assert.equal(dirty(), false);
+  // A new folder that hides itself with its own .gitignore: changed.
+  mkdirSync(join(worker, "notes"));
+  writeFileSync(join(worker, "notes", ".gitignore"), "*\n");
+  writeFileSync(join(worker, "notes", "draft.md"), "draft\n");
+  assert.equal(dirty(), true);
+  rmSync(join(worker, "notes"), { recursive: true });
+  // The checkout's own exclude rules, and a filter driver in its own config (or one it includes): changed.
+  const exclude = git(worker, "rev-parse", "--git-path", "info/exclude");
+  writeFileSync(join(worker, exclude), "*.md\n");
+  assert.equal(dirty(), true);
+  writeFileSync(join(worker, exclude), "# nothing\n");
+  writeFileSync(join(worker, ".git", "extra.cfg"), "[filter \"hide\"]\n\tclean = cat\n");
+  git(worker, "config", "include.path", "extra.cfg");
+  assert.equal(dirty(), true);
+  git(worker, "config", "--unset", "include.path");
+  // An untracked file with git told to show none and its untracked cache on: changed.
+  git(worker, "config", "status.showUntrackedFiles", "no");
+  git(worker, "config", "core.untrackedCache", "true");
+  writeFileSync(join(worker, "new.txt"), "x\n");
+  assert.equal(dirty(), true);
+  rmSync(join(worker, "new.txt"));
+  assert.equal(dirty(), false);
 });
 
 /** A checkout with a package.json of these scripts, committed. */

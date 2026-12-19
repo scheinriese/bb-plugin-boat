@@ -12,6 +12,7 @@ import { shipSnapshotScript } from "../src/ship-interaction.ts";
 import { evidenceInstallScript } from "../src/evidence.ts";
 import { sinceApprovalScript } from "../src/ship-approval.ts";
 import { probeScript } from "../src/memory.ts";
+import { headsScript } from "../src/review-heads.ts";
 import type { CheckoutMode } from "../src/providers/types.ts";
 
 async function scripts(): Promise<Map<string, string>> {
@@ -34,6 +35,11 @@ async function scripts(): Promise<Map<string, string>> {
     ["pre-push", prePushHook()],
     ...CHAINED_HOOKS.map(hook => [hook, chainedHook(hook)] as [string, string]),
     ["ship", shipScript([{ path: "/tmp/web", baseBranch: "main" }])],
+    ["ship with an untouched repo", shipScript([
+      { path: "/tmp/web", baseBranch: "main", expect: { head: "a".repeat(40), base: null } },
+      { path: "/tmp/docs", baseBranch: "main", expect: { head: "b".repeat(40), base: null, untouched: true } },
+    ])],
+    ["heads read with the tree", headsScript([{ path: "/tmp/web", baseBranch: "main" }], { fetch: true, tree: true })],
   ]);
   for (const retry of [false, true]) {
     result.set(`access retry=${retry}`, githubAccessSnippet(retry));
