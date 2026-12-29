@@ -260,6 +260,10 @@
   width: calc(100% - 58px);
   margin: 2px 14px 10px 44px;
 }
+/* Its buttons line up with its question: there's no face to clear. */
+.team-ask-tray .team-clear-confirm .team-actions {
+  margin-left: 0;
+}
 /* Why Clear all kept a card, under it. */
 .team-ask-tray .team-tray-rows > .team-cleanup-kept {
   margin: -6px 14px 10px 44px;
