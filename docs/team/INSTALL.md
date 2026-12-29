@@ -51,7 +51,8 @@ are the operator's steps.
 6. Answer asks in Today, the Board details, Nora's tray or a blocked thread's
    strip. The tray sits above Nora's composer only (the first three asks, most
    urgent first, every due ask included, then **Show all** for Today, and a
-   folded **Cleanup** for Ship or let go warnings); a chat an ask blocks shows a
+   folded **Cleanup** for Ship or let go warnings, whose **Clear all** lets go of
+   every one after one confirm, archiving each task's work first); a chat an ask blocks shows a
    one-line strip above its composer. Neither appears in the thread context
    card. A locked choice replaces the row with its restated scope,
    action button and Cancel. Long scopes open `ask/<id>`. Merge choices open

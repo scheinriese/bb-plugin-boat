@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **Clear all in Cleanup: let go of every old "Ship or let go" card at once,
+  with its work archived first.** The tray's Cleanup group gets **Clear
+  all** beside its fold, in the heading that stays on screen. One confirm
+  ("Let go of N old items? Their work is archived first, so nothing is
+  lost.", **Let all go** or **Cancel**), then
+  a toast with **Undo** for 10 seconds; nothing is let go before those 10
+  seconds end. For each card, two at a time, Harbormaster wakes the task's
+  stopped sandbox and pushes each repo's unshipped commits to
+  `refs/archive/<task-id>` on that repo's origin. That's never a branch, so
+  no base branch moves, and nothing is forced. It reads the ref back from
+  origin at that exact commit before it lets anything go. A checkout with
+  uncommitted or untracked files is kept: an archive holds commits, never a
+  working tree. So is one whose archive fails or whose card changed
+  meanwhile, and the card says why. Each verified archive goes into a
+  manifest (task, repo, branch, head, ref, time), the task's history and
+  the plugin log. Then the card is answered "Let it go" with your consent
+  recorded ("Confirmed in bb"; it isn't retired), and its task closes
+  with its sandbox, as Close on the overview does. Only cards in Cleanup
+  count: a due card, a decision or anything else stays exactly as it was.
+  Undo keeps every card not let go yet; archives already made stay on
+  origin, which is harmless. It's your tap only: a UI handler like the
+  tray's other buttons, with no agent tool or CLI command, and another
+  plugin's call is refused.
+
 - **A long Cleanup group no longer takes over the chat.** Opened, the tray
   in the chief's chat grew with every "Ship or let go of unshipped work"
   card in Cleanup, until its fold was out of reach and the one due card

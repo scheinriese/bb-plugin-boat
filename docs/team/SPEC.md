@@ -916,6 +916,9 @@ public status for every open task each time.
      folded **Cleanup** group: below the rows in Today, below Show all in
      the tray (folded per chat, like the tray itself; its heading stays on
      screen however long it gets). It still counts.
+     The tray's Cleanup heading has **Clear all**, which lets go of every
+     card in it after one confirm, archiving each task's work first
+     (§5.14).
 
   Whatever has waited over 7 days with no due time goes to a folded
   **Older** group in Today, newest first, and last in the tray; a due one
@@ -2402,7 +2405,9 @@ refuses. A batch covers ships only.
 `team_owner_approve` refuses `action: discard` before it reads any words,
 and the grammar has no command for it. The owner discards in the task's
 lead chat (their own words there) or with Close on the overview, as before:
-deleting work that wasn't archived first stays theirs, case by case.
+deleting work that wasn't archived first stays theirs, case by case. Their
+tap on Clear all in the tray's Cleanup group lets go only of work archived
+and verified first (§5.14).
 
 **What's left.** As in §5.12: bb's CLI can post a message into a chat, so
 the owner's words are as strong as bb's own record of who sent them; a turn
@@ -2417,6 +2422,79 @@ couldn't tell the two apart anyway. The chief's turn is the agent's, so it
 decides when to call the tool, but it can't widen what the words name. A
 batch ships one task after another within the chief's turn, with the
 checks for each.
+
+### 5.14 Clear all in Cleanup: archive, then let go
+
+**Goal:** one tap lets go of every "Ship or let go" card in the tray's
+Cleanup group (§5.9). Each card is a task whose stopped sandbox boat is
+about to delete. Its work is archived first, so nothing is lost.
+
+**Owner-only.** **Clear all** sits in the Cleanup header, next to its
+fold. It opens one confirm, "Let go of N old items? Their work is archived
+first, so nothing is lost.", with **Let all go** and **Cancel**. Let all go
+calls `confirmClearAll`, a UI handler registered with the tray's other
+owner handlers (`registerOwnerRpc`, §5.11) and nowhere else. No agent
+tool, CLI command or MCP path has it. The handler mints the owner's bb-ui
+consent for each card (an `ask` subject: the card, its revision, its "Let
+it go" option), and the job (`src/team/cleanup.ts`) asserts every one
+before anything runs. Another plugin's call is refused (`NOT_OWNER`). As
+with every tap (§5.11), bb labels the app, the `bb` CLI and agents running
+it all "client".
+
+**Scope.** The input names the cards the confirm counted, each at its
+revision. Only a card in Cleanup now counts: an open adopted retention
+warning, with no due time, no scope and no hold, for exactly one open push
+task that hasn't shipped since its last turn, with a "Let it go" option.
+Anything else it names is skipped and left exactly as it was (a due card,
+a decision, a Team ask, a card already mid-confirm), and it gets no note.
+
+**Each card, two archives and two let-gos at a time:**
+
+1. Hold its decision (`holdDecision`, one answer at a time as for
+   `answerDecision`): the mirror relays nothing for it and the relevance
+   re-check leaves it alone meanwhile. Held elsewhere: kept.
+2. Archive (`BoatService.archiveWork`, `src/archive-work.ts`). Wake the
+   stopped sandbox (one wake per sandbox, as a confirm's read) and hold it.
+   Then run one script over every repo of the task. First every checkout
+   must be clean as `boat_clean_tree` reads it, nothing uncommitted or
+   untracked: a dirty tree archives nothing, in any repo, and is kept.
+   Then each repo with commits not on `origin/<base>` (or a base it can't
+   read) pushes its head's literal SHA to `refs/archive/<task-id>` on its
+   own origin. That's never `refs/heads/…`, so no base branch moves, and
+   it's never forced, so an earlier archive at a commit that isn't an
+   ancestor refuses the push. `git ls-remote origin` must then show that
+   ref at that SHA. Every git call goes through `SAFE_GIT_FN`, so no hook
+   of the checkout's runs.
+3. Record each verified archive: the manifest (Team setting
+   `archiveManifest`, the newest 2000: job, task, title, repo as
+   owner/name, path, branch, head, commits, ref, remote, verifiedAt), the
+   task's history (`archived`) and the plugin log. No remote URL is read or
+   written (one can carry a token), and a failure's git output goes
+   through `redactSecrets`.
+4. Wait out the Undo window: 10 s from the tap. Nothing is let go before
+   it ends.
+5. Read the card again. It must still be the one the owner confirmed: open,
+   at the same revision, still in Cleanup. Otherwise it's kept, as the
+   owner answered it ("It changed while Clear all ran").
+6. Let go: answer the card with that consent (`engine.answerCleared`:
+   provenance "owner tap", "Confirmed in bb"; it's the owner's action, never
+   `retired`). Then close the task with `discard` and status cancelled, as
+   the overview's Close does (its sandbox goes unless the delete-on-close
+   setting keeps it), and answer its decision "Let it go". The task's
+   history gets `cleared` with the consent's id and where each archive
+   lives. A close that throws reopens the card, unanswered, and keeps it.
+
+**Never discards unarchived work.** Any step that fails keeps its card,
+and `TeamState.cleanup.kept` gives the card its reason, in plain words,
+until the next Clear all of it: a dirty tree, a sandbox gone or not
+woken, a missing checkout, a push or read-back that failed, a card that
+changed. The other cards go on.
+
+**Undo.** `undoClearAll` stops every card not let go yet: one waiting for
+its archive, the window or its let-go. A card already let go stays let go.
+Archives already made stay on origin, which is harmless; they're in the
+manifest. A card kept by Undo gets no note. A restart mid-job lets nothing
+more go: the job lives in the plugin's process.
 
 ## 6. Memory
 
@@ -3239,7 +3317,7 @@ what it must offer.
 | --- | --- | --- | --- |
 | **Sidebar, top to bottom** | One large **Nora tile** (the chief) carrying the one needs-you count; compact member rows; then project sections, each with a small project icon, its lead (the orchestrator) and its task threads nested as today. Members' work for a project sits in that project's section, and the member row says "in <project>". One amber marker per ask, on the blocked thread's row (§5.9) | Open each; drag member rows to reorder; collapse the Team block; every native row behaviour (§11.3) | Team off (no block); no members (first run); Workbench absent (native fallback, §11.2); many members (>8: scroll or collapse) |
 | **Team page (full screen)** | Replaces Harbormaster's Cloud agents page. Tabs: **Today** ("Your move": everything waiting on you, most urgent first (due, then ready work, then decisions by lead, newest first; then folded Cleanup, Older and Recently retired), with Ship, Merge, answer and Open in place (§5.9); then Answered today with receipts, then problems), **Board** (by flow: Queued, Running, Waiting, Needs you, Done today; or by project). Finished work waiting for your review sits in **Needs you** and moves to **Done today** only after it's merged or accepted. A paused (stopped-early) assignment sits in Needs you while its ask is open. Also **Sandboxes**, **Usage** and **Projects**. Answered today is ordered newest first | Answer asks in Today; switch the Board grouping; open the detail panel (with ask buttons); Pause and revoke from a receipt; Cancel a held send | Nothing waiting ("You're clear"); **overdue asks** (first, marked overdue); a Confirm ask mid-confirmation; a held send counting down; **≥20 asks** (grouped by due day, with the first 20 shown and "Show all") |
-| **Nora's ask tray** (in Nora's chat, above the composer) | Folded by default to one line, "3 things could use you · Nora recommends: …" (two lines at most for a long recommendation, ending in an ellipsis, the whole line its tooltip), kept per chat. Open: every open ask whose work isn't done yet: member, title, unblocks, due; the recommended option as the primary button with "Recommended: … because …"; a lock on actions that need the confirm step | Unfold or fold (the whole line); answer with buttons that say their outcome in full, then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); folded (one line; the dot amber only when something is overdue); one; many (the first 3, then "Show all · N more" to Today; every due ask shows, however many); **overdue** (first); housekeeping in a folded "Cleanup" under the rows; a held send's pill; open, half the chat pane at most, on a phone too: the due asks pinned under the line, the rest scrolling inside the tray with Cleanup's heading stuck to its top or bottom edge, so the chat and the composer stay on screen |
+| **Nora's ask tray** (in Nora's chat, above the composer) | Folded by default to one line, "3 things could use you · Nora recommends: …" (two lines at most for a long recommendation, ending in an ellipsis, the whole line its tooltip), kept per chat. Open: every open ask whose work isn't done yet: member, title, unblocks, due; the recommended option as the primary button with "Recommended: … because …"; a lock on actions that need the confirm step | Unfold or fold (the whole line); answer with buttons that say their outcome in full, then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); folded (one line; the dot amber only when something is overdue); one; many (the first 3, then "Show all · N more" to Today; every due ask shows, however many); **overdue** (first); housekeeping in a folded "Cleanup" under the rows, with Clear all in its heading (one confirm, then Undo for 10 s; a card it kept says why, §5.14); a held send's pill; open, half the chat pane at most, on a phone too: the due asks pinned under the line, the rest scrolling inside the tray with Cleanup's heading (its fold and Clear all) stuck to its top or bottom edge, so the chat and the composer stay on screen |
 | **Composer strip** (the blocked thread) | The asks that block this thread | Answer; confirm step for short Confirm scopes; receipt with Undo or Pause and revoke; Cancel a held send | Open; overdue; confirming; held send ("Sending in 18 s · Cancel"); answered (receipt); stale ("Already answered…") |
 | **Ask Nora** (default ⌘⇧J, rebindable) | A one-line ask to Nora from anywhere, and the full list of waiting asks in the §5.9 order. mod+J stays bb's `panel.toggle` (`bb settings keyboard list`) | Send to Nora; answer any ask; jump to its thread | No asks; overdue first; ≥20 asks (searchable list); a Confirm ask (Approve… or Merge…, then the confirm step by the §5.9 rule) |
 | **Board detail panel** | The assignment or ask: brief, done-when, "<member>'s plan" (self-reported), measured activity (quiet, or stalled in slate), budget with projection (amber when projected over), evidence, files; the one copyable id handle (§10.4) | Answer its ask: the options first. Only after a Confirm option is chosen does the confirm step appear, with the button that restates the action ("Merge PR #128 into main") and Cancel (§5.9); continue, reassign or cancel | Each status (§4.1); needs attention (amber); stalled · nudged (slate); paused (stopped early) |

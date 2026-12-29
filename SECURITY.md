@@ -89,6 +89,21 @@ What limits it today:
   confirm or grant use on it is refused, also when its pull request is
   reopened (Team raises a fresh ask instead). A GitHub lookup that fails
   retires nothing.
+- **Clear all** in the tray's Cleanup group is a bulk action for your tap
+  only (docs/team/SPEC.md §5.14). It's one UI handler, `confirmClearAll`,
+  next to the tray's other buttons, and no agent tool or CLI command has
+  it. Another plugin's call is refused, and the handler makes your consent
+  for each card itself. It lets go only of "Ship or let go" cards in
+  Cleanup now, never a due card or anything else, and never before its
+  10 seconds of **Undo** end. **Archive rule:** a task is let go only once
+  each of its repos' unshipped commits is pushed to `refs/archive/<task-id>`
+  on that repo's origin and read back there at the same commit. That ref
+  is never a branch, so no base branch moves, and the push is never forced.
+  A checkout with uncommitted or untracked files is kept, and so is any
+  task whose archive fails. Unarchived work is never discarded. Like every
+  tap, it reaches the plugin as "client", so an agent with `bb` CLI access
+  could call it as the app does. Even then, only archived work goes, Undo
+  shows for 10 seconds, and the archives stay on GitHub.
 
 What's still open: your own **Ship** and **Merge** forms (the overview's,
 Today's Ship and merge rows, which use the same handlers, and the task
@@ -575,7 +590,12 @@ rights of the user who runs bb. In particular, it uses:
   git hook in plugin-prepared delegated checkouts stops pushes to protected branches (pushes to a folder inside
   the sandbox, like a test's temporary remote, pass), but it is a guard for
   well-behaved agents, not a security boundary. Protect your base branches
-  on GitHub. Registering a native chat does not prepare a new checkout or
+  on GitHub. **Clear all** (above) makes the plugin push from a task's
+  sandbox too, with the sandbox's own GitHub login. It pushes only the
+  head's literal commit to `refs/archive/<task-id>`, never a branch and
+  never forced, with no hook of the checkout's running. Then it reads the
+  ref back with `git ls-remote`. It reads no remote URL, and a failure's
+  git output is redacted before it's shown or logged. Registering a native chat does not prepare a new checkout or
   retrofit that hook; it keeps bb's existing checkout behavior.
 - **bb machine credentials** in the sandboxes of task chats, chats on a
   boat.dev sandbox and cloud orchestrators. Those sandboxes run bb's daemon,
@@ -662,6 +682,13 @@ may use paid extra usage; it is not covered by that delegated confirmation.
   your approval waits 30 seconds with Cancel and a push notice, and "Wasn't
   me? Pause and revoke" stops unused grants (see "Your approvals in bb, and
   the bb CLI" above, and docs/team/SPEC.md §5.11).
+- Clear all's archive manifest, in Team's settings (`archiveManifest`, the
+  newest 2000 entries). Each entry holds the task, its title, the repo as
+  owner/name, the checkout's path, branch and head, the commit count, the
+  archive's ref on origin and when it was verified. Each task's history
+  says the same. There are no remote URLs, tokens or emails in either; the
+  archives themselves stay on your repos' origin until you delete the
+  refs.
 - No cloud service of its own: in the cloud there are only your sandboxes.
 - Two kinds of links carry access on purpose, and the database keeps them:
   private preview links (`?_token=…`, they work as long as the sandbox
