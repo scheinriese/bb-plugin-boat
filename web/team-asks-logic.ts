@@ -482,6 +482,8 @@ export function yourMoveGroups(
       autoShipId: null,
       projectId: null,
       proposalId: null,
+      due: ask.due,
+      housekeeping: false,
     }));
   const chief = chiefOf(state);
   const leadName = (row: YourMoveItem) =>

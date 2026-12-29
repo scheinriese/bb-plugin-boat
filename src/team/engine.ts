@@ -1,5 +1,5 @@
 import { PERSONAL_PROJECT_ID } from "../orchestrator.ts";
-import { teamTime, answerSurface } from "../../lib/team-copy.ts";
+import { teamTime, answerSurface, closedAskText } from "../../lib/team-copy.ts";
 import { createHash, randomBytes } from "node:crypto";
 import {
   TEAM_SIDEBAR_LIMITS,
@@ -328,6 +328,7 @@ export class TeamEngine {
     finishedAsks: string[] = [],
     staleRecommendations: string[] = [],
     checkProposals: TeamState["checkProposals"] = [],
+    retiredRows: TeamState["retiredRows"] = [],
   ): TeamState {
     this.expireConfirmations();
     return {
@@ -350,6 +351,7 @@ export class TeamEngine {
       finishedAsks,
       staleRecommendations,
       checkProposals,
+      retiredRows,
     };
   }
   /** `yourMove`: the rows Today draws, so the chief's tile counts exactly those. */
@@ -1026,6 +1028,8 @@ export class TeamEngine {
     return next;
   }
   stale(a: Ask, revision: number) {
+    // A retired ask says why it no longer needs the owner; nothing can answer it again.
+    if (a.state === "retired") return closedAskText(a);
     if (a.revision !== revision || a.state !== "open")
       return a.answer && a.state === "answered"
         ? `Already answered ${teamTime(a.answer.at)} in ${answerSurface(a.answer.surface)}: ${optionLabel(a.options.find((o) => o.id === a.answer!.option) ?? { label: "Answered" })}`
@@ -1457,14 +1461,17 @@ export class TeamEngine {
     return this.putAsk(a, { work });
   }
   /**
-   * Close an ask that waits on the owner although nothing can act on it any
-   * more (src/team/stale-asks.ts), as a replaced ask is closed (superseded),
-   * with the plain reason its card shows. It makes no grant and spends
-   * nothing: a confirm that was open closes with it, and a grant of its that
-   * is still active is revoked with its uses left. The event keeps what the
-   * ask was. Never during a ship's or merge's hold.
+   * Retire an ask that waits on the owner although what it asks about no
+   * longer needs them (src/team/relevance.ts, src/team/stale-asks.ts): it
+   * closes as `retired`, with the plain reason its card shows. Only the
+   * question goes. It presses no option, makes no grant and spends nothing:
+   * a confirm that was open closes with it (putAsk drops its token), a grant of its
+   * that is still active is revoked with its uses left, and its answer is
+   * cleared, so it reads as never approved and can't be approved later. The
+   * event keeps what the ask was, and `detail` why (the newer ask, the pull
+   * request). Never during a ship's or merge's hold.
    */
-  retire(askId: string, revision: number, reason: string) {
+  retire(askId: string, revision: number, reason: string, detail: Record<string, unknown> = {}) {
     this.requireEnabled();
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
@@ -1485,6 +1492,7 @@ export class TeamEngine {
           g.revision,
         );
       this.store.event(a.id, "retired", "Harbormaster", at, {
+        ...detail,
         reason,
         state: a.state,
         answer: a.answer,
@@ -1492,8 +1500,9 @@ export class TeamEngine {
         grants: grants.map((g) => g.id),
       });
       return this.putAsk(a, {
-        state: "superseded",
+        state: "retired",
         closedReason: reason,
+        answer: null,
         after: { ...a.after, revocable: false },
       });
     });

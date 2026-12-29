@@ -277,11 +277,20 @@ export const askSchema = askInputSchema.extend({
     "expired",
     "withdrawn",
     "superseded",
+    /**
+     * Harbormaster closed it itself because what it asked about no longer
+     * needs the owner (its pull request merged or closed, its task shipped
+     * or closed, its sandbox deleted, a newer ask replaced it, its scope
+     * expired: src/team/relevance.ts, src/team/stale-asks.ts). Only the
+     * question goes: nothing was answered, approved or let go, and it can
+     * never be approved afterwards.
+     */
+    "retired",
   ]),
   answer: answerSchema.nullable(),
   /**
-   * Why Harbormaster closed it itself, in plain words its card shows (an
-   * approval no answer could make usable: src/team/stale-asks.ts). Null: the
+   * Why Harbormaster closed it itself, in plain words its card shows (a
+   * retired ask: src/team/relevance.ts, src/team/stale-asks.ts). Null: the
    * closed state's usual line.
    */
   closedReason: z.string().max(400).nullable().default(null),
@@ -436,8 +445,35 @@ export const yourMoveItemSchema = z.object({
   projectId: z.string().nullable().default(null),
   /** checks: the proposal it approves. */
   proposalId: z.string().nullable().default(null),
+  /** An ask's due time: due rows lead Your move and the tray, soonest first, at any age. */
+  due: z.string().nullable().default(null),
+  /**
+   * Housekeeping rather than a decision: "Ship or let go of unshipped work"
+   * before boat deletes a stopped sandbox. It waits in the folded Cleanup group.
+   */
+  housekeeping: z.boolean().default(false),
 });
 export type YourMoveItem = z.infer<typeof yourMoveItemSchema>;
+/**
+ * A Your move row Harbormaster retired without an ask to close: a pull
+ * request task ready before Team (no Review ask) whose pull request merged or
+ * closed on GitHub (src/team/relevance.ts). The task stays as it is; Today
+ * lists the row under Recently retired for a week, and it comes back only
+ * once the task is ready again (`since` is its readyAt then).
+ */
+export const retiredRowSchema = z.object({
+  key: z.string().max(300),
+  taskId: z.string().max(100),
+  title: z.string().max(400),
+  reason: z.string().max(400),
+  /** When Harbormaster retired it. */
+  at: z.string(),
+  /** The row's own time when it was retired: the task's readyAt. */
+  since: z.string(),
+  threadId: z.string().nullable(),
+  prUrl: z.string().nullable(),
+});
+export type RetiredRow = z.infer<typeof retiredRowSchema>;
 export const beforeTeamTaskSchema = z.object({
   taskId: z.string(),
   title: z.string().max(200),
@@ -478,6 +514,8 @@ export const teamStateSchema = z.object({
    * (src/check-proposals.ts). Oldest first.
    */
   checkProposals: z.array(checkProposalSchema).max(100).default([]),
+  /** Your move rows retired in the last week without an ask (retiredRowSchema), for Recently retired. */
+  retiredRows: z.array(retiredRowSchema).max(500).default([]),
 });
 export type TeamState = z.infer<typeof teamStateSchema>;
 export const TEAM_SIDEBAR_LIMITS = {

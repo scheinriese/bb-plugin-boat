@@ -1,7 +1,7 @@
 // Stale approvals: scoped asks that wait on the owner although no answer could
-// make a grant anyone can use. They close ("superseded", like a replaced ask)
-// with a plain reason on their card, and leave Your move, the tray and the
-// strip. This only ever closes asks and revokes their grants; it never maps a
+// make a grant anyone can use. They close as "retired" (engine.retire), with
+// a plain reason on their card, and leave Your move, the tray and the strip
+// for Today's Recently retired. This only ever closes asks and revokes their grants; it never maps a
 // target onto anything, extends a scope or makes a grant (src/team/consent.ts
 // keeps its rules exactly as they are).
 import type { Ask, Grant, Member } from "../../contract-team.ts";

@@ -118,7 +118,7 @@ test("older approvals that can't be used leave Your move and the tray with a pla
   const { state, yourMove, tray } = await e.shown();
   const byId = new Map(state.asks.map((a) => [a.id, a]));
   for (const [ask, reason] of [[production, RETIRED_EXPIRED], [branches, RETIRED_EXPIRED], [repoWide, RETIRED_REPO_WIDE]] as const) {
-    assert.equal(byId.get(ask.id)?.state, "superseded", ask.title);
+    assert.equal(byId.get(ask.id)?.state, "retired", ask.title);
     assert.equal(byId.get(ask.id)?.closedReason, reason, ask.title);
     assert.ok(!yourMove.includes(ask.id), `${ask.title} isn't in Your move`);
     assert.ok(!tray.includes(ask.id), `${ask.title} isn't in the tray`);
@@ -154,8 +154,10 @@ test("an expired ask of an inactive member is retired, not confirmable", async (
   // The confirm doesn't open: the ask is retired with its reason, and nothing is granted.
   await assert.rejects(e.rpc("openAskConfirm", { askId: expired.id, revision: chosen.revision }), { message: RETIRED_EXPIRED });
   const after = e.engine.store.get("ask", expired.id);
-  assert.equal(after.state, "superseded");
+  assert.equal(after.state, "retired");
   assert.equal(after.closedReason, RETIRED_EXPIRED);
+  // The choice its confirm held is gone with it: never approved.
+  assert.equal(after.answer, null);
   assert.equal(e.engine.store.list("grant").length, 0);
   assert.throws(() => e.engine.openConfirm(expired.id, after.revision), /changed/);
   const { yourMove, tray } = await e.shown();
@@ -202,7 +204,9 @@ test("a confirmed but unusable approval loses its grant when it's retired", asyn
   const { tray } = await e.shown();
   assert.ok(!tray.includes(send.id));
   const after = e.engine.store.get("ask", send.id);
-  assert.equal(after.state, "superseded");
+  assert.equal(after.state, "retired");
+  // Fail closed: it reads as never approved, and nothing can approve it now.
+  assert.equal(after.answer, null);
   assert.equal(after.closedReason, RETIRED_EXPIRED);
   assert.equal(after.after.revocable, false);
   const revoked = e.engine.store.get("grant", grant.id);
@@ -216,7 +220,7 @@ test("an older repo-wide ship ask tapped before Team settled answers with its re
   const e = await setup(t);
   const repoWide = e.stored({ memberId: e.lead.id, title: "Let the lead ship to master", actionClass: SHIP_ACTION, targets: ["acme/web:master"], expiresAt: new Date(Date.now() + 6 * DAY).toISOString(), uses: 10 });
   const answered = await e.rpc<{ ask: Ask; message: string }>("answerAsk", { askId: repoWide.id, revision: repoWide.revision, option: "approve", surface: "today" });
-  assert.equal(answered.ask.state, "superseded");
+  assert.equal(answered.ask.state, "retired");
   assert.equal(answered.message, RETIRED_REPO_WIDE);
   assert.doesNotMatch(answered.message, /has no task/);
   assert.equal(e.engine.store.list("grant").length, 0);
@@ -292,7 +296,7 @@ test("a ship ask whose tasks already shipped leaves Your move with a plain reaso
   const { state, yourMove, tray } = await e.shown();
   const byId = new Map(state.asks.map((a) => [a.id, a]));
   for (const [ask, reason] of [[shipped, RETIRED_SHIPPED], [onBase, RETIRED_SHIPPED], [closed, RETIRED_CLOSED]] as const) {
-    assert.equal(byId.get(ask.id)?.state, "superseded", ask.id);
+    assert.equal(byId.get(ask.id)?.state, "retired", ask.id);
     assert.equal(byId.get(ask.id)?.closedReason, reason, ask.id);
     assert.ok(!yourMove.includes(ask.id) && !tray.includes(ask.id), `${ask.id} left Your move and the tray`);
     assert.deepEqual(e.retiredEvents(ask.id).map((event) => event.reason), [reason]);
@@ -322,7 +326,7 @@ test("a pull request's Review ask closes with a plain reason once its task merge
   e.env.store.update("t_pr", { status: "done", readyAt: null });
   const { state, yourMove } = await e.shown();
   const after = state.asks.find((a) => a.id === review!.id)!;
-  assert.deepEqual([after.state, after.closedReason], ["superseded", RETIRED_MERGED]);
+  assert.deepEqual([after.state, after.closedReason], ["retired", RETIRED_MERGED]);
   assert.ok(!yourMove.includes(after.id));
 });
 

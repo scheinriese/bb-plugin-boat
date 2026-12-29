@@ -5368,9 +5368,12 @@ export class BoatService {
         this.sandboxProvider(task).caps.retentionAfterStopSeconds !== null,
     );
     if (candidates.length === 0) return;
-    const sandboxes = new Map((await this.listSandboxes({ all: true, signal: this.hooks.lifecycle })).sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+    const listed = await this.listSandboxes({ all: true, signal: this.hooks.lifecycle });
+    const sandboxes = new Map(listed.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+    const unlisted = new Set(listed.failed.map((entry) => entry.provider));
     for (const task of candidates) {
       const sandbox = sandboxes.get(task.sandboxId!);
+      if (sandbox === undefined) await this.noteSandboxGone(task, unlisted);
       const stoppedAt = sandbox?.stoppedAt ? Date.parse(sandbox.stoppedAt) : NaN;
       const retentionMs = (this.sandboxProvider(task).caps.retentionAfterStopSeconds ?? 0) * 1000;
       if (sandbox === undefined || sandbox.state !== "stopped" || !Number.isFinite(stoppedAt) || now - stoppedAt < retentionMs - 4 * 24 * 3_600_000) continue;
@@ -5386,6 +5389,39 @@ export class BoatService {
       });
       this.hooks.changed([task.id]);
     }
+  }
+
+  /**
+   * A task warned before retention whose stopped sandbox boat has since
+   * deleted: its "Ship it, or let it go?" has nothing left to ship (Team
+   * retires it: src/team/relevance.ts). Only a sandbox its provider listed
+   * without it and then answered for with a real 404 counts; any other
+   * failure waits for the next check. Once per task and sandbox.
+   */
+  private async noteSandboxGone(task: Task, unlisted: ReadonlySet<string>): Promise<void> {
+    const sandboxId = task.sandboxId;
+    if (sandboxId === null || this.store.latestEvent(task.id, "retention-warning") === null || this.sandboxGone(task)) return;
+    const provider = this.sandboxProvider(task);
+    if (unlisted.has(provider.id)) return;
+    try {
+      if ((await provider.findInfo(sandboxId, this.hooks.lifecycle)) !== null) return;
+    } catch (error) {
+      this.hooks.log.warn(`retention check: info ${sandboxId}: ${errorText(error)}`);
+      return;
+    }
+    this.store.addEvent(task.id, "sandbox-gone", `boat deleted its stopped sandbox ${sandboxId}`);
+    this.hooks.changed([task.id]);
+  }
+
+  /**
+   * Its sandbox is gone, as Harbormaster recorded it: boat deleted it after
+   * it stood stopped (noteSandboxGone), or Harbormaster deleted it itself.
+   */
+  sandboxGone(task: Task): boolean {
+    if (task.sandboxId === null) return false;
+    const gone = this.store.latestEvent(task.id, "sandbox-gone");
+    if (gone !== null && gone.text.endsWith(` ${task.sandboxId}`)) return true;
+    return this.store.latestEvent(task.id, "sandbox")?.text === `Deleted sandbox ${task.sandboxId}`;
   }
 
   /** Tasks whose reported preview is being hosted: their notice waits for the link. */

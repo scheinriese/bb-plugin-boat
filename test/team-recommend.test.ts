@@ -374,7 +374,7 @@ test("a ship ask for a task from before Team leaves the tray once the task ships
   assert.ok(!state.yourMove.some((row) => row.askId === ask.id), "and from Your move, so the tile doesn't count it");
   // Team's own pass (src/team/stale-asks.ts) retires it with a plain reason, so nothing is left to hide.
   const retired = e.engine.store.get("ask", ask.id);
-  assert.deepEqual([retired.state, retired.closedReason], ["superseded", RETIRED_SHIPPED]);
+  assert.deepEqual([retired.state, retired.closedReason], ["retired", RETIRED_SHIPPED]);
   assert.deepEqual(state.finishedAsks, []);
   // Finished work that pass leaves open is hidden from the task's own record, not closed: here it
   // shipped after its ask was raised, and a new turn is running (the pass waits for that turn).
@@ -436,7 +436,7 @@ test("a ship ask over two tasks that names one in taskId waits until both ship; 
   e.env.store.addEvent(footer.id, "shipped", "Shipped 7b1d0e2 to main");
   state = await read();
   const retired = e.engine.store.get("ask", ask.id);
-  assert.deepEqual([retired.state, retired.closedReason], ["superseded", RETIRED_SHIPPED]);
+  assert.deepEqual([retired.state, retired.closedReason], ["retired", RETIRED_SHIPPED]);
   assert.ok(!(trayModel(state, Date.now())?.rows ?? []).some((a) => a.id === ask.id), "gone from the tray");
   assert.ok(!state.yourMove.some((row) => row.askId === ask.id), "and from Your move");
 });

@@ -164,6 +164,7 @@ export function readYourMoveSources(
     blockers,
     projects: service.store.orchestrators(),
     autoShips: readAutoShips(runtime),
+    retiredRows: engine.store.setting<{ taskId: string; since: string }[]>("retiredRows", []),
     checkProposals: checkProposalViews(runtime).map((proposal) => ({ id: proposal.id, projectId: proposal.projectId, projectName: proposal.projectName, names: proposal.checks.map((check) => check.name), at: proposal.at })),
   };
 }

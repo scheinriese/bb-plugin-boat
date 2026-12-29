@@ -13,7 +13,7 @@ import {
   type YourMoveItem,
 } from "../../contract-team.ts";
 import { decisionRecommended, recommendationBecause } from "../../decision-choice.ts";
-import { nativeAskText } from "./native-ask.ts";
+import { isRetentionWarning, nativeAskText } from "./native-ask.ts";
 import { askTasks } from "./finished-asks.ts";
 
 /** An open task as the overview board sees it (src/board.ts, toTaskDto). */
@@ -117,6 +117,8 @@ export interface YourMoveSources {
   checkProposals?: YourMoveCheckProposal[];
   /** Asks whose work is already done (src/team/finished-asks.ts): no row. */
   finishedAsks?: readonly string[];
+  /** Task rows Harbormaster retired (src/team/relevance.ts): no row while the task is as it was then. */
+  retiredRows?: readonly { taskId: string; since: string }[];
 }
 
 const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
@@ -210,7 +212,13 @@ export function decisionOptions(decision: YourMoveDecision): {
  * Dedupe: a decision any Team ask adopted (legacyDecisionId) shows as that ask.
  * A task with a live Team ask, or named by an open decision, shows as that ask
  * or decision. Each task gives at most one row: Ship or Merge when it's ready,
- * else its problem.
+ * else its problem. A task whose ask retired since it was ready, or whose row
+ * Harbormaster retired (its pull request merged or closed), gives none: it
+ * would ask the same question again.
+ *
+ * Each row carries an ask's due time, and whether it's housekeeping (the
+ * "Ship or let go" warning before a stopped sandbox is deleted): Today and
+ * the tray order and fold by them (web/team-asks-logic.ts).
  *
  * Order: the chief's group first, then each project lead's (by name); newest
  * first within a group.
@@ -270,6 +278,8 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     autoShipId: null,
     projectId: null,
     proposalId: null,
+    due: null,
+    housekeeping: false,
   };
 
   const finished = new Set(sources.finishedAsks ?? []);
@@ -290,6 +300,9 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       askId: ask.id,
       taskId: ask.taskId,
       threadId: ask.threadId,
+      due: ask.due,
+      // An adopted warning's question is its context's first paragraph (native-ask.ts nativeContext).
+      housekeeping: !!ask.legacyDecisionId && isRetentionWarning({ question: ask.context.split("\n\n")[0] ?? "" }),
     });
   }
 
@@ -307,6 +320,11 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       ...(d.askedByTaskId ? [d.askedByTaskId] : []),
     ]),
   ]);
+  // Retired since the task was ready: the same question, which no longer needs the owner.
+  const retired = sources.asks.filter((a) => a.state === "retired");
+  const retiredSince = (task: YourMoveTask) =>
+    retired.some((a) => (askTasks(a).includes(task.id) || a.taskId === task.id) && a.createdAt >= task.at) ||
+    (sources.retiredRows ?? []).some((row) => row.taskId === task.id && row.since === task.at);
   const taskTitles = new Map((sources.tasks ?? []).map((t) => [t.id, t.title]));
   for (const decision of decisions) {
     const lead = leadFor(decision.orchestratorThreadId);
@@ -331,11 +349,12 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
       threadId: decision.orchestratorThreadId,
       detail: text.context || null,
       open: decision.orchestratorThreadId ? "thread" : null,
+      housekeeping: isRetentionWarning(decision),
     });
   }
 
   for (const task of sources.tasks ?? []) {
-    if (task.role === "review" || linked.has(task.id)) continue;
+    if (task.role === "review" || linked.has(task.id) || retiredSince(task)) continue;
     const lead = leadFor(task.orchestratorThreadId, task.projectId);
     const row = {
       ...base,

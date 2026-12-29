@@ -144,6 +144,30 @@ export class TeamStore {
       }
     return asks;
   }
+  /**
+   * Asks that wait on the owner (open, confirming or verifying), and every
+   * ask, whatever its state, that names one of `taskIds` in taskId. Read
+   * apart from list("ask") like waitingScopedAsks; src/team/relevance.ts
+   * decides.
+   */
+  liveAsks(taskIds: readonly string[] = []): Records["ask"][] {
+    const rows = this.db()
+      .prepare(
+        `SELECT id,body FROM team_records WHERE kind='ask' AND json_valid(body)
+          AND (json_extract(body,'$.state') IN ('open','confirming','verifying')
+            OR json_extract(body,'$.taskId') IN (SELECT value FROM json_each(?)))
+          ORDER BY rowid`,
+      )
+      .all(JSON.stringify(taskIds)) as { id: string; body: string }[];
+    const asks: Records["ask"][] = [];
+    for (const row of rows)
+      try {
+        asks.push(askSchema.parse(JSON.parse(row.body)));
+      } catch (error) {
+        this.onInvalid?.("ask", row.id, error);
+      }
+    return asks;
+  }
   get<K extends keyof Records>(kind: K, id: string): Records[K] {
     const row = this.db()
       .prepare("SELECT body FROM team_records WHERE kind=? AND id=?")

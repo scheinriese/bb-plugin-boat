@@ -47,6 +47,7 @@ export const closedAskCopy = {
   expired: "This ask expired.",
   withdrawn: "This ask was withdrawn.",
   superseded: "This ask was replaced.",
+  retired: "This no longer needs you.",
 };
 /** A closed ask's line: the reason Harbormaster closed it, when it said one. */
 export const closedAskText = (ask: { state: string; closedReason?: string | null }) =>

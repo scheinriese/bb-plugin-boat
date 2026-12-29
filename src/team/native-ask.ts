@@ -51,6 +51,12 @@ export { boundText };
 const STALE_SANDBOX =
   /^"(.+)" hasn't shipped, and (boat deletes its stopped sandbox in about \d+ days?)\. Ship it, or let it go\?$/;
 
+/**
+ * The question is Harbormaster's "Ship it, or let it go?" before boat deletes
+ * a stopped sandbox: housekeeping, which Today and the tray fold under Cleanup.
+ */
+export const isRetentionWarning = (decision: Pick<Decision, "question">) => STALE_SANDBOX.test(oneLine(decision.question));
+
 export interface NativeAskText {
   /** A complete, concise title that fits the schema: never cut mid-word. */
   title: string;

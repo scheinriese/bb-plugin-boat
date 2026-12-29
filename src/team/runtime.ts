@@ -26,6 +26,8 @@ import { parseOrchestratorProject } from "../projects.ts";
 import { registerOwnerRpc } from "../owner-consent.ts";
 import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
 import { retireStaleAsks } from "./stale-asks.ts";
+import { createRelevance } from "./relevance.ts";
+import type { PullRequestState } from "../github.ts";
 import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
 import { staleRecommendations } from "./review-recommendation.ts";
@@ -130,11 +132,23 @@ export const TEAM_TOOLS = [
   "team_effect_report",
   OWNER_APPROVE_TOOL,
 ];
-export function createTeamRuntime(runtime: Runtime) {
+export function createTeamRuntime(
+  runtime: Runtime,
+  options: {
+    /** Where pull requests stand on GitHub (src/github.ts pullRequestStates); tests pass their own. */
+    pullRequestStates?: (urls: string[], signal?: AbortSignal) => Promise<Map<string, PullRequestState>>;
+  } = {},
+) {
   const { bb, service } = runtime;
   const engine = new TeamEngine(service.store.team, () => {
     bb.rpc.experimental_invalidate(["boat:team"]);
     runtime.changed();
+  });
+  // The relevance re-check: what no longer needs the owner retires (src/team/relevance.ts).
+  const relevance = createRelevance(runtime, engine, {
+    lookup: options.pullRequestStates,
+    changed: () => engine.changed(),
+    log: (text) => bb.log.warn(text),
   });
   const turnOrigins = new Map<
     string,
@@ -248,6 +262,15 @@ export function createTeamRuntime(runtime: Runtime) {
         for (const ask of retireStaleAsks(runtime, engine, waiting)) retired.add(ask.id);
       } catch (error) {
         mirror.problem("ask", "retire", error);
+      }
+      // Then what no longer needs the owner at all: its pull request merged
+      // or closed, its task shipped or closed, its sandbox deleted, a newer
+      // ask about the same work. Harbormaster's records only; GitHub's
+      // answers come from the render's refresh below.
+      try {
+        for (const ask of relevance.pass()) retired.add(ask.id);
+      } catch (error) {
+        mirror.problem("ask", "relevance", error);
       }
       // Open ship asks raised before the plugin wrote their labels ("Ship",
       // confirmed with "Apply this action") say the outcome instead, once.
@@ -415,9 +438,14 @@ export function createTeamRuntime(runtime: Runtime) {
         staleRecommendations(engine.store.list("ask"), (id) => service.store.get(id)),
         // Projects' proposed checks, with their exact commands, for the tray's and Your move's taps.
         engine.enabled() ? checkProposalViews(runtime) : [],
+        engine.enabled() ? relevance.recentRows() : [],
       );
-      // Then check the sign-ins again, in the background (at most once a minute).
-      if (engine.enabled()) void refreshSetup();
+      if (engine.enabled()) {
+        // Then check the sign-ins again, in the background (at most once a minute).
+        void refreshSetup();
+        // And ask GitHub where the pull requests the cards name stand (each at most every 2 minutes, batched).
+        void relevance.refresh();
+      }
       return state;
     },
     teamSave: (input) =>
@@ -1021,6 +1049,7 @@ export function createTeamRuntime(runtime: Runtime) {
     }
   return {
     engine,
+    relevance,
     dispatch,
     prepare,
     flush,

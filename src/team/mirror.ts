@@ -12,6 +12,7 @@ import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import { deliveringDecision } from "../decision-answers.ts";
 import { deliveryOf, RETIRED_MERGED } from "./stale-asks.ts";
+import { RETIRED_TASK_CANCELLED, RETIRED_TASK_CLOSED } from "./relevance.ts";
 
 /** A Review ask's Merge button, as its outcome: "Merge PR #12 into main". */
 export function mergeLabel(prUrl: string | null, baseBranch: string | null) {
@@ -524,15 +525,25 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         // stale-asks.ts, review-recommendation.ts).
         if (
           isMergeAsk(ask) &&
-          !["answered", "superseded", "withdrawn"].includes(ask.state)
+          !["answered", "superseded", "withdrawn", "retired"].includes(ask.state)
         ) {
           const task =
             tasksById.get(ask.taskId) ?? service.store.get(ask.taskId);
-          if (
+          // Its task closed: the question no longer needs the owner, and
+          // retires with what became of it (merged, cancelled or closed). A
+          // merge in its hold finishes or refuses on its own.
+          const closed = task?.status === "cancelled" || task?.status === "done";
+          if (closed && !ask.after.heldUntil && ["open", "confirming", "verifying"].includes(ask.state))
+            engine.retire(
+              ask.id,
+              ask.revision,
+              deliveryOf(service, task) === "shipped" ? RETIRED_MERGED : task.status === "cancelled" ? RETIRED_TASK_CANCELLED : RETIRED_TASK_CLOSED,
+              { cause: "task", tasks: [task.id] },
+            );
+          else if (
             !task ||
-            task.status === "cancelled" ||
+            closed ||
             (historical.has(ask.taskId) && ask.verb === "Review") ||
-            task.status === "done" ||
             (task && !task.readyAt && task.status !== "idle")
           )
             // Merged already: its card says so (stale-asks.ts); otherwise the closed state's usual line.

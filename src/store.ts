@@ -742,6 +742,11 @@ export class TaskStore {
     return (this.db().prepare(sql).all(...params) as Row[]).map(toTask);
   }
 
+  /** The tasks (any state) whose pull request this is, by id. */
+  tasksWithPullRequest(url: string): string[] {
+    return (this.db().prepare(`SELECT id FROM tasks WHERE pr_url = ? ORDER BY created_at DESC LIMIT 20`).all(url) as Row[]).map((row) => String(row.id));
+  }
+
   /** Every task that ever ran in a sandbox, whatever its state now. */
   sandboxTasks(sandboxId: string): Task[] {
     return (this.db().prepare(`SELECT * FROM tasks WHERE sandbox_id = ? ORDER BY created_at`).all(sandboxId) as Row[]).map(toTask);
@@ -1074,6 +1079,22 @@ export class TaskStore {
     if(!fromTeam && this.team.setting("enabled",false))this.team.supersedeDecision(id);
     // The owner's consent record from answerDecision's UI handler, by id.
     this.addEvent(decision.askedByTaskId ?? decision.taskIds[0] ?? "", status === "answered" ? "decision-answered" : "decision-withdrawn", decision.question, { source: "user", decisionId: id, orchestratorThreadId: decision.orchestratorThreadId ?? undefined, ...(consent ? { detail: `Tapped in bb (${consent.via} ${consent.id})` } : {}) });
+    return decision;
+  }
+
+  /**
+   * Harbormaster closes an open decision itself because what it asks about
+   * no longer needs the owner (src/team/relevance.ts): withdrawn, with no
+   * answer, so nothing is chosen or sent for anyone. The task's history keeps
+   * it, with the reason. Null when it was already closed.
+   */
+  retireDecision(id: string, reason: string): Decision | null {
+    const result = this.db()
+      .prepare(`UPDATE decisions SET status = 'withdrawn', answer = NULL, resolved_at = ? WHERE id = ? AND status = 'open'`)
+      .run(new Date().toISOString(), id) as { changes: number | bigint };
+    if (Number(result.changes) === 0) return null;
+    const decision = this.decision(id)!;
+    this.addEvent(decision.askedByTaskId ?? decision.taskIds[0] ?? "", "decision-withdrawn", decision.question, { source: "system", decisionId: id, orchestratorThreadId: decision.orchestratorThreadId ?? undefined, cause: reason.slice(0, 1000) });
     return decision;
   }
 
