@@ -123,7 +123,7 @@ export function AskNoraDialog({
     };
   }, [open]);
   const chief = state?.members.find((m) => m.kind === "lead");
-  const asks = state?.enabled ? openAsks(state.asks) : [];
+  const asks = state?.enabled ? openAsks(state.asks, state) : [];
   // An adopted decision's concise title or any word of its full question.
   const rows = asks.filter((ask) =>
     [ask.title, askFullText(ask)].some((text) =>

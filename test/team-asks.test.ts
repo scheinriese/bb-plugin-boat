@@ -87,7 +87,8 @@ function day(until: string) {
   return { engine, replay, state: engine.state(), setNow: (v: string) => (now = new Date(v)) };
 }
 /** A Team with `count` open asks from members who aren't in the design cast. */
-function withAsks(count: number, title = (i: number) => `Check item ${i + 1}`) {
+/** `count` asks, each due an hour after the last; `due: false` gives none a due time. */
+function withAsks(count: number, title = (i: number) => `Check item ${i + 1}`, due = true) {
   let now = new Date("2026-11-26T09:00:00Z");
   const engine = new TeamEngine(
     memoryStore().team,
@@ -108,9 +109,11 @@ function withAsks(count: number, title = (i: number) => `Check item ${i + 1}`) {
       verb: "Approve",
       title: title(i),
       unblocks: i === 1 ? "Continuing the project work" : "Checking the release",
-      due: new Date(Date.parse("2026-11-26T10:00:00Z") + i * 3_600_000)
-        .toISOString()
-        .replace(".000Z", "Z"),
+      due: due
+        ? new Date(Date.parse("2026-11-26T10:00:00Z") + i * 3_600_000)
+            .toISOString()
+            .replace(".000Z", "Z")
+        : null,
       options: [
         { id: "approve", label: "Approve", effect: "Approve it", tier: "contained" },
       ],
@@ -196,10 +199,14 @@ test("the tray shows 0, 1, 3 or many asks as designed: hidden, one row, three ro
   const three = render.renderTray(withAsks(3), now);
   assert.equal(rows(three), 3);
   assert.doesNotMatch(three, /Show all/);
-  const many = render.renderTray(withAsks(24), now);
+  const many = render.renderTray(withAsks(24, undefined, false), now);
   assert.equal(rows(many), 3, "20 or more: the first 3");
   assert.equal(once(many, ">Show all · 21 more</button>"), 1);
   assert.doesNotMatch(many, /Check item 4\b/, "the fourth ask waits in Today");
+  // Due asks are never left for Show all: all 24 are due, so all 24 show, soonest first.
+  const due = render.renderTray(withAsks(24), now);
+  assert.equal(rows(due), 24);
+  assert.doesNotMatch(due, /Show all/);
 });
 
 test("tray order: overdue first, then soonest due, then Confirm before Contained, then oldest", () => {
@@ -224,7 +231,7 @@ test("tray order: overdue first, then soonest due, then Confirm before Contained
 });
 
 test("the tray starts folded to one line, and keeps each chat's fold", () => {
-  const state = withAsks(5);
+  const state = withAsks(5, undefined, false);
   // Nothing stored for the chief's chat: folded, a count and nothing else.
   const html = render.renderTray(state, at("09:00"), {});
   assert.equal(rows(html), 0);

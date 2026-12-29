@@ -13,8 +13,12 @@ import {
 } from "../contract-team.ts";
 import { needsReconfirm } from "../contract-consent.ts";
 
-/** The tray shows the first three rows; Show all goes to Today. */
+/** The tray shows the first three rows, and every due one; Show all goes to Today. */
 export const TRAY_VISIBLE = 3;
+/** Older than this with no due date: folded under Older, never at the top. */
+export const OLDER_MS = 7 * 24 * 3_600_000;
+/** Recently retired lists a week. */
+export const RETIRED_SHOWN_MS = 7 * 24 * 3_600_000;
 /** A receipt stays on the surface for 10 s, then the row collapses. */
 export const RECEIPT_MS = 10_000;
 
@@ -72,21 +76,47 @@ export const isOverdue = (ask: Ask, now: number) =>
   isLiveAsk(ask) && !!ask.due && Date.parse(ask.due) <= now;
 
 /**
- * Tray order, the same in Today's Your move and the Next line: overdue first,
- * then the soonest due, then Confirm before Contained at the same due time,
- * then the oldest. An ask put off with "Not now" waits below the others.
+ * How urgent an ask is, for the tray, the strip, the Next line and Today:
+ * 0 it has a due time; 1 reviewed work ready to ship or merge (a ship ask, a
+ * Review ask); 2 a decision or anything else; 3 housekeeping (the "Ship or
+ * let go" warning before boat deletes a stopped sandbox), folded under Cleanup.
  */
-export function compareAsks(now: number) {
+export function askTier(ask: Ask, housekeeping = false): 0 | 1 | 2 | 3 {
+  if (ask.due) return 0;
+  if (housekeeping) return 3;
+  if (isShipAsk(ask) || (isMergeAsk(ask) && ask.verb === "Review")) return 1;
+  return 2;
+}
+/** Waiting longer than OLDER_MS with no due time. */
+export const isOlder = (item: { at: string; due?: string | null }, now: number) =>
+  !item.due && now - Date.parse(item.at) > OLDER_MS;
+/** The asks Your move marks as housekeeping (the server reads the warning's words). */
+export const housekeepingAsks = (state: Pick<TeamState, "yourMove">) =>
+  new Set((state.yourMove ?? []).flatMap((row) => (row.housekeeping && row.askId ? [row.askId] : [])));
+
+/**
+ * Tray order, the same in Today's Your move and the Next line: most urgent
+ * first (askTier: due, then work ready to ship or merge, then decisions, then
+ * housekeeping). Among due asks: overdue first, then the soonest. Then asks
+ * waiting longer than a week sink below newer ones, then Confirm before
+ * Contained, then the oldest. An ask put off with "Not now" waits below the
+ * others.
+ */
+export function compareAsks(now: number, housekeeping: ReadonlySet<string> = new Set()) {
   const later = (a: Ask) =>
     Number(!!a.deferredUntil && Date.parse(a.deferredUntil) > now);
+  const tier = (a: Ask) => askTier(a, housekeeping.has(a.id));
+  const old = (a: Ask) => Number(isOlder({ at: a.createdAt, due: a.due }, now));
   return (a: Ask, b: Ask) =>
     later(a) - later(b) ||
+    tier(a) - tier(b) ||
     (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
+    old(a) - old(b) ||
     Number(b.tier === "confirm") - Number(a.tier === "confirm") ||
     a.createdAt.localeCompare(b.createdAt);
 }
-export const sortAsks = (asks: Ask[], now: number) =>
-  [...asks].sort(compareAsks(now));
+export const sortAsks = (asks: Ask[], now: number, housekeeping?: ReadonlySet<string>) =>
+  [...asks].sort(compareAsks(now, housekeeping));
 
 export const chiefOf = (state: TeamState) =>
   state.members.find((m) => m.kind === "lead");
@@ -199,10 +229,12 @@ export function confirmButtonLabel(ask: Ask, member: Member | undefined): string
 }
 
 export interface TrayModel {
-  /** At most three rows, open asks and fresh receipts in tray order. */
+  /** Every due ask, then more up to three rows: open asks and fresh receipts in tray order. */
   rows: Ask[];
-  /** Rows left out of the tray; Show all opens Today. */
+  /** Rows left out of the tray (never a due one); Show all opens Today. */
   more: number;
+  /** Housekeeping asks, for the folded Cleanup group below the rows. */
+  cleanup: Ask[];
   /** The Next line that follows a receipt. */
   next: NextLine | null;
   /** Confirmed sends still held, for the line at the top of the tray. */
@@ -219,19 +251,26 @@ export interface TrayModel {
 export function trayModel(state: TeamState, now: number): TrayModel | null {
   // An older approval to confirm again stays a row until it's done.
   const again = (a: Ask) => needsReconfirm(a, state.grants);
+  const housekeeping = housekeepingAsks(state);
   const live = sortAsks(
     state.asks.filter((a) => (isLiveAsk(a) || again(a)) && !askWorkDone(a, state)),
     now,
+    housekeeping,
   );
   const receipts = state.asks.filter((a) => showsReceipt(a, now) && !again(a));
   const held = state.asks
     .map((ask) => ({ ask, seconds: heldSeconds(ask, now, state.grants) }))
     .filter((h) => isHeldSend(h.ask, state.grants));
+  // Housekeeping waits in its own folded group; a held one keeps its countdown in the rows.
+  const cleanup = live.filter((a) => askTier(a, housekeeping.has(a.id)) === 3 && !isHeldSend(a, state.grants));
   // An answered row keeps its place for its receipt; the others stay put.
-  const all = sortAsks([...live, ...receipts], now);
+  const all = sortAsks([...live.filter((a) => !cleanup.includes(a)), ...receipts], now, housekeeping);
   const proposals = state.checkProposals ?? [];
-  if (!all.length && !held.length && !proposals.length) return null;
-  const rows = all.slice(0, TRAY_VISIBLE);
+  if (!all.length && !held.length && !proposals.length && !cleanup.length) return null;
+  // Due asks come first (unless put off with "Not now") and are never left for Show all.
+  const deferred = (a: Ask) => !!a.deferredUntil && Date.parse(a.deferredUntil) > now;
+  const due = all.filter((a) => a.due && isLiveAsk(a) && !deferred(a)).length;
+  const rows = all.slice(0, Math.max(TRAY_VISIBLE, due));
   const waiting = live.filter((a) => !isHeldSend(a, state.grants));
   const recommended =
     waiting
@@ -243,6 +282,7 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
   return {
     rows,
     more: all.length - rows.length,
+    cleanup,
     next:
       receipts.length && live.length
         ? { ask: live[0], then: live.length - 1 }
@@ -270,6 +310,8 @@ export function foldedSummary(waiting: number, ask: Ask, rec: AskRecommendation)
 }
 /** Where a chat's tray fold is kept; the tray starts folded until the owner opens it there. */
 export const trayFoldKey = (threadId: string) => `boat.team.trayFolded:${threadId}`;
+/** Where a chat's tray keeps its Cleanup group's fold; folded until the owner opens it there. */
+export const trayCleanupKey = (threadId: string) => `boat.team.trayCleanupFolded:${threadId}`;
 /** The stored fold, read as the tray shows it: folded unless the owner unfolded it in this chat. */
 export const trayFolded = (stored: string | null | undefined) => stored !== "0";
 
@@ -446,10 +488,12 @@ function askLead(state: TeamState, ask: Ask) {
   );
   return requester?.kind === "project-lead" ? requester : chiefOf(state);
 }
-export function yourMoveGroups(
-  state: TeamState,
-  now = teamClock(),
-): YourMoveGroup[] {
+/**
+ * Your move's rows: the server's, with the settled asks (a receipt, a held
+ * send, an older approval to confirm again) back in their places, grouped
+ * order: by lead, newest first.
+ */
+function yourMoveRows(state: TeamState, now: number): YourMoveItem[] {
   const listed = new Set(
     (state.yourMove ?? []).flatMap((r) => (r.askId ? [r.askId] : [])),
   );
@@ -491,7 +535,7 @@ export function yourMoveGroups(
   const rank = (row: YourMoveItem) =>
     row.leadId !== null && row.leadId === chief?.id ? 0 : row.leadId ? 1 : 2;
   // The server's order, with the settled asks back in their places.
-  const rows = settled.length
+  return settled.length
     ? [...(state.yourMove ?? []), ...settled].sort(
         (a, b) =>
           rank(a) - rank(b) ||
@@ -501,6 +545,9 @@ export function yourMoveGroups(
           a.key.localeCompare(b.key),
       )
     : (state.yourMove ?? []);
+}
+/** Rows grouped by lead, in the order given (the chief first, then project leads by name). */
+function groupByLead(state: TeamState, rows: readonly YourMoveItem[]): YourMoveGroup[] {
   const groups: YourMoveGroup[] = [];
   for (const row of rows) {
     const key = row.leadId ?? "harbormaster";
@@ -513,6 +560,104 @@ export function yourMoveGroups(
     group.rows.push(row);
   }
   return groups;
+}
+export function yourMoveGroups(
+  state: TeamState,
+  now = teamClock(),
+): YourMoveGroup[] {
+  return groupByLead(state, yourMoveRows(state, now));
+}
+/**
+ * Today's Your move, most urgent first (§5.9):
+ *
+ * - `first`: what's due, soonest first (overdue at the top), then reviewed
+ *   work ready to ship or merge, newest first. A due row stays here at any age.
+ * - `groups`: decisions and everything else, by lead, newest first.
+ * - `cleanup`: housekeeping, folded: "Ship or let go of unshipped work"
+ *   before boat deletes a stopped sandbox.
+ * - `older`: whatever has waited over a week with no due time, folded,
+ *   newest first. It never leads the list.
+ */
+export interface YourMoveSections {
+  first: YourMoveItem[];
+  groups: YourMoveGroup[];
+  cleanup: YourMoveItem[];
+  older: YourMoveItem[];
+}
+export function yourMoveSections(state: TeamState, now = teamClock()): YourMoveSections {
+  const asks = new Map(state.asks.map((a) => [a.id, a]));
+  const rows = yourMoveRows(state, now);
+  const due = (row: YourMoveItem) => row.due ?? asks.get(row.askId ?? "")?.due ?? null;
+  const ready = (row: YourMoveItem) => {
+    const ask = asks.get(row.askId ?? "");
+    return row.kind === "ship" || row.kind === "merge" || (!!ask && askTier(ask) === 1);
+  };
+  const newest = (a: YourMoveItem, b: YourMoveItem) => Date.parse(b.at) - Date.parse(a.at) || a.key.localeCompare(b.key);
+  const first: YourMoveItem[] = [];
+  const rest: YourMoveItem[] = [];
+  const cleanup: YourMoveItem[] = [];
+  const older: YourMoveItem[] = [];
+  for (const row of rows) {
+    if (due(row)) first.push(row);
+    else if (row.housekeeping) cleanup.push(row);
+    else if (isOlder(row, now)) older.push(row);
+    else if (ready(row)) first.push(row);
+    else rest.push(row);
+  }
+  first.sort(
+    (a, b) =>
+      Number(!due(a)) - Number(!due(b)) ||
+      (due(a) ?? "").localeCompare(due(b) ?? "") ||
+      newest(a, b),
+  );
+  return {
+    first,
+    groups: groupByLead(state, rest),
+    cleanup: cleanup.sort(newest),
+    older: older.sort(newest),
+  };
+}
+/** Something Harbormaster retired in the last week: an ask, or a Your move row without one. */
+export interface RetiredItem {
+  key: string;
+  title: string;
+  reason: string;
+  at: string;
+  ask: Ask | null;
+  threadId: string | null;
+  taskId: string | null;
+}
+/**
+ * Recently retired, newest first: asks Harbormaster retired in the last week
+ * (src/team/relevance.ts, src/team/stale-asks.ts), with the reason each card
+ * says, and the Your move rows it retired without an ask.
+ */
+export function recentlyRetired(state: TeamState, now = teamClock()): RetiredItem[] {
+  const recent = (at: string) => now - Date.parse(at) < RETIRED_SHOWN_MS;
+  return [
+    ...state.asks
+      .filter((a) => a.state === "retired" && recent(a.updatedAt))
+      .map((ask) => ({
+        key: `ask:${ask.id}`,
+        title: ask.title,
+        reason: ask.closedReason ?? "",
+        at: ask.updatedAt,
+        ask,
+        threadId: ask.threadId,
+        taskId: ask.taskId,
+      })),
+    ...(state.retiredRows ?? [])
+      .filter((row) => recent(row.at))
+      .map((row) => ({
+        key: `row:${row.key}:${row.since}`,
+        title: row.title,
+        reason: row.reason,
+        at: row.at,
+        ask: null,
+        threadId: row.threadId,
+        taskId: row.taskId,
+      })),
+  ].sort((a, b) => b.at.localeCompare(a.at) || a.key.localeCompare(b.key));
 }
 /** The one needs-you count: Your move's rows, only while Team is on. */
 export const yourMoveCount = (state: TeamState | undefined) =>

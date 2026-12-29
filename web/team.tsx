@@ -56,15 +56,19 @@ import {
   ageText,
   foldedSummary,
   trayFoldKey,
+  trayCleanupKey,
+  housekeepingAsks,
   trayFolded,
   yourMoveAction,
   yourMoveActionsBelow,
   yourMoveCount,
   yourMoveFullText,
-  yourMoveGroups,
   yourMoveMeta,
+  yourMoveSections,
   yourMoveTooltip,
+  recentlyRetired,
   type DesignedFace,
+  type RetiredItem,
   type NextLine,
   type YourMoveAction,
   type YourMoveGroup,
@@ -86,11 +90,12 @@ export const useTeam = () =>
     method: "teamState",
     input: null,
   });
-/** The live Team asks, most urgent first (Ask Nora's list). */
-export const openAsks = (asks: Ask[]) =>
+/** The live Team asks, most urgent first (Ask Nora's list); housekeeping last when Your move marks it. */
+export const openAsks = (asks: Ask[], state?: Pick<TeamState, "yourMove">) =>
   sortAsks(
     asks.filter((a) => ["open", "confirming", "verifying"].includes(a.state)),
     teamClock(),
+    state ? housekeepingAsks(state) : undefined,
   );
 const time = teamTime;
 const due = teamDue;
@@ -855,7 +860,10 @@ function NextAsk({ next }: { next: NextLine }) {
  * owner left it in that chat (across reloads, in this browser).
  */
 function useFolded(threadId: string): [boolean, (value: boolean) => void] {
-  const key = trayFoldKey(threadId);
+  return useStoredFold(trayFoldKey(threadId));
+}
+/** A fold kept in the browser's storage under `key`: folded unless the owner opened it there. */
+function useStoredFold(key: string): [boolean, (value: boolean) => void] {
   const read = () => {
     try {
       return trayFolded(globalThis.localStorage?.getItem(key));
@@ -959,9 +967,44 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
               {`Show all · ${model.more} more`}
             </button>
           )}
+          {model.cleanup.length > 0 && (
+            <TrayCleanup
+              asks={model.cleanup}
+              state={state}
+              threadId={threadId ?? chiefOf(state)?.homeThreadId ?? ""}
+            />
+          )}
         </div>
       )}
     </section>
+  );
+}
+/** Housekeeping at the bottom of the tray, folded until the owner opens it (kept per chat, like the tray's fold). */
+function TrayCleanup({ asks, state, threadId }: { asks: Ask[]; state: TeamState; threadId: string }) {
+  const [folded, setFolded] = useStoredFold(trayCleanupKey(threadId));
+  const open = !folded;
+  const setOpen = (value: boolean) => setFolded(!value);
+  const id = useId();
+  return (
+    <div className="team-tray-cleanup">
+      <button
+        type="button"
+        className="team-tray-all team-tray-fold"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="ChevronRight" className="team-move-chevron size-3.5" />
+        Cleanup
+      </button>
+      {open && (
+        <div id={id} className="team-tray-rows">
+          {asks.map((ask) => (
+            <AskView key={ask.id} ask={ask} state={state} surface="tray" />
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 /** The strip above a chat that an ask blocks. */
@@ -1263,19 +1306,95 @@ function YourMoveLead({
       </h3>
       {open && (
         <div id={id} className="team-move-rows">
-          {group.rows.map((row) => {
-            const ask = row.askId
-              ? state.asks.find((a) => a.id === row.askId)
-              : undefined;
-            return ask ? (
-              <AskView key={row.key} ask={ask} state={state} move={row} />
-            ) : (
-              <YourMoveRow key={row.key} row={row} state={state} now={now} />
-            );
-          })}
+          {group.rows.map((row) => (
+            <MoveRow key={row.key} row={row} state={state} now={now} />
+          ))}
         </div>
       )}
     </section>
+  );
+}
+/** One Your move row: its Team ask, or the row itself. */
+function MoveRow({ row, state, now }: { row: YourMoveItem; state: TeamState; now: number }) {
+  const ask = row.askId ? state.asks.find((a) => a.id === row.askId) : undefined;
+  return ask ? (
+    <AskView ask={ask} state={state} move={row} />
+  ) : (
+    <YourMoveRow row={row} state={state} now={now} />
+  );
+}
+/** Fixture hook: draw Your move's folded groups open (previews read their rows). */
+let foldsOpen = false;
+export function openYourMoveFolds(open: boolean) {
+  foldsOpen = open;
+}
+/** A folded group under Your move (Cleanup, Older, Recently retired): closed until the owner opens it. */
+function YourMoveFold({ name, children }: { name: string; children: ReactNode }) {
+  const [open, setOpen] = useState(foldsOpen);
+  const id = useId();
+  return (
+    <section className="team-move-group team-move-fold" aria-labelledby={`${id}-head`}>
+      <h3 className="team-move-lead" id={`${id}-head`}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+        >
+          <Icon name="ChevronRight" className="team-move-chevron size-3.5" />
+          <span>{name}</span>
+        </button>
+      </h3>
+      {open && (
+        <div id={id} className="team-move-rows">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
+/**
+ * Something Harbormaster retired: its title, and why it no longer needs you.
+ * Only the question went; Open goes to its chat or task, which are as they were.
+ */
+function RetiredRow({ item, state, now }: { item: RetiredItem; state: TeamState; now: number }) {
+  const navigate = useBbNavigate();
+  const member = state.members.find((m) => m.id === item.ask?.memberId);
+  const asker = member?.name ?? "Harbormaster";
+  return (
+    <article
+      className="team-ask"
+      data-state="retired"
+      data-move=""
+      aria-label={`${item.title}: ${item.reason}`}
+    >
+      <div className="team-ask-heading">
+        <TeamAvatar name={asker} member={member} />
+        <div className="min-w-0 flex-1">
+          <h3 title={item.ask ? askFullText(item.ask) : item.title}>
+            <span className="team-ask-title">{item.title}</span>
+          </h3>
+          <p>{`${asker} · retired ${ageText(item.at, now)}`}</p>
+        </div>
+      </div>
+      {(item.threadId || item.taskId) && (
+        <div className="team-actions">
+          <Button
+            size="sm"
+            data-kind="secondary"
+            variant="outline"
+            onClick={() =>
+              item.threadId
+                ? navigate.toThread(item.threadId)
+                : navigate.toPluginPanel(PANEL_PATH, { subPath: taskSubPath(item.taskId!) })
+            }
+          >
+            Open
+          </Button>
+        </div>
+      )}
+      <p className="team-receipt">{item.reason}</p>
+    </article>
   );
 }
 export function TeamToday({ state }: { state: TeamState }) {
@@ -1283,12 +1402,17 @@ export function TeamToday({ state }: { state: TeamState }) {
   // Receipts and held sends tick by the second; ages need a minute.
   const now = useTeamTick(state);
   useMinuteTick();
-  // An answered ask keeps its place in its lead's group for its receipt, and
+  // Most urgent first; an answered ask keeps its place for its receipt, and
   // a held send stays there with its Cancel (§5.9).
-  const groups = yourMoveGroups(state, now);
-  const shown = new Set(
-    groups.flatMap((g) => g.rows.flatMap((r) => (r.askId ? [r.askId] : []))),
-  );
+  const sections = yourMoveSections(state, now);
+  const rows = [
+    ...sections.first,
+    ...sections.groups.flatMap((g) => g.rows),
+    ...sections.cleanup,
+    ...sections.older,
+  ];
+  const shown = new Set(rows.flatMap((r) => (r.askId ? [r.askId] : [])));
+  const retired = recentlyRetired(state, now);
   const listed = new Set(state.yourMove.flatMap((r) => (r.taskId ? [r.taskId] : [])));
   const beforeTeam = state.beforeTeam.filter((t) => !listed.has(t.taskId));
   const today = new Date(state.now).toDateString();
@@ -1305,17 +1429,47 @@ export function TeamToday({ state }: { state: TeamState }) {
       <div className="team-today-main">
         <section className="team-move" aria-labelledby="team-your-move">
           <h2 id="team-your-move">
-            Your move <small>newest first, by lead</small>
+            Your move <small>most urgent first</small>
           </h2>
           <p className="team-description">
             Everything waiting on you, from every lead and project.
           </p>
-          {groups.length ? (
-            groups.map((group) => (
-              <YourMoveLead key={group.key} group={group} state={state} now={now} />
-            ))
+          {rows.length ? (
+            <>
+              {sections.first.length > 0 && (
+                <div className="team-move-rows team-move-first">
+                  {sections.first.map((row) => (
+                    <MoveRow key={row.key} row={row} state={state} now={now} />
+                  ))}
+                </div>
+              )}
+              {sections.groups.map((group) => (
+                <YourMoveLead key={group.key} group={group} state={state} now={now} />
+              ))}
+              {sections.cleanup.length > 0 && (
+                <YourMoveFold name="Cleanup">
+                  {sections.cleanup.map((row) => (
+                    <MoveRow key={row.key} row={row} state={state} now={now} />
+                  ))}
+                </YourMoveFold>
+              )}
+              {sections.older.length > 0 && (
+                <YourMoveFold name="Older">
+                  {sections.older.map((row) => (
+                    <MoveRow key={row.key} row={row} state={state} now={now} />
+                  ))}
+                </YourMoveFold>
+              )}
+            </>
           ) : (
             <p className="team-empty">You're all caught up.</p>
+          )}
+          {retired.length > 0 && (
+            <YourMoveFold name="Recently retired">
+              {retired.map((item) => (
+                <RetiredRow key={item.key} item={item} state={state} now={now} />
+              ))}
+            </YourMoveFold>
           )}
         </section>
         {beforeTeam.length > 0 && (

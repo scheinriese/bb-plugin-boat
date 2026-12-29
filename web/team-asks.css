@@ -140,6 +140,16 @@
 .team-ask-tray .team-tray-all:hover {
   color: var(--tt-ink);
 }
+/* Housekeeping, folded at the bottom of the tray. */
+.team-ask-tray .team-tray-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 22px;
+}
+.team-ask-tray .team-tray-fold[aria-expanded="true"] .team-move-chevron {
+  transform: rotate(90deg);
+}
 /* Hairlines between rows; outranks the row reset below. */
 .team-ask-tray .team-tray-rows > :not(:first-child) {
   border-top: 1px solid var(--tt-hairline);
@@ -738,6 +748,17 @@
 }
 .team-move-lead button[aria-expanded="true"] .team-move-chevron {
   transform: rotate(90deg);
+}
+/* What's due and work ready to ship lead the list, above the lead groups. */
+.team-move-first + .team-move-group {
+  margin-top: 6px;
+}
+/* Cleanup, Older and Recently retired: folded until opened, after the rest. */
+.team-move-fold .team-move-lead button {
+  color: var(--tt-meta);
+}
+.team-move-fold .team-move-lead button:hover {
+  color: var(--tt-ink);
 }
 /* Your move lays its rows out by the column's own width, not the window's:
    beside the rail on a laptop the column is only about 260-450 px wide. */

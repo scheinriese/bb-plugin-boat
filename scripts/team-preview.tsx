@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { TeamPage, TeamAskTray, TeamAskStrip, TeamAvatar } from "../web/team";
+import { TeamPage, TeamAskTray, TeamAskStrip, TeamAvatar, openYourMoveFolds } from "../web/team";
 import { setTeamClock } from "../web/team-asks-logic";
 import { memoryStore } from "../test/fakes";
 import { TeamEngine } from "../src/team/engine";
@@ -13,6 +13,8 @@ export { heldFixture } from "./team-held-fixture";
 export { shipReadFixture } from "./team-ship-read-fixture";
 export { taskAsksFixture } from "./team-task-asks-fixture";
 import { RETIRED_REPO_WIDE, RETIRED_SHIPPED } from "../src/team/stale-asks";
+import { RETIRED_SANDBOX_DELETED, RETIRED_SUPERSEDED } from "../src/team/relevance";
+import { collectYourMove } from "../src/team/your-move";
 import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
 import { shipLabels } from "../src/team/ask-labels";
@@ -56,6 +58,9 @@ export const TEAM_PREVIEW_SCENES = [
   "today-long-options",
   "today-auto-shipped",
   "today-chief-shipped",
+  // Housekeeping, an old question and what Team retired (fictional): folded, then open.
+  "today-cleanup",
+  "today-cleanup-open",
   "delivery-asking",
   "delivery-starting",
   "delivery-on",
@@ -95,7 +100,9 @@ export const TEAM_PREVIEW_SCENES = [
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   if (scene.startsWith("delivery-")) return renderDelivery(scene);
   // Today: Your move with every lead's waiting work, Harbormaster's included.
-  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped" || scene === "today-chief-shipped" || scene === "today-checks";
+  const cleanup = scene === "today-cleanup" || scene === "today-cleanup-open";
+  const today = scene === "today" || scene === "today-long-options" || scene === "today-auto-shipped" || scene === "today-chief-shipped" || scene === "today-checks" || cleanup;
+  openYourMoveFolds(scene === "today-cleanup-open");
   // The proposed checks' scenes, the tray's included, read the same day with Your move's rows.
   const checks = scene === "today-checks" || scene.startsWith("tray-checks");
   const moves =
@@ -304,16 +311,76 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       legacyDecisionId: "d_preview_stale",
     });
   }
+  let items = moves?.items;
+  let retiredRows: TeamState["retiredRows"] = [];
+  if (cleanup && moves) {
+    // Fictional: a Ship or let go warning (housekeeping, no due time), a
+    // question nobody answered for nine days, and three things Team retired.
+    const lead = moves.member("Web app lead");
+    const question = '"Video pipeline cleanup" hasn\'t shipped, and boat deletes its stopped sandbox in about 3 days. Ship it, or let it go?';
+    engine.createAsk({
+      memberId: lead.id,
+      threadId: lead.homeThreadId,
+      verb: "Decide",
+      ...nativeAskText({ question, context: null, shortLabel: null }),
+      options: ["Ship it", "Let it go"].map((label, i) => ({ id: String(i), ...nativeOption(question, label), tier: "confirm" })),
+      secondary: "Not now",
+      confirmLabel: "Apply this project decision",
+      legacyDecisionId: "d_preview_retention",
+    });
+    const old = engine.createAsk({
+      memberId: lead.id,
+      threadId: lead.homeThreadId,
+      verb: "Decide",
+      title: "Rename the staging bucket?",
+      unblocks: "Cleaning up the staging setup",
+      options: [
+        { id: "rename", label: "Rename it", effect: "Rename the staging bucket", tier: "contained", recommended: true },
+        { id: "keep", label: "Keep the name", effect: "Keep the staging bucket's name", tier: "contained" },
+      ],
+      recommendedBecause: "the new name matches production",
+      secondary: "Not now",
+    });
+    engine.store.put("ask", { ...old, createdAt: "2026-11-17T10:00:00.000Z" }, old.revision);
+    const gone = engine.createAsk({
+      memberId: lead.id,
+      threadId: lead.homeThreadId,
+      verb: "Decide",
+      ...nativeAskText({ question: '"Old prototype" hasn\'t shipped, and boat deletes its stopped sandbox in about 2 days. Ship it, or let it go?', context: null, shortLabel: null }),
+      options: [{ id: "0", label: "Ship it", effect: "Ship it", tier: "confirm" }],
+      secondary: "Not now",
+      legacyDecisionId: "d_preview_gone",
+    });
+    engine.retire(gone.id, gone.revision, RETIRED_SANDBOX_DELETED);
+    const replaced = engine.createAsk({
+      memberId: lead.id,
+      threadId: lead.homeThreadId,
+      verb: "Decide",
+      title: "Which pricing headline ships?",
+      unblocks: "Shipping the pricing page",
+      options: [{ id: "a", label: "Short headline", effect: "Use the short headline", tier: "contained" }],
+      secondary: "Not now",
+    });
+    engine.retire(replaced.id, replaced.revision, RETIRED_SUPERSEDED);
+    retiredRows = [
+      {
+        key: "merge:t_preview_thumbs", taskId: "t_preview_thumbs", title: "Gallery thumbnails",
+        reason: "PR #112 was merged, so this no longer needs you.", at: "2026-11-26T13:50:00.000Z",
+        since: "2026-11-20T09:00:00.000Z", threadId: "chat-t_preview_thumbs", prUrl: "https://github.com/acme/web/pull/112",
+      },
+    ];
+    items = collectYourMove({ ...moves.sources, asks: engine.store.list("ask") });
+  }
   // The Web app lead's proposed checks, waiting for the owner's words.
   const checkProposals = checks ? [CHECK_PROPOSAL] : [];
   const state =
     fixture ??
-    engine.state(false, moves?.items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null), [], checkProposals);
+    engine.state(false, items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null), [], checkProposals, retiredRows);
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
   // The Nora tile counts the same rows Today draws.
-  const count = engine.sidebar(moves?.items)!.yourMove.count;
+  const count = engine.sidebar(items)!.yourMove.count;
   const tray = scene.startsWith("tray");
   const k1Thread = replay.asks.K1?.threadId ?? "";
   const content =

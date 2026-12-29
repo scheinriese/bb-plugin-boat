@@ -122,7 +122,7 @@ test("Today draws Your move by lead, one line per row, full text in the tooltip 
   assert.match(html, /Docs lead · Docs site · 25 min ago/);
   assert.match(html, /Harbormaster · 5 min ago/);
   // The tile owns the count: no number in the heading.
-  assert.match(html, /<h2 id="team-your-move">Your move <small>newest first, by lead<\/small><\/h2>/);
+  assert.match(html, /<h2 id="team-your-move">Your move <small>most urgent first<\/small><\/h2>/);
   // A task in Your move isn't repeated under From before Team.
   assert.ok(!html.includes("From before Team"));
 });
@@ -350,7 +350,7 @@ function place(html: string, label: string) {
   return { found: at >= 0, inYourMove: at >= 0 && at < answered, group: leads.at(-1), count: html.split(`aria-label="${label}"`).length - 1 };
 }
 
-test("an answered ask keeps its place in its lead's group for its receipt, then moves to Answered today; it never counts", () => {
+test("an answered ask keeps its place for its receipt, then moves to Answered today; it never counts", () => {
   const s = yourMoveScene();
   const writer = s.engine.store
     .list("ask")
@@ -366,10 +366,11 @@ test("an answered ask keeps its place in its lead's group for its receipt, then 
   const state = s.engine.state(false, items);
   assert.ok(!state.yourMove.some((r) => r.askId === writer.id));
   assert.equal(yourMoveCount(state), items.length);
-  // Three seconds later: the receipt, in Nora's group, once.
+  // Three seconds later: the receipt, in its place at the top with the other
+  // finished work waiting for review (before any lead's group), once.
   let html = render.renderToday(state, s.now() + 3000, reply(state));
   let where = place(html, writer.title);
-  assert.deepEqual(where, { found: true, inYourMove: true, group: "Nora", count: 1 });
+  assert.deepEqual(where, { found: true, inYourMove: true, group: undefined, count: 1 });
   assert.match(html, new RegExp(`aria-label="${writer.title}"[^>]*>.*?Accepted`));
   // After the receipt's ten seconds it's under Answered today only.
   html = render.renderToday(state, s.now() + 11_000, reply(state));
@@ -378,7 +379,7 @@ test("an answered ask keeps its place in its lead's group for its receipt, then 
   assert.equal(where.count, 1);
 });
 
-test("a held send stays in its lead's group with its countdown and Cancel; it never counts", () => {
+test("a held send keeps its place with its countdown and Cancel; it never counts", () => {
   const s = yourMoveScene("13:10");
   const send = s.replay.asks.K3;
   const held = s.engine.store.get("ask", send.id);
@@ -388,7 +389,9 @@ test("a held send stays in its lead's group with its countdown and Cancel; it ne
   const html = render.renderToday(state, s.now() + 2000, reply(state));
   const where = place(html, send.title);
   assert.equal(where.inYourMove, true);
-  assert.equal(where.group, "Nora");
+  // It's due, so it keeps its place at the top, before any lead's group.
+  assert.ok(send.due, "the fixture's send is due");
+  assert.equal(where.group, undefined);
   assert.equal(where.count, 1);
   const row = html.slice(html.indexOf(`aria-label="${send.title}"`));
   assert.match(row.slice(0, row.indexOf("</article>")), /Sending in \d+ s.*class="team-link team-send-cancel"[^>]*>Cancel</);
@@ -412,4 +415,32 @@ test("Shipped automatically: Undo is the owner's tap (undoAutoShip), and Auto-sh
   assert.deepEqual(render.mutations, [{ method: "undoAutoShip", input: { entryId: "as_1" } }]);
   await render.press("Auto-ship settings");
   assert.ok(render.navigations.at(-1)?.endsWith("/projects"), render.navigations.join(", "));
+});
+
+test("Today folds Cleanup, Older and Recently retired below the rows that need you, each closed until opened", () => {
+  const s = yourMoveScene();
+  const base = s.state();
+  const now = s.now();
+  const decision = base.yourMove.find((r) => r.kind === "decision")!;
+  const merge = base.asks.find((a) => a.title === "Review and merge the checkout fix")!;
+  const state: TeamState = {
+    ...base,
+    yourMove: [
+      ...base.yourMove,
+      { ...decision, key: "decision:d_keep", decisionId: "d_keep", title: "Ship or let go: Video pipeline cleanup", housekeeping: true },
+      { ...decision, key: "decision:d_old", decisionId: "d_old", title: "Rename the staging bucket?", at: new Date(now - 9 * 86_400_000).toISOString() },
+    ],
+    asks: [
+      ...base.asks,
+      { ...merge, id: "k_retired", title: "Review and merge the footer links", state: "retired", closedReason: "PR #7 was merged, so this no longer needs you.", updatedAt: new Date(now - 3_600_000).toISOString() },
+    ],
+  };
+  const html = render.renderToday(state, now, reply(state));
+  const folds = [...html.matchAll(/<button[^>]*aria-expanded="(true|false)"[^>]*>.*?<span>([^<]+)<\/span><\/button>/g)].map((m) => [m[2], m[1]]);
+  assert.deepEqual(folds.slice(-3), [["Cleanup", "false"], ["Older", "false"], ["Recently retired", "false"]]);
+  // Folded: their rows wait behind the header, plain words with no count.
+  for (const hidden of ["Ship or let go: Video pipeline cleanup", "Rename the staging bucket?", "Review and merge the footer links"])
+    assert.ok(!html.includes(hidden), `${hidden} is folded`);
+  // What's due and ready leads, above the lead groups.
+  assert.ok(html.indexOf("team-move-first") < html.indexOf('class="team-move-lead"'));
 });
