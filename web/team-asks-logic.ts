@@ -317,6 +317,23 @@ export function foldedSummary(waiting: number, ask: Ask, rec: AskRecommendation)
 export const trayFoldKey = (threadId: string) => `boat.team.trayFolded:${threadId}`;
 /** Where a chat's tray keeps its Cleanup group's fold; folded until the owner opens it there. */
 export const trayCleanupKey = (threadId: string) => `boat.team.trayCleanupFolded:${threadId}`;
+/**
+ * The Cleanup cards Clear all would let go of: open, with no due time, and
+ * not being worked on by a Clear all already. The server checks each one
+ * again (src/team/cleanup.ts) and leaves anything else as it is.
+ */
+export function clearAllAsks(cleanup: readonly Ask[], state: Pick<TeamState, "cleanup">): Ask[] {
+  const busy = new Set(state.cleanup?.busy ?? []);
+  return cleanup.filter((a) => a.state === "open" && !a.due && !!a.legacyDecisionId && !busy.has(a.id));
+}
+/** Clear all's one confirm: "Let go of 3 old items? Their work is archived first, so nothing is lost." */
+export const clearAllQuestion = (count: number) =>
+  count === 1
+    ? "Let go of 1 old item? Its work is archived first, so nothing is lost."
+    : `Let go of ${count} old items? Their work is archived first, so nothing is lost.`;
+/** Why Clear all kept this card, for the line under it; null when it didn't. */
+export const clearAllKept = (ask: Ask, state: Pick<TeamState, "cleanup">) =>
+  state.cleanup?.kept.find((k) => k.askId === ask.id)?.reason ?? null;
 /** The stored fold, read as the tray shows it: folded unless the owner unfolded it in this chat. */
 export const trayFolded = (stored: string | null | undefined) => stored !== "0";
 

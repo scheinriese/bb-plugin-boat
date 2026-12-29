@@ -14,6 +14,8 @@ import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import type { Ask, TeamState } from "../contract-team.ts";
 import {
   askWorkDone,
+  clearAllAsks,
+  clearAllQuestion,
   confirmButtonLabel,
   askerAvatar,
   askFullText,
@@ -761,12 +763,13 @@ test("a long Cleanup group scrolls inside the tray: half the pane at most, a sti
   const pinned = html.indexOf('class="team-tray-rows team-tray-pinned"');
   const scroll = html.indexOf('class="team-tray-rows team-tray-scroll"');
   const due = html.indexOf("Ship the checkout fix tonight");
-  const heading = html.indexOf('class="team-tray-all team-tray-fold team-tray-sticky" aria-expanded="true"');
+  // The heading that sticks holds the fold and Clear all (src/team/cleanup.ts).
+  const heading = html.indexOf('class="team-tray-cleanup-head team-tray-sticky"');
   assert.ok(pinned > 0 && pinned < due && due < scroll, "the due ask renders in the pinned part, before the scrolling one");
   assert.ok(scroll < heading, "Cleanup's heading is in the scrolling part");
   assert.ok(heading < html.indexOf("Ship or let go: Prototype 1"), "and comes before its cards");
   assert.equal(once(html, "team-tray-sticky"), 1);
-  assert.match(html.slice(heading), /^class="team-tray-all team-tray-fold team-tray-sticky" aria-expanded="true" aria-controls="[^"]+">/, "a real button that says it's open");
+  assert.match(html.slice(heading), /^class="team-tray-cleanup-head team-tray-sticky"><button type="button" class="team-tray-all team-tray-fold" aria-expanded="true" aria-controls="[^"]+">/, "a real button that says it's open");
   const pinnedPart = html.slice(pinned, scroll);
   assert.doesNotMatch(pinnedPart, /Ship or let go/, "no Cleanup card is pinned");
 
@@ -792,7 +795,7 @@ test("Cleanup starts folded in the open tray, and each chat keeps its own fold",
   // Nothing stored for Cleanup: folded, only the due ask shows.
   const first = render.renderTray(state, at("09:00"), open);
   assert.equal(rows(first), 1);
-  assert.match(first, /class="team-tray-all team-tray-fold team-tray-sticky" aria-expanded="false"/);
+  assert.match(first, /class="team-tray-cleanup-head team-tray-sticky"><button type="button" class="team-tray-all team-tray-fold" aria-expanded="false"/);
   assert.match(first, /Ship the checkout fix tonight/);
   // Opened in this chat: kept open there.
   assert.equal(rows(render.renderTray(state, at("09:00"), { ...open, [trayCleanupKey("home-chief")]: "0" })), 21);
@@ -1047,4 +1050,46 @@ test("a long label shows whole on the button, the recommendation, the folded lin
     answer: { option: "approve", text: "", at: "2026-11-26T09:00:00Z", surface: "tray", provenance: "owner tap" as const, consent: null },
   } : a)) };
   assert.equal(confirmButtonLabel(confirming.asks.find((a) => a.id === ask.id)!, t.lead), outcome);
+});
+
+test("Cleanup's header has Clear all beside its fold; a card Clear all kept says why, and a running one reads Clearing…", () => {
+  let now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" });
+  // Two adopted "Ship or let go" warnings (housekeeping), and one with a due time (not in Cleanup).
+  const warning = (title: string, decision: string, due: string | null = null) => {
+    const question = `"${title}" hasn't shipped, and boat deletes its stopped sandbox in about 3 days. Ship it, or let it go?`;
+    return engine.createAsk({
+      memberId: lead.id, threadId: "home-web", verb: "Decide", title: `Ship or let go: ${title}`, unblocks: "boat deletes its stopped sandbox in about 3 days",
+      context: question, due, legacyDecisionId: decision, secondary: "Not now", confirmLabel: "Apply this project decision",
+      options: [nativeOption(question, "Ship it"), nativeOption(question, "Let it go")].map((o, i) => ({ ...o, id: String(i), tier: "confirm" as const })),
+    });
+  };
+  const kept = warning("Video pipeline cleanup", "d_1");
+  const other = warning("Old docs pass", "d_2");
+  warning("Pricing page", "d_3", "2026-11-26T12:00:00Z");
+  const base = engine.state();
+  const cleanup = trayModel(base, now.getTime())!.cleanup;
+  assert.deepEqual(cleanup.map((a) => a.id).sort(), [kept.id, other.id].sort(), "the due one isn't in Cleanup");
+  assert.deepEqual(clearAllAsks(cleanup, base).map((a) => a.id).sort(), [kept.id, other.id].sort());
+  assert.equal(clearAllQuestion(1), "Let go of 1 old item? Its work is archived first, so nothing is lost.");
+  const reason = "Not archived: the push to its archive failed. It was kept.";
+  const state: TeamState = { ...base, cleanup: { kept: [{ askId: kept.id, reason, at: "2026-11-26T09:00:00Z" }], busy: [] } };
+  // Folded: Clear all is in the header, next to the fold.
+  const folded = render.renderTray(state, now.getTime(), { "boat.team.trayFolded:home-chief": "0" });
+  assert.match(folded, /<div class="team-tray-cleanup-head team-tray-sticky"><button type="button" class="team-tray-all team-tray-fold" aria-expanded="false"[^>]*>.*?Cleanup<\/button><button type="button" class="team-tray-clear" aria-expanded="false">Clear all<\/button><\/div>/);
+  assert.ok(!folded.includes(reason), "the note waits with its card");
+  // Open: the kept card says why, under it.
+  const open = render.renderTray(state, now.getTime());
+  assert.ok(open.includes(`<p class="team-cleanup-kept" role="note">${reason}</p>`));
+  assert.equal(once(open, "team-cleanup-kept"), 1, "only the card it kept");
+  // While a Clear all runs, its button reads Clearing… and can't start another.
+  const busy = render.renderTray({ ...state, cleanup: { kept: [], busy: [kept.id, other.id] } }, now.getTime());
+  assert.match(busy, /<button type="button" class="team-tray-clear" disabled="" aria-expanded="false">Clearing…<\/button>/);
+  // No card Clear all can take: no button.
+  now = new Date("2026-11-26T09:01:00Z");
+  const none = engine.state();
+  const onlyDue = { ...none, asks: none.asks.filter((a) => a.due) };
+  assert.doesNotMatch(render.renderTray(onlyDue, now.getTime()), /team-tray-clear/);
 });

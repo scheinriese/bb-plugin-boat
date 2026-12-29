@@ -57,6 +57,9 @@ import {
   foldedSummary,
   trayFoldKey,
   trayCleanupKey,
+  clearAllAsks,
+  clearAllKept,
+  clearAllQuestion,
   housekeepingAsks,
   trayFolded,
   yourMoveAction,
@@ -81,6 +84,7 @@ import type { CheckProposalView } from "../contract-auto";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { showError } from "./ui";
+import { toast } from "sonner";
 import "./team.css";
 import "./team-asks.css";
 import { AskNoraEntry } from "./ask-nora";
@@ -992,34 +996,114 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
  * Housekeeping at the bottom of the tray, folded until the owner opens it
  * (kept per chat, like the tray's fold). Its heading sits directly in the
  * tray's scrolling part and sticks to its top or bottom edge, so the fold
- * is always on screen, however many cards it holds.
+ * and Clear all are always on screen, however many cards it holds. Clear
+ * all lets go of every card in it after one confirm (in the heading too, so
+ * it opens where the owner tapped), archiving each task's work first
+ * (src/team/cleanup.ts); Undo stays for 10 s. A card it kept says why.
  */
 function TrayCleanup({ asks, state, threadId }: { asks: Ask[]; state: TeamState; threadId: string }) {
   const [folded, setFolded] = useStoredFold(trayCleanupKey(threadId));
   const open = !folded;
   const setOpen = (value: boolean) => setFolded(!value);
   const id = useId();
+  const clear = useClearAll();
+  const clearable = clearAllAsks(asks, state);
+  const working = asks.some((a) => state.cleanup?.busy.includes(a.id));
+  const [confirming, setConfirming] = useState(false);
   return (
     <>
-      <button
-        type="button"
-        className="team-tray-all team-tray-fold team-tray-sticky"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen(!open)}
-      >
-        <Icon name="ChevronRight" className="team-move-chevron size-3.5" />
-        Cleanup
-      </button>
+      <div className="team-tray-cleanup-head team-tray-sticky">
+        <button
+          type="button"
+          className="team-tray-all team-tray-fold"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+        >
+          <Icon name="ChevronRight" className="team-move-chevron size-3.5" />
+          Cleanup
+        </button>
+        {(clearable.length > 0 || working) && (
+          <button
+            type="button"
+            className="team-tray-clear"
+            disabled={working || clear.pending || clearable.length === 0}
+            aria-expanded={confirming}
+            onClick={() => setConfirming(!confirming)}
+          >
+            {working ? "Clearing…" : "Clear all"}
+          </button>
+        )}
+        {confirming && clearable.length > 0 && (
+          <div className="team-confirm team-clear-confirm" role="group" aria-label="Clear all">
+            <p>{clearAllQuestion(clearable.length)}</p>
+            <div className="team-actions">
+              <Button
+                size="sm"
+                data-kind="primary"
+                disabled={clear.pending}
+                onClick={() => void clear.run(clearable).then(() => setConfirming(false))}
+              >
+                Let all go
+              </Button>
+              <Button size="sm" variant="outline" data-kind="secondary" disabled={clear.pending} onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
       {open && (
         <div id={id} className="team-tray-rows team-tray-cleanup">
-          {asks.map((ask) => (
-            <AskView key={ask.id} ask={ask} state={state} surface="tray" />
-          ))}
+          {asks.map((ask) => {
+            const kept = clearAllKept(ask, state);
+            return (
+              <Fragment key={ask.id}>
+                <AskView ask={ask} state={state} surface="tray" />
+                {kept && <p className="team-cleanup-kept" role="note">{kept}</p>}
+              </Fragment>
+            );
+          })}
         </div>
       )}
     </>
   );
+}
+/**
+ * Clear all's tap, after its confirm: confirmClearAll with the cards the
+ * confirm counted, then a toast with Undo for 10 s (undoClearAll keeps every
+ * card not let go yet). The owner's consent is made on the server, in the
+ * handler, never here.
+ */
+function useClearAll() {
+  const start = experimental_useRpcMutation({ contract: teamRpcContract, method: "confirmClearAll" });
+  const undo = experimental_useRpcMutation({ contract: teamRpcContract, method: "undoClearAll" });
+  return {
+    pending: start.isPending,
+    run: async (asks: readonly Ask[]) => {
+      try {
+        const result = await start.mutate({ items: asks.map((a) => ({ askId: a.id, revision: a.revision })) });
+        if (result.count === 0) {
+          toast("Nothing to let go", { duration: 3000, description: "These cards changed. Check them again." });
+          return;
+        }
+        toast(`Letting go of ${result.count} old item${result.count === 1 ? "" : "s"}`, {
+          duration: Math.max(1000, Date.parse(result.undoUntil) - Date.now()),
+          description: result.count === 1 ? "Its work is archived first." : "Their work is archived first.",
+          action: {
+            label: "Undo",
+            onClick: () =>
+              void undo
+                .mutate({ jobId: result.jobId })
+                .then(({ stopped }) => toast(stopped ? `Kept ${stopped} item${stopped === 1 ? "" : "s"}` : "Already let go", { duration: 3000 }))
+                .catch(showError),
+          },
+        });
+      } catch (error) {
+        showError(error);
+      }
+    },
+  };
 }
 /** The strip above a chat that an ask blocks. */
 export function TeamAskStrip({
