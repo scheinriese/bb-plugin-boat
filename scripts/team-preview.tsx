@@ -96,6 +96,8 @@ export const TEAM_PREVIEW_SCENES = [
   // A project's proposed checks (fictional), to read in Your move and in the tray, with the id the owner says to Nora.
   "today-checks",
   "tray-checks",
+  // Twenty "Ship or let go" warnings (fictional), opened: Cleanup scrolls inside the tray under the pinned due asks.
+  "tray-cleanup-long",
 ];
 export function renderScene(scene: string, card = false, fixture?: TeamState) {
   if (scene.startsWith("delivery-")) return renderDelivery(scene);
@@ -370,6 +372,24 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
       },
     ];
     items = collectYourMove({ ...moves.sources, asks: engine.store.list("ask") });
+  }
+  if (scene === "tray-cleanup-long") {
+    // Fictional: twenty unshipped prototypes, each with its retention warning, adopted as Team asks.
+    const lead = engine.store.list("member").find((m) => m.name === "Web app lead")!;
+    for (let i = 1; i <= 20; i++) {
+      const question = `"Prototype ${i}" hasn't shipped, and boat deletes its stopped sandbox in about ${1 + (i % 5)} days. Ship it, or let it go?`;
+      engine.createAsk({
+        memberId: lead.id,
+        threadId: lead.homeThreadId,
+        verb: "Decide",
+        ...nativeAskText({ question, context: null, shortLabel: null }),
+        options: ["Ship it", "Let it go"].map((label, n) => ({ id: String(n), ...nativeOption(question, label), tier: "confirm" })),
+        secondary: "Not now",
+        confirmLabel: "Apply this project decision",
+        legacyDecisionId: `d_preview_retention_${i}`,
+      });
+    }
+    items = collectYourMove({ members: engine.store.list("member"), asks: engine.store.list("ask"), assignments: engine.store.list("assignment") });
   }
   // The Web app lead's proposed checks, waiting for the owner's words.
   const checkProposals = checks ? [CHECK_PROPOSAL] : [];
