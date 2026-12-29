@@ -80,6 +80,14 @@ What limits it today:
   in the sandbox when you confirmed, or, for a standing grant, the one the
   task's latest approving review recorded.
 - **Wasn't me? Pause and revoke** stops unused grants.
+- An ask Team retires because it no longer needs you (its pull request
+  merged or closed, its task shipped or closed, its sandbox deleted, a newer
+  ask replaced it, or its grant expired; docs/team/SPEC.md §5.10) fails
+  closed: retiring never answers, approves, ships, merges or lets go of
+  anything and creates or uses no grant. Its answer stays empty, its confirm
+  token is deleted, any grant it had is revoked, and every later tap,
+  confirm or grant use on it is refused. A GitHub lookup that fails retires
+  nothing.
 
 What's still open: your own **Ship** and **Merge** forms (the overview's,
 Today's Ship and merge rows, which use the same handlers, and the task
@@ -525,7 +533,13 @@ rights of the user who runs bb. In particular, it uses:
   starts.
 - **Your `gh` login** on the bb machine, read-only: `gh auth status` for the
   setup check, a project's rules file and, if you configure one, your own
-  evidence uploader script.
+  evidence uploader script. With Team on, it also reads whether the pull
+  requests that waiting asks name are open, merged or closed: one read-only
+  GraphQL query (`gh api graphql`) for up to 20 at a time, built only from
+  each pull request link's owner, repo and number (a link that isn't a plain
+  `https://github.com/<owner>/<repo>/pull/<n>` is never sent), at most once
+  every 2 minutes per pull request, in the background. Answers are kept in
+  memory only.
 - **git** in your local bb project folders: it reads remotes and branches,
   asks GitHub for a branch's latest commit (`git ls-remote`, and `git fetch`
   of that one branch when the checkout is behind) with your git credentials,

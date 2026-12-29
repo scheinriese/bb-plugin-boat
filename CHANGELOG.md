@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **Asks that no longer need you leave by themselves, and the most urgent
+  come first.** The tray and Today's Your move kept cards that nothing was
+  waiting on any more: a "Merge PR #112" decision whose pull request had
+  merged on GitHub, a Review ask for a closed pull request, a "Ship or let
+  go" warning for a sandbox boat had already deleted, an older ship ask
+  raised again with a due time. Each time the tray or Today renders, and on
+  every monitor sweep, Team now checks every waiting ask and adopted
+  Harbormaster decision and retires it, with a plain reason on its card,
+  when its pull request merged or was closed, its task shipped, was
+  cancelled or was closed, its sandbox was deleted (Ship or let go), a
+  newer ask about exactly the same work replaced it, or its grant expired.
+  Pull requests are read through `gh` in one read-only query for up to 20,
+  in the background, at most once every 2 minutes each; a lookup that fails
+  keeps the card. A ready pull request task from before Team, with no ask,
+  loses its Merge row the same way. Retiring fails closed: it never
+  answers, approves, ships, merges or lets go of anything, uses or creates
+  no grant, and a retired ask (the new `retired` state) can never be
+  approved afterwards; an adopted decision is withdrawn with it,
+  unanswered, and the task stays as it was. Today lists the last 7 days'
+  retirements in a folded **Recently retired** group. Order, in the tray and
+  in Your move: what's due, soonest first, with reviewed work ready to ship
+  or merge; then decisions, by lead; then housekeeping (Ship or let go) in a
+  folded **Cleanup** group. Anything waiting over 7 days with no due time
+  goes to a folded **Older** group; a due one stays on top. The compact tray
+  shows every due ask, never leaving one for Show all. A downgrade to 0.3.0
+  can't read a retired ask: it's left out, with a note in Problems that an
+  ask could not be shown.
+
 - **A second repo the task didn't touch no longer stops a ship.** Ships
   refused when any checkout in the task's sandbox had a newer base than the
   review or the owner's OK saw, even a second repo the task never changed

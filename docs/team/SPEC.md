@@ -795,8 +795,8 @@ same record.
 | `chiefRecommends` | The chief's recommendation (`team_recommend`) on an ask whose asker recommended nothing, such as one raised before every ask had to: the card shows it instead, as the chief's. It never answers the ask |
 | `secondary` | The verb's secondary action (below) |
 | `scope` | Approvals only: action class, targets, members (one by default), expiry, uses |
-| `state` | `open`; `confirming` (Confirm tier: an option was chosen and the confirm step is open); `verifying` (Do asks: the user did it and Team is checking the effect); `answered`; `expired`; `withdrawn`; `superseded` |
-| `closedReason` | Why Team closed it itself, in plain words its card shows (a retired approval, §5.10); otherwise none and the card says "This ask was replaced." |
+| `state` | `open`; `confirming` (Confirm tier: an option was chosen and the confirm step is open); `verifying` (Do asks: the user did it and Team is checking the effect); `answered`; `expired`; `withdrawn`; `superseded`; `retired` (Team closed it because it no longer needs the owner, §5.10: never answered, never approved, and nothing done for it) |
+| `closedReason` | Why Team closed it itself, in plain words its card shows (a retired ask, §5.10); never an id. Otherwise none and the card says "This ask was replaced." (a retired one without a reason: "This no longer needs you.") |
 | `answer` | Choice, optional text, time, surface, **provenance** (`owner tap` from bb's UI handler, `typed reply`, or `owner words` from the owner's own message in the chief's chat, §5.13; `unverified tap` only on older answers not provably from the app), and the **consent** record that made it take effect (§5.11) |
 | `after` | What the answer can still do: `undoUntil` (only for reversible effects), `revocable` (grant uses left), `heldUntil` (a send held before it goes out), `ranAt` (when the effect happened) |
 | `revision` | Compare-and-swap counter |
@@ -900,17 +900,35 @@ public status for every open task each time.
   (`legacyDecisionId`) is that ask, whatever its state. A task with a live
   Team ask, or named by an open decision, is that ask or decision. Each task
   gives at most one row: Ship or Merge when it's ready, else its problem.
-- **Order.** Grouped by lead: the chief's group first (her own asks, the
-  specialists' and Harbormaster's setup sign-ins), then each project lead's,
-  by name; newest first inside a group. A specialist's ask sits with the
-  project lead that asked for the work. The tray keeps the urgency order
-  above.
+- **Order: most urgent first.** The same three tiers in the tray and in
+  Today:
+  1. What's due, soonest first (overdue at the top), at any age; then
+     reviewed work ready to ship or merge (a ship ask, a Review ask for a
+     pull request, a Ship or Merge row), newest first. Today shows these
+     above the lead groups.
+  2. Decisions and everything else, grouped by lead: the chief's group
+     first (her own asks, the specialists' and Harbormaster's setup
+     sign-ins), then each project lead's, by name; newest first inside a
+     group. A specialist's ask sits with the project lead that asked for
+     the work.
+  3. Housekeeping: "Ship or let go" of unshipped work before boat deletes
+     a stopped sandbox (a retention warning, adopted or not). It waits in a
+     folded **Cleanup** group: below the rows in Today, below Show all in
+     the tray (folded per chat, like the tray itself). It still counts.
+
+  Whatever has waited over 7 days with no due time goes to a folded
+  **Older** group in Today, newest first, and last in the tray; a due one
+  stays on top. Asks Team retired in the last 7 days (§5.10) list in a
+  folded **Recently retired** group, each with its reason and Open; they
+  don't count and have no answer buttons. The group headers are those
+  plain words, with no count (the tile owns the count). Within a tray tier
+  the urgency order below applies.
 - **Rows.** The asker's face, a one-line title (cut with an ellipsis; the
   full text is in the tooltip and the row's accessible name), then "asker ·
   project · age". The group heading folds its rows; it has no count, because
-  the tile owns the count. An ask just answered keeps its place in its lead's
-  group for its 10 s receipt, and a held send stays there with its countdown
-  and Cancel; neither counts, and both then move to Answered today.
+  the tile owns the count. An ask just answered keeps its place for its
+  10 s receipt, and a held send stays there with its countdown and Cancel;
+  neither counts, and both then move to Answered today.
 - **Buttons never cover the title.** A row is a grid laid out by the Your
   move column's own width (a container query), not the window's: beside the
   rail on a laptop the column is only about 260–450 px wide. Below 520 px
@@ -1095,8 +1113,13 @@ whole tree.
   Once it's sent, the row reads "sent 13:11 · can't be unsent".
 - **Next ask.** One layout everywhere: "Next: <the next ask's title>",
   with at most "then 1 more" and never a remaining count.
-  - The order: overdue first, then soonest due, Confirm before Contained at
-    the same due time, then oldest.
+  - The order: the tiers of Your move's order (§5.9 above: due, then ready
+    work, then decisions; housekeeping in Cleanup), and within a tier
+    overdue first, then soonest due, an ask waiting over 7 days with no due
+    time after the fresher ones, Confirm before Contained, then oldest.
+  - The compact tray shows the first 3 rows and "Show all · N more", but
+    never leaves a due ask for Show all: every due ask shows (one put off
+    with Not now waits its turn).
   - In the blocked thread, the strip collapses to the receipt and goes away
     once the thread resumes.
 - **Stale taps.** A tap with an old revision, or on an ask that isn't open,
@@ -1275,7 +1298,7 @@ lead's chat.
 prepares (after the lead sync, so an ask that can move to a new lead moves
 first), and again before a ship confirm reads its facts, a scoped ask that
 waits on the owner (open, confirming, verifying, or answered with an older
-grant to confirm again) closes as `superseded` with a plain `closedReason`
+grant to confirm again) closes as `retired` with a plain `closedReason`
 when:
 
 - it's a `ship` scope with a target that isn't a Harbormaster task (an
@@ -1300,6 +1323,57 @@ when:
 A pull request's Review ask already closes when its task is done; once the
 task merged, its card says "This pull request already merged, so there's
 nothing left to review."
+
+**Asks that no longer need the owner retire** (`src/team/relevance.ts`).
+Each time Team prepares (every render of the tray or Today, and every
+monitor sweep, which follows task, pull request and sandbox events), every
+ask and adopted Harbormaster decision that waits on the owner (open,
+confirming or verifying, and not held) is checked against what
+Harbormaster recorded and what GitHub says. It closes as `retired`, with
+the reason its card shows, when:
+
+- its pull request merged or was closed: "PR #112 was merged, so this no
+  longer needs you." / "PR #112 was closed without merging, …". Harbormaster's
+  own merge counts at once; otherwise GitHub is read through `gh`: one
+  read-only GraphQL query for up to 20 pull requests, in the background,
+  at most once every 2 minutes per pull request. Its last answer is cached
+  in memory, and a lookup that fails (or one not answered yet) keeps the
+  card. An adopted decision names its pull request by link, or by "PR #n"
+  where a task's pull request or the project's only repo says which (a
+  legacy "Merge PR #112" decision the lead never resolved retires this
+  way). A ready pull request task with no ask (ready before Team) has its
+  Merge row retired the same way; the row, its reason and the readiness it
+  belonged to are kept in Team's settings (`retiredRows`, at most 500,
+  pruned after 7 days), and a new readiness brings it back;
+- its task shipped, was cancelled or was closed (an adopted decision whose
+  every task is closed; "shipped" for ship and Ship or let go decisions):
+  "This work already shipped, …", "This task was cancelled, …", "This task
+  was closed, so this no longer needs you." A Team merge ask whose task
+  was closed retires likewise;
+- its sandbox is gone (Ship or let go): "Its sandbox was deleted, so
+  there's nothing left to ship or let go." Only a recorded deletion
+  counts: Harbormaster deleted it itself, or the hourly retention check saw
+  it missing from its provider's list and the provider answered for it with
+  a real "not found" (`sandbox-gone` in the task's history). A list or
+  lookup that fails decides nothing;
+- a newer open ask replaces it: same kind of question about exactly the
+  same tasks and pull requests, from the same chat, both adopted or both
+  Team's own, and both open (one mid-confirm waits: a cancelled confirm is
+  open again, and replaces the older then): "A newer ask about the same
+  work replaced this one." The
+  ledger's `retired` event names the newer ask (`supersededBy`); the card
+  never shows an id;
+- its grant expired (the rules above).
+
+**Retiring fails closed.** It only closes the question: it never presses an
+owner action, answers, approves, ships, merges or lets go of anything,
+discards no work, and uses or creates no grant. A retired ask's answer stays
+empty (not approved), any confirm token is deleted, any active grant is
+revoked with its uses left, and every later tap, confirm, reconfirm or
+grant use is refused like any closed ask's ("This no longer needs you." or
+its reason). An adopted decision is withdrawn with it, unanswered, and its
+task's history says why (`decision-withdrawn`, with the cause). The task
+itself is left as it was.
 
 It leaves Your move, the tray and the strip; its confirm never opens, so
 `readShipWork` never runs for it. Retiring only narrows: a grant of the ask
@@ -3148,8 +3222,8 @@ what it must offer.
 | Screen | Must show | Must offer | States |
 | --- | --- | --- | --- |
 | **Sidebar, top to bottom** | One large **Nora tile** (the chief) carrying the one needs-you count; compact member rows; then project sections, each with a small project icon, its lead (the orchestrator) and its task threads nested as today. Members' work for a project sits in that project's section, and the member row says "in <project>". One amber marker per ask, on the blocked thread's row (§5.9) | Open each; drag member rows to reorder; collapse the Team block; every native row behaviour (§11.3) | Team off (no block); no members (first run); Workbench absent (native fallback, §11.2); many members (>8: scroll or collapse) |
-| **Team page (full screen)** | Replaces Harbormaster's Cloud agents page. Tabs: **Today** ("Your move": everything waiting on you, grouped by lead and newest first, with Ship, Merge, answer and Open in place (§5.9); then Answered today with receipts, then problems), **Board** (by flow: Queued, Running, Waiting, Needs you, Done today; or by project). Finished work waiting for your review sits in **Needs you** and moves to **Done today** only after it's merged or accepted. A paused (stopped-early) assignment sits in Needs you while its ask is open. Also **Sandboxes**, **Usage** and **Projects**. Answered today is ordered newest first | Answer asks in Today; switch the Board grouping; open the detail panel (with ask buttons); Pause and revoke from a receipt; Cancel a held send | Nothing waiting ("You're clear"); **overdue asks** (first, marked overdue); a Confirm ask mid-confirmation; a held send counting down; **≥20 asks** (grouped by due day, with the first 20 shown and "Show all") |
-| **Nora's ask tray** (in Nora's chat, above the composer) | Folded by default to one line, "3 things could use you · Nora recommends: …" (two lines at most for a long recommendation, ending in an ellipsis, the whole line its tooltip), kept per chat. Open: every open ask whose work isn't done yet: member, title, unblocks, due; the recommended option as the primary button with "Recommended: … because …"; a lock on actions that need the confirm step | Unfold or fold (the whole line); answer with buttons that say their outcome in full, then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); folded (one line; the dot amber only when something is overdue); one; many (the first 3, then "Show all · N more" to Today); **overdue** (first); a held send's pill; on a phone, three open cards scroll inside the tray so the composer stays on screen |
+| **Team page (full screen)** | Replaces Harbormaster's Cloud agents page. Tabs: **Today** ("Your move": everything waiting on you, most urgent first (due, then ready work, then decisions by lead, newest first; then folded Cleanup, Older and Recently retired), with Ship, Merge, answer and Open in place (§5.9); then Answered today with receipts, then problems), **Board** (by flow: Queued, Running, Waiting, Needs you, Done today; or by project). Finished work waiting for your review sits in **Needs you** and moves to **Done today** only after it's merged or accepted. A paused (stopped-early) assignment sits in Needs you while its ask is open. Also **Sandboxes**, **Usage** and **Projects**. Answered today is ordered newest first | Answer asks in Today; switch the Board grouping; open the detail panel (with ask buttons); Pause and revoke from a receipt; Cancel a held send | Nothing waiting ("You're clear"); **overdue asks** (first, marked overdue); a Confirm ask mid-confirmation; a held send counting down; **≥20 asks** (grouped by due day, with the first 20 shown and "Show all") |
+| **Nora's ask tray** (in Nora's chat, above the composer) | Folded by default to one line, "3 things could use you · Nora recommends: …" (two lines at most for a long recommendation, ending in an ellipsis, the whole line its tooltip), kept per chat. Open: every open ask whose work isn't done yet: member, title, unblocks, due; the recommended option as the primary button with "Recommended: … because …"; a lock on actions that need the confirm step | Unfold or fold (the whole line); answer with buttons that say their outcome in full, then the confirm step inline or in the confirm view, by the §5.9 rule; Next ask; open the blocked thread; Cancel a held send | Empty (hidden); folded (one line; the dot amber only when something is overdue); one; many (the first 3, then "Show all · N more" to Today; every due ask shows, however many); **overdue** (first); housekeeping in a folded "Cleanup" under the rows; a held send's pill; on a phone, three open cards scroll inside the tray so the composer stays on screen |
 | **Composer strip** (the blocked thread) | The asks that block this thread | Answer; confirm step for short Confirm scopes; receipt with Undo or Pause and revoke; Cancel a held send | Open; overdue; confirming; held send ("Sending in 18 s · Cancel"); answered (receipt); stale ("Already answered…") |
 | **Ask Nora** (default ⌘⇧J, rebindable) | A one-line ask to Nora from anywhere, and the full list of waiting asks in the §5.9 order. mod+J stays bb's `panel.toggle` (`bb settings keyboard list`) | Send to Nora; answer any ask; jump to its thread | No asks; overdue first; ≥20 asks (searchable list); a Confirm ask (Approve… or Merge…, then the confirm step by the §5.9 rule) |
 | **Board detail panel** | The assignment or ask: brief, done-when, "<member>'s plan" (self-reported), measured activity (quiet, or stalled in slate), budget with projection (amber when projected over), evidence, files; the one copyable id handle (§10.4) | Answer its ask: the options first. Only after a Confirm option is chosen does the confirm step appear, with the button that restates the action ("Merge PR #128 into main") and Cancel (§5.9); continue, reassign or cancel | Each status (§4.1); needs attention (amber); stalled · nudged (slate); paused (stopped early) |
