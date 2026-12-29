@@ -15,7 +15,10 @@
   newer ask about exactly the same work replaced it, or its grant expired.
   Pull requests are read through `gh` in one read-only query for up to 20,
   in the background, at most once every 2 minutes each; a lookup that fails
-  keeps the card. A ready pull request task from before Team, with no ask,
+  keeps the card. One closed without merging is checked again, at most
+  every 15 minutes for 30 days: reopened, its task comes back (a fresh
+  Review ask or its Merge row), while the retired card stays retired. A
+  newer ask replaces an older one only in the same chat. A ready pull request task from before Team, with no ask,
   loses its Merge row the same way. Retiring fails closed: it never
   answers, approves, ships, merges or lets go of anything, uses or creates
   no grant, and a retired ask (the new `retired` state) can never be

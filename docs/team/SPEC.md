@@ -1344,7 +1344,15 @@ the reason its card shows, when:
   way). A ready pull request task with no ask (ready before Team) has its
   Merge row retired the same way; the row, its reason and the readiness it
   belonged to are kept in Team's settings (`retiredRows`, at most 500,
-  pruned after 7 days), and a new readiness brings it back;
+  pruned after 7 days), and a new readiness brings it back. A pull
+  request retired as closed (not merged) may reopen: Team keeps asking
+  GitHub about it in the same batched lookup, at most once every 15
+  minutes, for 30 days after it retired it (team setting `reopenWatch`),
+  then stops. If GitHub says it's open again, its task needs the owner
+  again: a retired Merge row leaves `retiredRows` and shows again, and a
+  retired ask no longer hides its task, so the mirror raises a fresh
+  Review ask and Your move shows the task. The retired ask itself stays
+  retired, unanswered and refused like any closed ask;
 - its task shipped, was cancelled or was closed (an adopted decision whose
   every task is closed; "shipped" for ship and Ship or let go decisions):
   "This work already shipped, …", "This task was cancelled, …", "This task
@@ -1357,9 +1365,11 @@ the reason its card shows, when:
   a real "not found" (`sandbox-gone` in the task's history). A list or
   lookup that fails decides nothing;
 - a newer open ask replaces it: same kind of question about exactly the
-  same tasks and pull requests, from the same chat, both adopted or both
+  same tasks and pull requests, from the same chat (the ask's own chat;
+  for an adopted decision, its orchestrator's), both adopted or both
   Team's own, and both open (one mid-confirm waits: a cancelled confirm is
-  open again, and replaces the older then): "A newer ask about the same
+  open again, and replaces the older then). An ask whose chat isn't known
+  never replaces another or is replaced: "A newer ask about the same
   work replaced this one." The
   ledger's `retired` event names the newer ask (`supersededBy`); the card
   never shows an id;

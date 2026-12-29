@@ -119,6 +119,8 @@ export interface YourMoveSources {
   finishedAsks?: readonly string[];
   /** Task rows Harbormaster retired (src/team/relevance.ts): no row while the task is as it was then. */
   retiredRows?: readonly { taskId: string; since: string }[];
+  /** Retired asks whose closed pull request reopened since: they no longer hide their task (relevance.ts reopenedAsks). */
+  reopenedAsks?: readonly string[];
 }
 
 const LIVE = new Set<Ask["state"]>(["open", "confirming", "verifying"]);
@@ -321,7 +323,8 @@ export function collectYourMove(sources: YourMoveSources): YourMoveItem[] {
     ]),
   ]);
   // Retired since the task was ready: the same question, which no longer needs the owner.
-  const retired = sources.asks.filter((a) => a.state === "retired");
+  const reopened = new Set(sources.reopenedAsks ?? []);
+  const retired = sources.asks.filter((a) => a.state === "retired" && !reopened.has(a.id));
   const retiredSince = (task: YourMoveTask) =>
     retired.some((a) => (askTasks(a).includes(task.id) || a.taskId === task.id) && a.createdAt >= task.at) ||
     (sources.retiredRows ?? []).some((row) => row.taskId === task.id && row.since === task.at);

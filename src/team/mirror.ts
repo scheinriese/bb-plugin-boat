@@ -12,7 +12,7 @@ import type { Runtime } from "../runtime.ts";
 import type { TeamEngine } from "./engine.ts";
 import { deliveringDecision } from "../decision-answers.ts";
 import { deliveryOf, RETIRED_MERGED } from "./stale-asks.ts";
-import { RETIRED_TASK_CANCELLED, RETIRED_TASK_CLOSED } from "./relevance.ts";
+import { reopenedAsks, RETIRED_TASK_CANCELLED, RETIRED_TASK_CLOSED } from "./relevance.ts";
 
 /** A Review ask's Merge button, as its outcome: "Merge PR #12 into main". */
 export function mergeLabel(prUrl: string | null, baseBranch: string | null) {
@@ -205,6 +205,9 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
     // A pull request task's Review asks. A ship ask may name its task too, but
     // it never stands in for the Review ask.
     const asksByTask = new Map<string, Ask[]>();
+    // Retired for a closed pull request that was reopened since: it no longer
+    // stands for its task, so a fresh Review ask can be raised (it stays retired).
+    const reopened = reopenedAsks(engine);
     for (const ask of asks)
       if (isMergeAsk(ask)) {
         const group = asksByTask.get(ask.taskId) ?? [];
@@ -309,6 +312,8 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
         task.finishedAt,
         task.unshipped,
         memberFor(task.orchestratorThreadId, task.boatProject).id,
+        // A retired Review ask whose pull request reopened: sync once more, to raise a fresh one.
+        (asksByTask.get(task.id) ?? []).flatMap((a) => (reopened.has(a.id) ? [a.id] : [])),
       ]);
       if (versions.get(task.id) === version) continue;
       guard("cloud task", task.id, () => {
@@ -465,7 +470,7 @@ export function createTeamMirror(runtime: Runtime, engine: TeamEngine) {
             !previous.some(
               (a) =>
                 ["open", "confirming", "verifying"].includes(a.state) ||
-                a.createdAt >= task.readyAt!,
+                (a.createdAt >= task.readyAt! && !reopened.has(a.id)),
             )
           ) {
             const ask = engine.createAsk({

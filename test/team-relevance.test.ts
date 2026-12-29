@@ -23,6 +23,8 @@ import {
   RETIRED_TASK_CANCELLED,
   RETIRED_TASK_CLOSED,
   RETIRED_TASK_SHIPPED,
+  REOPEN_RECHECK_MS,
+  REOPEN_WATCH_MS,
   retiredPullRequests,
 } from "../src/team/relevance.ts";
 import type { PullRequestState } from "../src/github.ts";
@@ -377,7 +379,7 @@ test("only an open ask replaces an open ask about exactly the same work, from th
   const ask = (id: string, state: Ask["state"], heldUntil: string | null = null) =>
     ({ id, state, legacyDecisionId: null, after: { ranAt: null, revocable: false, heldUntil, undoUntil: null, failure: null } }) as unknown as Ask;
   const subject = (tasks: string[]) => ({ kind: "Approve:ship", tasks, prs: [], retention: false });
-  const entry = (a: Ask, at: string, tasks = ["t_1"], thread: string | null = null) => ({ ask: a, subject: subject(tasks), at, thread });
+  const entry = (a: Ask, at: string, tasks = ["t_1"], thread: string | null = "home-web") => ({ ask: a, subject: subject(tasks), at, thread });
   const older = entry(ask("k_old", "open"), "2026-11-26T09:00:00Z");
   assert.deepEqual([...supersededAsks([older, entry(ask("k_new", "open"), "2026-11-26T10:00:00Z")])], [["k_old", "k_new"]]);
   // A newer one mid-confirm waits: cancelled, it's open again and replaces the older then.
@@ -389,4 +391,107 @@ test("only an open ask replaces an open ask about exactly the same work, from th
   assert.equal(supersededAsks([older, entry(ask("k_new", "open"), "2026-11-26T10:00:00Z", ["t_1", "t_2"])]).size, 0);
   assert.equal(supersededAsks([older, entry(ask("k_new", "open"), "2026-11-26T10:00:00Z", ["t_1"], "home-docs")]).size, 0);
   assert.equal(supersededAsks([older, entry(ask("k_new", "open"), "2026-11-26T09:00:00Z")]).size, 0);
+  // A chat that isn't known (on either side) never replaces, nor is replaced.
+  const unknown = (id: string, at: string) => entry(ask(id, "open"), at, ["t_1"], null);
+  assert.equal(supersededAsks([unknown("k_old", "2026-11-26T09:00:00Z"), unknown("k_new", "2026-11-26T10:00:00Z")]).size, 0);
+  assert.equal(supersededAsks([older, unknown("k_new", "2026-11-26T10:00:00Z")]).size, 0);
+  assert.equal(supersededAsks([unknown("k_old", "2026-11-26T09:00:00Z"), entry(ask("k_new", "open"), "2026-11-26T10:00:00Z")]).size, 0);
+});
+
+test("asks in different chats about the same work are both kept; in the same chat the newer replaces the older (createRelevance.pass)", async (t) => {
+  const e = await setup(t);
+  await insertShipTask(e.env, "t_06", "home-web", "Ship to Video pipeline master");
+  const ship = (threadId: string, title: string) =>
+    e.engine.createAsk({
+      memberId: e.lead.id, threadId, verb: "Approve", title, unblocks: "Shipping the video pipeline", secondary: "Deny",
+      options: [{ id: "approve", label: "Approve", effect: "Push to master. It can't be undone.", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
+      scope: { actionClass: SHIP_ACTION, targets: ["t_06"], members: [e.lead.id], uses: 1, expiresAt: later() },
+      confirmLabel: "Ship to master",
+    });
+  const inLead = ship("home-web", "Ship the video pipeline");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const inTask = ship("chat-t_06", "Ship the video pipeline from its chat");
+  // Same verb, same task, two chats: neither replaces the other.
+  assert.deepEqual(e.team.relevance.pass(), []);
+  assert.deepEqual([e.engine.store.get("ask", inLead.id).state, e.engine.store.get("ask", inTask.id).state], ["open", "open"]);
+  // A newer one in the lead's chat replaces the older one there; the task chat's stays.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const again = ship("home-web", "Ship the video pipeline tonight");
+  assert.deepEqual(e.team.relevance.pass().map((a) => [a.id, a.state, a.closedReason]), [[inLead.id, "retired", RETIRED_SUPERSEDED]]);
+  assert.equal(e.retiredEvents(inLead.id)[0]?.supersededBy, again.id);
+  assert.deepEqual([e.engine.store.get("ask", inTask.id).state, e.engine.store.get("ask", again.id).state], ["open", "open"]);
+  e.nothingGranted();
+});
+
+test("a pull request reopened after its Review ask retired as closed raises a fresh ask; the old one stays retired and refuses", async (t) => {
+  const e = await setup(t);
+  await e.prTask("t_re", 30, "Search filters");
+  const url = "https://github.com/acme/web/pull/30";
+  e.github.states.set(url, "CLOSED");
+  let shown = await e.shown();
+  const old = shown.state.asks.find((a) => a.taskId === "t_re" && a.verb === "Review")!;
+  assert.deepEqual([old.state, old.closedReason], ["retired", "PR #30 was closed without merging, so this no longer needs you."]);
+  assert.ok(!shown.yourMove.includes(old.id) && !shown.rows.includes("merge:t_re"));
+  // Reopened on GitHub. Within REOPEN_RECHECK_MS nobody asks again: still nothing shows.
+  e.github.states.set(url, "OPEN");
+  const asked = () => e.github.calls.filter((call) => call.includes(url)).length;
+  const before = asked();
+  e.advance(t, RECHECK_MS + 1_000);
+  shown = await e.shown();
+  assert.equal(asked(), before, "a closed one is asked about less often");
+  assert.ok(!shown.state.asks.some((a) => a.taskId === "t_re" && a.state === "open"));
+  // Past the interval: GitHub says open, and the task needs the owner again.
+  e.advance(t, REOPEN_RECHECK_MS + 1_000);
+  shown = await e.shown();
+  assert.equal(asked(), before + 1, "in the same batched lookup");
+  const fresh = shown.state.asks.find((a) => a.taskId === "t_re" && a.verb === "Review" && a.state === "open")!;
+  assert.ok(fresh && fresh.id !== old.id, "a fresh Review ask");
+  assert.ok(shown.yourMove.includes(fresh.id));
+  // The retired one stays retired: no answer, no confirm, nothing approved.
+  const retired = e.engine.store.get("ask", old.id);
+  assert.deepEqual([retired.state, retired.answer], ["retired", null]);
+  const tapped = await e.rpc<{ ask: Ask; message: string }>("answerAsk", { askId: old.id, revision: retired.revision, option: retired.options[0].id, surface: "tray" });
+  assert.equal(tapped.ask.state, "retired");
+  await assert.rejects(e.rpc("openAskConfirm", { askId: old.id, revision: retired.revision }));
+  await assert.rejects(e.rpc("confirmAsk", { askId: old.id, revision: retired.revision, confirmToken: "x".repeat(32) }));
+  assert.deepEqual([e.engine.store.get("ask", old.id).state, e.engine.store.get("ask", old.id).answer], ["retired", null]);
+  // Watching it stops once it reopened; one fresh ask, not one per render.
+  const lookups = asked();
+  e.advance(t, REOPEN_RECHECK_MS * 2);
+  shown = await e.shown();
+  assert.equal(shown.state.asks.filter((a) => a.taskId === "t_re" && a.state === "open").length, 1);
+  assert.ok(asked() <= lookups + 1, "only the fresh ask's own check");
+  e.nothingGranted();
+});
+
+test("a Merge row retired as closed comes back when its pull request reopens; watching stops after 30 days", async (t) => {
+  const e = await setup(t);
+  // Ready before Team was on: no ask, only Your move's Merge row.
+  const enabledAt = e.engine.store.setting<string>("enabledAt", "");
+  const readyAt = new Date(Date.parse(enabledAt) - DAY).toISOString();
+  for (const [id, n] of [["t_row", 31], ["t_late", 32]] as const) {
+    await e.prTask(id, n, `Task ${n}`);
+    e.env.store.update(id, { readyAt });
+  }
+  e.github.states.set("https://github.com/acme/web/pull/31", "CLOSED");
+  e.github.states.set("https://github.com/acme/web/pull/32", "CLOSED");
+  let shown = await e.shown();
+  assert.ok(!shown.rows.includes("merge:t_row") && !shown.rows.includes("merge:t_late"));
+  assert.deepEqual(shown.state.retiredRows.map((r) => r.key).sort(), ["merge:t_late", "merge:t_row"]);
+  // #31 reopens: after the interval its row is back, and it leaves Recently retired.
+  e.github.states.set("https://github.com/acme/web/pull/31", "OPEN");
+  e.advance(t, REOPEN_RECHECK_MS + 1_000);
+  shown = await e.shown();
+  assert.ok(shown.rows.includes("merge:t_row"));
+  assert.deepEqual(shown.state.retiredRows.map((r) => r.key), ["merge:t_late"]);
+  // #32 stays closed for a month: then Team stops asking about it.
+  const late = () => e.github.calls.filter((call) => call.includes("https://github.com/acme/web/pull/32")).length;
+  e.advance(t, REOPEN_WATCH_MS + 1_000);
+  await e.shown();
+  const stopped = late();
+  e.github.states.set("https://github.com/acme/web/pull/32", "OPEN");
+  e.advance(t, REOPEN_WATCH_MS + REOPEN_RECHECK_MS * 3);
+  shown = await e.shown();
+  assert.equal(late(), stopped, "no more lookups after 30 days");
+  assert.ok(!shown.rows.includes("merge:t_late"));
 });

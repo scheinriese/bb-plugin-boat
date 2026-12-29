@@ -22,6 +22,7 @@ import {
 import { autoProjectFor } from "../auto-ship.ts";
 import { checkProposalViews } from "../check-proposals.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
+import { reopenedAsks } from "./relevance.ts";
 
 /** How long an automatic ship stays in Your move (with Undo) or a failed one waits there. */
 export const AUTO_SHIP_SHOWN_MS = 24 * 60 * 60_000;
@@ -165,6 +166,7 @@ export function readYourMoveSources(
     projects: service.store.orchestrators(),
     autoShips: readAutoShips(runtime),
     retiredRows: engine.store.setting<{ taskId: string; since: string }[]>("retiredRows", []),
+    reopenedAsks: [...reopenedAsks(engine)],
     checkProposals: checkProposalViews(runtime).map((proposal) => ({ id: proposal.id, projectId: proposal.projectId, projectName: proposal.projectName, names: proposal.checks.map((check) => check.name), at: proposal.at })),
   };
 }

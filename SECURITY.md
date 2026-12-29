@@ -86,8 +86,9 @@ What limits it today:
   closed: retiring never answers, approves, ships, merges or lets go of
   anything and creates or uses no grant. Its answer stays empty, its confirm
   token is deleted, any grant it had is revoked, and every later tap,
-  confirm or grant use on it is refused. A GitHub lookup that fails retires
-  nothing.
+  confirm or grant use on it is refused, also when its pull request is
+  reopened (Team raises a fresh ask instead). A GitHub lookup that fails
+  retires nothing.
 
 What's still open: your own **Ship** and **Merge** forms (the overview's,
 Today's Ship and merge rows, which use the same handlers, and the task
@@ -538,8 +539,9 @@ rights of the user who runs bb. In particular, it uses:
   GraphQL query (`gh api graphql`) for up to 20 at a time, built only from
   each pull request link's owner, repo and number (a link that isn't a plain
   `https://github.com/<owner>/<repo>/pull/<n>` is never sent), at most once
-  every 2 minutes per pull request, in the background. Answers are kept in
-  memory only.
+  every 2 minutes per pull request, in the background; one Team retired
+  because it was closed, at most once every 15 minutes for 30 days (to see
+  whether it was reopened). Answers are kept in memory only.
 - **git** in your local bb project folders: it reads remotes and branches,
   asks GitHub for a branch's latest commit (`git ls-remote`, and `git fetch`
   of that one branch when the checkout is behind) with your git credentials,
