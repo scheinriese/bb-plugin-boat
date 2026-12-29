@@ -28,7 +28,8 @@ function grantAsk(engine: TeamEngine, member: Member, patch: Record<string, unkn
     unblocks: "Publishing drafts without asking each time",
     secondary: "Deny",
     options: [{ id: "approve", label: "Approve", effect: "Publish drafts for a week", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
-    scope: { actionClass: "external-send", targets: ["video-drafts"], members: [member.id], uses: 3, expiresAt: "2026-12-20T09:00:00Z" },
+    // Five days after the engine's now, whichever clock it reads: never past, never beyond the 7-day cap.
+    scope: { actionClass: "external-send", targets: ["video-drafts"], members: [member.id], uses: 3, expiresAt: new Date(engine.now().getTime() + 5 * 86_400_000).toISOString() },
     ...patch,
   });
 }
@@ -51,7 +52,7 @@ test("the backfill attaches waiting asks without a chat once, and is idempotent"
   const answered = detach(tapAnswer(engine, { askId: grantAsk(engine, web, { title: "Answered before" }).id, revision: 0, option: "secondary", text: "", surface: "tray" }).ask);
   assert.equal(answered.state, "answered");
   // The docs lead lost its home for now: its ask waits for a later run.
-  const docsAsk = detach(grantAsk(engine, docs, { title: "Publish the docs drafts", scope: { actionClass: "external-send", targets: ["docs-drafts"], members: [docs.id], uses: 1, expiresAt: "2026-12-16T09:00:00Z" } }));
+  const docsAsk = detach(grantAsk(engine, docs, { title: "Publish the docs drafts", scope: { actionClass: "external-send", targets: ["docs-drafts"], members: [docs.id], uses: 1, expiresAt: new Date(engine.now().getTime() + 86_400_000).toISOString() } }));
   const docsHome = engine.saveMember(engine.store.get("member", docs.id), { homeThreadId: null });
   assert.equal(engine.attachAskThreads(), 1);
   assert.equal(engine.store.get("ask", waiting.id).threadId, "home-web");

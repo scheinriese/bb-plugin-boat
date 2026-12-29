@@ -246,8 +246,9 @@ test("the Ship and Merge forms carry the same consent record, minted by their UI
   assert.equal(ship.via, "requestShip");
   assert.deepEqual(ship.subject, { kind: "task", taskId: "t_1", action: "ship", requestId: "req-1" });
   assert.equal(approveRequest("merge")("t_1", "req-2").via, "requestMerge");
-  // A tap engine API never accepts a form's consent for an ask.
-  const engine = new TeamEngine(memoryStore().team, () => {}, () => new Date("2026-12-15T09:00:00Z"));
+  // A tap engine API never accepts a form's consent for an ask. The engine
+  // reads the real clock, as shipAsk's expiry (a day from now) does.
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => new Date());
   engine.home(engine.enable(), "home-chief");
   const lead = engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" });
   const ask = engine.createAsk(shipAsk(lead.id));
