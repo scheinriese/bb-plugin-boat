@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A long Cleanup group no longer takes over the chat.** Opened, the tray
+  in the chief's chat grew with every "Ship or let go of unshipped work"
+  card in Cleanup, until its fold was out of reach and the one due card
+  was buried. The open tray now takes half the chat pane at most and
+  scrolls inside: due asks stay pinned at the top, under the tray's line,
+  outside the part that scrolls (many due asks scroll on their own), and
+  Cleanup's heading sticks to the top or bottom edge of that part, so its
+  fold is always on screen and a real button for the keyboard. Cleanup
+  still starts folded and keeps each chat's fold. Only the layout
+  changed: nothing is answered, dismissed or retired.
+
 - **Asks that no longer need you leave by themselves, and the most urgent
   come first.** The tray and Today's Your move kept cards that nothing was
   waiting on any more: a "Merge PR #112" decision whose pull request had
