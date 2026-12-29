@@ -474,6 +474,16 @@ export const retiredRowSchema = z.object({
   prUrl: z.string().nullable(),
 });
 export type RetiredRow = z.infer<typeof retiredRowSchema>;
+/**
+ * Clear all in the tray's Cleanup group (src/team/cleanup.ts): the cards it
+ * kept, each with why in plain words (an archive that failed, a dirty tree,
+ * a card that changed meanwhile), and the cards a Clear all is working on now.
+ */
+export const cleanupStateSchema = z.object({
+  kept: z.array(z.object({ askId: z.string().max(100), reason: z.string().max(400), at: z.string() })).max(500).default([]),
+  busy: z.array(z.string().max(100)).max(500).default([]),
+});
+export type CleanupState = z.infer<typeof cleanupStateSchema>;
 export const beforeTeamTaskSchema = z.object({
   taskId: z.string(),
   title: z.string().max(200),
@@ -516,6 +526,8 @@ export const teamStateSchema = z.object({
   checkProposals: z.array(checkProposalSchema).max(100).default([]),
   /** Your move rows retired in the last week without an ask (retiredRowSchema), for Recently retired. */
   retiredRows: z.array(retiredRowSchema).max(500).default([]),
+  /** Clear all in the tray's Cleanup group: what it kept and why, and what it's working on. */
+  cleanup: cleanupStateSchema.default({ kept: [], busy: [] }),
 });
 export type TeamState = z.infer<typeof teamStateSchema>;
 export const TEAM_SIDEBAR_LIMITS = {
@@ -644,6 +656,23 @@ export const teamRpcContract = defineRpcContract({
   revokeAsk: {
     input: z.object({ askId: text(100) }),
     output: z.object({ ok: z.literal(true) }),
+  },
+  /**
+   * Clear all in the tray's Cleanup group, after its one confirm: let go of
+   * exactly these cards, each at the revision the confirm counted, archiving
+   * each task's work first (src/team/cleanup.ts). The owner's tap only: a UI
+   * handler, never an agent tool or a CLI command. Cards that aren't in
+   * Cleanup now are left as they are (`skipped`). Nothing is let go before
+   * `undoUntil`.
+   */
+  confirmClearAll: {
+    input: z.object({ items: z.array(z.object({ askId: text(100), revision: z.number().int() })).min(1).max(200) }),
+    output: z.object({ jobId: z.string(), count: z.number().int(), skipped: z.number().int(), undoUntil: z.string() }),
+  },
+  /** Undo a Clear all: every card it hasn't let go yet stays (archives already made stay too). */
+  undoClearAll: {
+    input: z.object({ jobId: text(100) }),
+    output: z.object({ stopped: z.number().int() }),
   },
 });
 export type AnswerInput = Omit<z.infer<typeof answerInput>, "surface"> & {

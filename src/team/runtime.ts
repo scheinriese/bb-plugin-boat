@@ -27,6 +27,7 @@ import { registerOwnerRpc } from "../owner-consent.ts";
 import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
 import { retireStaleAsks } from "./stale-asks.ts";
 import { createRelevance } from "./relevance.ts";
+import { createCleanup, type CleanupOptions } from "./cleanup.ts";
 import type { PullRequestState } from "../github.ts";
 import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
@@ -137,6 +138,8 @@ export function createTeamRuntime(
   options: {
     /** Where pull requests stand on GitHub (src/github.ts pullRequestStates); tests pass their own. */
     pullRequestStates?: (urls: string[], signal?: AbortSignal) => Promise<Map<string, PullRequestState>>;
+    /** Clear all's Undo window and archive step (src/team/cleanup.ts); tests pass their own. */
+    cleanup?: Omit<CleanupOptions, "log">;
   } = {},
 ) {
   const { bb, service } = runtime;
@@ -150,6 +153,8 @@ export function createTeamRuntime(
     changed: () => engine.changed(),
     log: (text) => bb.log.warn(text),
   });
+  // Clear all in the tray's Cleanup group: owner-only, archives before it lets go (src/team/cleanup.ts).
+  const cleanup = createCleanup(service, engine, { ...options.cleanup, log: (text) => bb.log.info(text) });
   const turnOrigins = new Map<
     string,
     { initiator: string; senderThreadId: string | null; input: string }
@@ -439,6 +444,7 @@ export function createTeamRuntime(
         // Projects' proposed checks, with their exact commands, for the tray's and Your move's taps.
         engine.enabled() ? checkProposalViews(runtime) : [],
         engine.enabled() ? relevance.recentRows() : [],
+        cleanup.view(),
       );
       if (engine.enabled()) {
         // Then check the sign-ins again, in the background (at most once a minute).
@@ -615,6 +621,13 @@ export function createTeamRuntime(
       engine.revoke(input.askId);
       return { ok: true as const };
     },
+    // Clear all, after its one confirm: the owner's tap makes the consent for
+    // each card here, and nowhere else (no agent tool or CLI command has it).
+    confirmClearAll: async (input, owner) => {
+      await prepare();
+      return cleanup.start(input.items, owner);
+    },
+    undoClearAll: (input) => cleanup.cancel(input.jobId),
   });
   /**
    * A ship ask waiting for its confirm, whether or not it names its task in
@@ -1050,6 +1063,7 @@ export function createTeamRuntime(
   return {
     engine,
     relevance,
+    cleanup,
     dispatch,
     prepare,
     flush,

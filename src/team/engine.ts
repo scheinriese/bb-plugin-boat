@@ -329,6 +329,7 @@ export class TeamEngine {
     staleRecommendations: string[] = [],
     checkProposals: TeamState["checkProposals"] = [],
     retiredRows: TeamState["retiredRows"] = [],
+    cleanup: TeamState["cleanup"] = { kept: [], busy: [] },
   ): TeamState {
     this.expireConfirmations();
     return {
@@ -352,6 +353,7 @@ export class TeamEngine {
       staleRecommendations,
       checkProposals,
       retiredRows,
+      cleanup,
     };
   }
   /** `yourMove`: the rows Today draws, so the chief's tile counts exactly those. */
@@ -1102,6 +1104,35 @@ export class TeamEngine {
         message: a.verb === "Do" ? "Checking the effect" : "Answered",
       };
     });
+  }
+  /**
+   * Clear all's answer for one Cleanup card (src/team/cleanup.ts): the
+   * owner's tap on the group's one confirm, for exactly this ask, revision
+   * and option (its "Let it go"), so it answers at once with that consent.
+   * Only an adopted Harbormaster decision with no scope: it never makes or
+   * uses a grant. A card that changed since the confirm is refused.
+   */
+  answerCleared(askId: string, revision: number, option: string, consent: OwnerConsent): Ask {
+    this.requireEnabled();
+    assertOwnerConsent(consent, { kind: "ask", askId, revision, option });
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      const stale = this.stale(a, revision);
+      if (stale) throw new Error(stale);
+      if (!a.legacyDecisionId || a.scope || a.after.heldUntil) throw new Error("Clear all only answers Harbormaster's own Cleanup cards");
+      if (!a.options.some((o) => o.id === option)) throw new Error("Choose one of this ask's options");
+      return this.apply(a, { option, text: "", at: this.at(), surface: "tray", provenance: "owner tap", consent });
+    });
+  }
+  /**
+   * A Clear all answer whose task couldn't be let go after all: the card is
+   * open again, unanswered, as Cancel leaves a confirm. Only the answer Clear
+   * all recorded, at the revision it recorded it; anything newer stays.
+   */
+  reopenCleared(askId: string, revision: number): Ask {
+    const a = this.store.get("ask", askId);
+    if (a.revision !== revision || a.state !== "answered") return a;
+    return this.putAsk(a, { state: "open", answer: null });
   }
   /**
    * The owner's answer said in the chief's chat (team_owner_approve,
