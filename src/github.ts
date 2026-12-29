@@ -156,3 +156,88 @@ export async function mergePullRequest(facts: import("../contract-merge.ts").Pul
   if (checked.mergeMethod === null) throw new Error("This repository has no enabled merge method.");
   await gh(["pr", "merge", String(number), "--repo", checked.repo, `--${checked.mergeMethod}`, "--match-head-commit", checked.head], signal);
 }
+
+/** Where a pull request stands on GitHub. */
+export type PullRequestState = "OPEN" | "MERGED" | "CLOSED";
+/** Pull requests per GraphQL call: one call answers this many at most. */
+export const PR_STATES_BATCH = 20;
+const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d{0,9})\/?$/;
+
+/** A canonical GitHub pull request URL's parts, or null for anything else. */
+export function parsePullRequestUrl(url: string): { owner: string; name: string; number: number; url: string } | null {
+  const match = PR_URL.exec(url.trim());
+  if (!match) return null;
+  const number = Number(match[3]);
+  if (!Number.isSafeInteger(number)) return null;
+  return { owner: match[1], name: match[2], number, url: `https://github.com/${match[1]}/${match[2]}/pull/${number}` };
+}
+
+/**
+ * One read-only GraphQL query for the states of up to PR_STATES_BATCH pull
+ * requests: owners, names and numbers only ever come from parsePullRequestUrl,
+ * so nothing else can reach the query.
+ */
+export function pullRequestStatesQuery(urls: readonly string[]): { query: string; aliases: Map<string, string> } {
+  const aliases = new Map<string, string>();
+  const parts: string[] = [];
+  for (const [index, url] of urls.slice(0, PR_STATES_BATCH).entries()) {
+    const pr = parsePullRequestUrl(url);
+    if (!pr) continue;
+    aliases.set(`p${index}`, pr.url);
+    parts.push(`p${index}: repository(owner: "${pr.owner}", name: "${pr.name}") { pullRequest(number: ${pr.number}) { state } }`);
+  }
+  return { query: `query { ${parts.join(" ")} }`, aliases };
+}
+
+/**
+ * `gh api graphql`'s answer. GitHub answers a pull request it can't find
+ * with an error beside the others' data, and gh then exits non-zero with
+ * that answer on stdout: it counts when it carries data.
+ */
+function ghGraphql(query: string, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile(
+      ghBinary(),
+      ["api", "graphql", "-f", `query=${query}`],
+      { timeout: 30_000, maxBuffer: MAX_BYTES, signal, env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } },
+      (error, stdout, stderr) => {
+        if (!error || /^\s*\{\s*"data"\s*:\s*\{/.test(String(stdout))) resolve(String(stdout));
+        else reject(new Error((String(stderr).trim() || error.message).slice(0, 600)));
+      },
+    ),
+  );
+}
+
+/** The states a pullRequestStatesQuery answer gives, by URL; a pull request it didn't find is left out. */
+export function readPullRequestStates(raw: unknown, aliases: ReadonlyMap<string, string>): Map<string, PullRequestState> {
+  const states = new Map<string, PullRequestState>();
+  const data = (raw as { data?: Record<string, { pullRequest?: { state?: unknown } | null } | null> } | null)?.data ?? {};
+  for (const [alias, url] of aliases) {
+    const state = data[alias]?.pullRequest?.state;
+    if (state === "OPEN" || state === "MERGED" || state === "CLOSED") states.set(url, state);
+  }
+  return states;
+}
+
+/**
+ * Where these pull requests stand, read with the bb server machine's `gh`
+ * login: one GraphQL call per PR_STATES_BATCH of them, read-only. A pull
+ * request GitHub didn't answer for is left out; a call that fails throws, and
+ * the caller keeps what it had.
+ */
+export async function pullRequestStates(urls: readonly string[], signal?: AbortSignal): Promise<Map<string, PullRequestState>> {
+  const states = new Map<string, PullRequestState>();
+  const valid = [...new Set(urls.flatMap((url) => parsePullRequestUrl(url)?.url ?? []))];
+  for (let at = 0; at < valid.length; at += PR_STATES_BATCH) {
+    const { query, aliases } = pullRequestStatesQuery(valid.slice(at, at + PR_STATES_BATCH));
+    if (!aliases.size) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await ghGraphql(query, signal));
+    } catch (error) {
+      throw new Error(`GitHub couldn't say where the pull requests stand: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600));
+    }
+    for (const [url, state] of readPullRequestStates(raw, aliases)) states.set(url, state);
+  }
+  return states;
+}
