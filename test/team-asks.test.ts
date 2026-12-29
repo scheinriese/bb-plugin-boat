@@ -26,6 +26,8 @@ import {
 } from "../web/team-asks-logic.ts";
 import { nativeAskText, nativeOption } from "../src/team/native-ask.ts";
 import { finishedAsks, type TaskWorkFacts } from "../src/team/finished-asks.ts";
+import { collectYourMove } from "../src/team/your-move.ts";
+import { trayCleanupKey, trayFolded, trayFoldKey } from "../web/team-asks-logic.ts";
 
 const temporary = mkdtempSync(join(process.cwd(), ".team-asks-"));
 after(() => rmSync(temporary, { recursive: true, force: true }));
@@ -715,12 +717,94 @@ test("tray and strip redlines match the handoff tokens in dark and light", () =>
   assert.match(block(".team-strip-box"), /border-radius: 8px;/);
   assert.match(block(".team-strip-row"), /gap: 10px;\s*min-height: 34px;\s*padding: 0 6px 0 12px;/);
   assert.match(css, /@media \(max-width: 560px\)[\s\S]*\.team-strip-row \{\s*flex-wrap: wrap;/, "narrow panes wrap the strip instead of pushing buttons off-screen");
-  assert.doesNotMatch(block(".team-ask-tray"), /max-height|overflow-y/, "bounded by three rows, not a scroll box over the composer");
-  assert.match(
-    css,
-    /@media \(max-width: 560px\)[\s\S]*\.team-ask-tray \.team-tray-rows \{\s*max-height: 50vh;\s*max-height: 50dvh;\s*overflow-y: auto;/,
-    "on a phone, three cards with wrapped labels scroll inside the tray and the composer stays on screen",
-  );
+  assert.match(block(".team-ask-tray"), /max-height: 50vh;\s*max-height: 50dvh;/, "half the chat pane at most, keyboard open or not");
+  assert.doesNotMatch(css, /@media \(max-width: 560px\)[\s\S]*\.team-ask-tray \.team-tray-rows \{/, "no nested scroll box on a phone: the tray itself is bounded");
+});
+
+/**
+ * The chief's chat with `cleanup` "Ship or let go" warnings (housekeeping,
+ * no due time) and one ask due tonight. Fictional names only.
+ */
+function withCleanup(cleanup: number) {
+  const now = new Date("2026-11-26T09:00:00Z");
+  const engine = new TeamEngine(memoryStore().team, () => {}, () => now);
+  engine.home(engine.enable(), "home-chief");
+  const lead = engine.syncLead({ threadId: "home-web", projectId: "web", bbProjectId: "proj_web", projectName: "Web app" });
+  const options = [
+    { id: "0", label: "Ship it", effect: "Ship it", tier: "confirm" as const },
+    { id: "1", label: "Let it go", effect: "Let it go", tier: "confirm" as const },
+  ];
+  for (let i = 0; i < cleanup; i++) {
+    const warning = `"Prototype ${i + 1}" hasn't shipped, and boat deletes its stopped sandbox in about 3 days. Ship it, or let it go?`;
+    engine.createAsk({
+      memberId: lead.id, threadId: "home-web", verb: "Decide", title: `Ship or let go: Prototype ${i + 1}`,
+      unblocks: "Keeping the sandbox", context: warning, options, secondary: "Not now", legacyDecisionId: `d_retention_${i}`,
+    });
+  }
+  engine.createAsk({
+    memberId: lead.id, threadId: "home-web", verb: "Approve", title: "Ship the checkout fix tonight",
+    unblocks: "Shipping the checkout fix", due: "2026-11-26T20:00:00Z",
+    options: [{ id: "approve", label: "Approve", effect: "Approve it", tier: "contained" }], secondary: "Deny",
+  });
+  const base = { members: engine.store.list("member"), asks: engine.store.list("ask"), assignments: engine.store.list("assignment") };
+  return engine.state(false, collectYourMove(base));
+}
+
+test("a long Cleanup group scrolls inside the tray: half the pane at most, a sticky heading, the due ask pinned on top", () => {
+  const state = withCleanup(20);
+  const model = trayModel(state, at("09:00"))!;
+  assert.equal(model.cleanup.length, 20);
+  assert.deepEqual(model.pinned.map((a) => a.title), ["Ship the checkout fix tonight"]);
+  // Every chat opened (the tray and its Cleanup): 20 cards expanded.
+  const html = render.renderTray(state, at("09:00"));
+  assert.equal(rows(html), 21);
+  const pinned = html.indexOf('class="team-tray-rows team-tray-pinned"');
+  const scroll = html.indexOf('class="team-tray-rows team-tray-scroll"');
+  const due = html.indexOf("Ship the checkout fix tonight");
+  const heading = html.indexOf('class="team-tray-all team-tray-fold team-tray-sticky" aria-expanded="true"');
+  assert.ok(pinned > 0 && pinned < due && due < scroll, "the due ask renders in the pinned part, before the scrolling one");
+  assert.ok(scroll < heading, "Cleanup's heading is in the scrolling part");
+  assert.ok(heading < html.indexOf("Ship or let go: Prototype 1"), "and comes before its cards");
+  assert.equal(once(html, "team-tray-sticky"), 1);
+  assert.match(html.slice(heading), /^class="team-tray-all team-tray-fold team-tray-sticky" aria-expanded="true" aria-controls="[^"]+">/, "a real button that says it's open");
+  const pinnedPart = html.slice(pinned, scroll);
+  assert.doesNotMatch(pinnedPart, /Ship or let go/, "no Cleanup card is pinned");
+
+  const css = readFileSync("web/team-asks.css", "utf8");
+  const block = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.ok(start >= 0, selector);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  const tray = block(".team-ask-tray");
+  assert.match(tray, /display: flex;\s*flex-direction: column;\s*max-height: 50vh;\s*max-height: 50dvh;/);
+  assert.match(tray, /overflow: hidden;/);
+  assert.match(block(".team-ask-tray > .team-tray-scroll"), /flex: 0 1 auto;\s*min-height: 0;\s*overflow-y: auto;/, "the groups scroll inside the tray");
+  assert.match(block(".team-ask-tray .team-tray-pinned"), /max-height: 30dvh;\s*overflow-y: auto;/, "many due asks scroll on their own, never pushing the groups out");
+  const sticky = block(".team-ask-tray .team-tray-scroll > .team-tray-sticky");
+  assert.match(sticky, /position: sticky;\s*top: 0;\s*bottom: 0;/, "the heading stays on screen at the top or bottom edge");
+  assert.match(sticky, /background: var\(--tt-surface\);/, "cards scroll under it, not through it");
+});
+
+test("Cleanup starts folded in the open tray, and each chat keeps its own fold", () => {
+  const state = withCleanup(20);
+  const open = { [trayFoldKey("home-chief")]: "0" };
+  // Nothing stored for Cleanup: folded, only the due ask shows.
+  const first = render.renderTray(state, at("09:00"), open);
+  assert.equal(rows(first), 1);
+  assert.match(first, /class="team-tray-all team-tray-fold team-tray-sticky" aria-expanded="false"/);
+  assert.match(first, /Ship the checkout fix tonight/);
+  // Opened in this chat: kept open there.
+  assert.equal(rows(render.renderTray(state, at("09:00"), { ...open, [trayCleanupKey("home-chief")]: "0" })), 21);
+  // Folded again: kept folded.
+  assert.equal(rows(render.renderTray(state, at("09:00"), { ...open, [trayCleanupKey("home-chief")]: "1" })), 1);
+  // Another chat's choice isn't this one's.
+  assert.equal(rows(render.renderTray(state, at("09:00"), { ...open, [trayCleanupKey("another-chat")]: "0" })), 1);
+  // What's stored reads back as it was written: "1" folded, "0" open, nothing folded.
+  assert.equal(trayFolded("1"), true);
+  assert.equal(trayFolded("0"), false);
+  assert.equal(trayFolded(null), true);
+  assert.equal(trayCleanupKey("home-chief"), "boat.team.trayCleanupFolded:home-chief");
 });
 
 

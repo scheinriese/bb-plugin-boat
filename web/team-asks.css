@@ -65,12 +65,49 @@
   flex-shrink: 0;
 }
 
-/* §3.6 tray: one surface, radius 10, 1 px border. */
+/* §3.6 tray: one surface, radius 10, 1 px border. Half the chat pane at
+   most (keyboard open or not), so the chat above always keeps room to
+   scroll: the head, a held send's line and the due asks stay put, and
+   everything else scrolls inside the tray. */
 .team-ask-tray {
+  display: flex;
+  flex-direction: column;
+  max-height: 50vh;
+  max-height: 50dvh;
   background: var(--tt-surface);
   border: 1px solid var(--tt-border);
   border-radius: 10px;
   overflow: hidden;
+}
+.team-ask-tray > * {
+  flex-shrink: 0;
+}
+/* Due asks, pinned above the scrolling part; many of them scroll on their own. */
+.team-ask-tray .team-tray-pinned {
+  max-height: 30vh;
+  max-height: 30dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.team-ask-tray .team-tray-pinned + .team-tray-scroll {
+  border-top: 1px solid var(--tt-hairline);
+}
+.team-ask-tray > .team-tray-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* A group's heading (Cleanup) sticks to the top of the scrolling part once
+   its cards scroll past, and to the bottom while they're still below, so
+   its fold is always on screen. */
+.team-ask-tray .team-tray-scroll > .team-tray-sticky {
+  position: sticky;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: var(--tt-surface);
+  box-shadow: 0 1px 0 var(--tt-hairline);
 }
 /* The calm head: one line, the whole of it a button that folds the tray.
    "3 things could use you · Nora recommends: …" in neutral ink; the dot
@@ -645,15 +682,6 @@
   .team-ask-tray .team-confirm,
   .team-ask-tray .team-recommends {
     margin-left: 0;
-  }
-  /* Three cards with wrapped labels can outgrow a phone: they scroll inside
-     the tray (half the screen at most, keyboard open or not) so the
-     composer below stays on screen. */
-  .team-ask-tray .team-tray-rows {
-    max-height: 50vh;
-    max-height: 50dvh;
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
   /* Phone: taller targets, still wrapping instead of cutting. */
   .team-ask-tray .team-actions button {

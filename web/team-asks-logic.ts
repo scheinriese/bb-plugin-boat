@@ -231,6 +231,8 @@ export function confirmButtonLabel(ask: Ask, member: Member | undefined): string
 export interface TrayModel {
   /** Every due ask, then more up to three rows: open asks and fresh receipts in tray order. */
   rows: Ask[];
+  /** The due rows at the head of `rows`, pinned above the tray's scrolling part so they always show. */
+  pinned: Ask[];
   /** Rows left out of the tray (never a due one); Show all opens Today. */
   more: number;
   /** Housekeeping asks, for the folded Cleanup group below the rows. */
@@ -271,6 +273,8 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
   const deferred = (a: Ask) => !!a.deferredUntil && Date.parse(a.deferredUntil) > now;
   const due = all.filter((a) => a.due && isLiveAsk(a) && !deferred(a)).length;
   const rows = all.slice(0, Math.max(TRAY_VISIBLE, due));
+  // A due ask's receipt stays pinned too, so the row keeps its place for its 10 s.
+  const pinned = rows.filter((a) => a.due && !deferred(a));
   const waiting = live.filter((a) => !isHeldSend(a, state.grants));
   const recommended =
     waiting
@@ -281,6 +285,7 @@ export function trayModel(state: TeamState, now: number): TrayModel | null {
       .find((r): r is { ask: Ask; rec: AskRecommendation } => r.rec !== null) ?? null;
   return {
     rows,
+    pinned,
     more: all.length - rows.length,
     cleanup,
     next:

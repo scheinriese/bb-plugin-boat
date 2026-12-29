@@ -901,6 +901,14 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
   if (!model) return null;
   const firstReceipt = model.rows.find((a) => a.state === "answered");
   const rec = model.recommended;
+  const rest = model.rows.filter((a) => !model.pinned.includes(a));
+  const scrolls = model.proposals.length + rest.length + model.more + model.cleanup.length > 0;
+  const askRow = (ask: Ask) => (
+    <Fragment key={ask.id}>
+      <AskView ask={ask} state={state} surface="tray" />
+      {model.next && ask === firstReceipt && <NextAsk next={model.next} />}
+    </Fragment>
+  );
   return (
     <section
       className="boat-ui team-ask-tray"
@@ -939,57 +947,63 @@ export function TeamAskTray({ state, threadId }: { state: TeamState; threadId?: 
           <HeldSendLine key={ask.id} ask={ask} seconds={seconds} />
         ))}
       {!folded && (
-        <div className="team-tray-rows">
-          {model.proposals.map((proposal) => (
-            <CheckProposalCard
-              key={proposal.id}
-              proposal={proposal}
-              state={state}
-              now={now}
-              // Its Your move row says whose project it is (the lead), as on Today.
-              row={state.yourMove?.find((row) => row.proposalId === proposal.id)}
-            />
-          ))}
-          {model.rows.map((ask) => (
-            <Fragment key={ask.id}>
-              <AskView ask={ask} state={state} surface="tray" />
-              {model.next && ask === firstReceipt && (
-                <NextAsk next={model.next} />
+        <>
+          {/* Due asks stay on top, outside the scrolling part, however long Cleanup gets. */}
+          {model.pinned.length > 0 && (
+            <div className="team-tray-rows team-tray-pinned">{model.pinned.map(askRow)}</div>
+          )}
+          {scrolls && (
+            <div className="team-tray-rows team-tray-scroll">
+              {model.proposals.map((proposal) => (
+                <CheckProposalCard
+                  key={proposal.id}
+                  proposal={proposal}
+                  state={state}
+                  now={now}
+                  // Its Your move row says whose project it is (the lead), as on Today.
+                  row={state.yourMove?.find((row) => row.proposalId === proposal.id)}
+                />
+              ))}
+              {rest.map(askRow)}
+              {model.more > 0 && (
+                <button
+                  type="button"
+                  className="team-tray-all"
+                  onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
+                >
+                  {`Show all · ${model.more} more`}
+                </button>
               )}
-            </Fragment>
-          ))}
-          {model.more > 0 && (
-            <button
-              type="button"
-              className="team-tray-all"
-              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
-            >
-              {`Show all · ${model.more} more`}
-            </button>
+              {model.cleanup.length > 0 && (
+                <TrayCleanup
+                  asks={model.cleanup}
+                  state={state}
+                  threadId={threadId ?? chiefOf(state)?.homeThreadId ?? ""}
+                />
+              )}
+            </div>
           )}
-          {model.cleanup.length > 0 && (
-            <TrayCleanup
-              asks={model.cleanup}
-              state={state}
-              threadId={threadId ?? chiefOf(state)?.homeThreadId ?? ""}
-            />
-          )}
-        </div>
+        </>
       )}
     </section>
   );
 }
-/** Housekeeping at the bottom of the tray, folded until the owner opens it (kept per chat, like the tray's fold). */
+/**
+ * Housekeeping at the bottom of the tray, folded until the owner opens it
+ * (kept per chat, like the tray's fold). Its heading sits directly in the
+ * tray's scrolling part and sticks to its top or bottom edge, so the fold
+ * is always on screen, however many cards it holds.
+ */
 function TrayCleanup({ asks, state, threadId }: { asks: Ask[]; state: TeamState; threadId: string }) {
   const [folded, setFolded] = useStoredFold(trayCleanupKey(threadId));
   const open = !folded;
   const setOpen = (value: boolean) => setFolded(!value);
   const id = useId();
   return (
-    <div className="team-tray-cleanup">
+    <>
       <button
         type="button"
-        className="team-tray-all team-tray-fold"
+        className="team-tray-all team-tray-fold team-tray-sticky"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen(!open)}
@@ -998,13 +1012,13 @@ function TrayCleanup({ asks, state, threadId }: { asks: Ask[]; state: TeamState;
         Cleanup
       </button>
       {open && (
-        <div id={id} className="team-tray-rows">
+        <div id={id} className="team-tray-rows team-tray-cleanup">
           {asks.map((ask) => (
             <AskView key={ask.id} ask={ask} state={state} surface="tray" />
           ))}
         </div>
       )}
-    </div>
+    </>
   );
 }
 /** The strip above a chat that an ask blocks. */
