@@ -1088,7 +1088,7 @@ function useClearAll() {
           return;
         }
         toast(`Letting go of ${result.count} old item${result.count === 1 ? "" : "s"}`, {
-          duration: Math.max(1000, Date.parse(result.undoUntil) - Date.now()),
+          duration: Math.max(1000, Date.parse(result.undoUntil) - teamClock()),
           description: result.count === 1 ? "Its work is archived first." : "Their work is archived first.",
           action: {
             label: "Undo",
