@@ -2,8 +2,9 @@
 // Harbormaster decisions that still wait on the owner although what they ask
 // about no longer needs them. Its pull request merged or closed, its task
 // shipped, was cancelled or closed, its sandbox was deleted, or a newer ask
-// about the same work replaced it. (Scopes that expired, members that are
-// gone and ship asks whose work is on the base already are stale-asks.ts's.)
+// about the same work replaced it or was answered. (Scopes that expired,
+// members that are gone and ship asks whose work is on the base already are
+// stale-asks.ts's.)
 //
 // Retiring only removes the question: engine.retire closes the ask as
 // `retired` with a plain reason, and an adopted decision is withdrawn with no
@@ -42,6 +43,7 @@ export const RETIRED_TASK_CANCELLED = "This task was cancelled, so this no longe
 export const RETIRED_TASK_CLOSED = "This task was closed, so this no longer needs you.";
 export const RETIRED_SANDBOX_DELETED = "Its sandbox was deleted, so there's nothing left to ship or let go.";
 export const RETIRED_SUPERSEDED = "A newer ask about the same work replaced this one.";
+export const RETIRED_SUPERSEDED_ANSWERED = "A newer ask about the same work was answered, so this one no longer needs you.";
 
 const prName = (url: string) => {
   const number = parsePullRequestUrl(url)?.number;
@@ -191,16 +193,21 @@ const sameTargets = (newer: AskSubject, older: AskSubject) => {
   return older.tasks.length + older.prs.length > 0 && key(newer) === key(older);
 };
 
+/** A newer ask that can replace an older one: open or answered, and not in a hold. Mid-confirm, verifying or closed otherwise, it can't. */
+const replaces = (ask: Ask) => (ask.state === "open" || ask.state === "answered") && !ask.after.heldUntil;
+
 /**
- * Open asks a newer open ask about the same work replaces: the same kind
- * (verb and action, or a decision's kind and its words), and the same tasks
- * and pull requests. Both must be open: a confirm in progress or a check
- * that runs finishes first (a cancelled confirm is open again, and replaces
- * the older one then). Both must be in the same chat: the ask's own for a
- * Team ask, the orchestrator's for an adopted decision, which replaces only
- * adopted decisions (Team asks only Team asks). A chat that isn't known
- * never replaces anything, nor is replaced. The newer ask's id, by the
- * older's.
+ * Open asks a newer ask about the same work replaces: the same kind (verb
+ * and action, or a decision's kind and its words), and the same tasks and
+ * pull requests. The older one must be open, and the newer one open or
+ * answered: a confirm in progress or a check that runs finishes first (a
+ * cancelled confirm is open again, and replaces the older one then), and
+ * one that was withdrawn, expired, superseded or retired replaces nothing.
+ * Both must be in the same chat: the ask's own for a Team ask, the
+ * orchestrator's for an adopted decision, which replaces only adopted
+ * decisions (Team asks only Team asks). A chat that isn't known never
+ * replaces anything, nor is replaced. The newer ask's id, by the older's;
+ * an answered one first, when there are both.
  */
 export function supersededAsks(
   asks: readonly { ask: Ask; subject: AskSubject; at: string; thread: string | null }[],
@@ -208,23 +215,25 @@ export function supersededAsks(
   const replaced = new Map<string, string>();
   for (const older of asks) {
     if (older.ask.state !== "open" || older.ask.after.heldUntil || older.thread === null) continue;
-    const newer = asks.find(
+    const newer = asks.filter(
       (other) =>
         other !== older &&
-        other.ask.state === "open" &&
-        !other.ask.after.heldUntil &&
+        replaces(other.ask) &&
         other.subject.kind === older.subject.kind &&
         (other.ask.legacyDecisionId === null) === (older.ask.legacyDecisionId === null) &&
         other.thread === older.thread &&
         Date.parse(other.at) > Date.parse(older.at) &&
         sameTargets(other.subject, older.subject),
     );
-    if (newer) replaced.set(older.ask.id, newer.ask.id);
+    const by = newer.find((other) => other.ask.state === "answered") ?? newer[0];
+    if (by) replaced.set(older.ask.id, by.ask.id);
   }
   return replaced;
 }
 
 type Lookup = (urls: string[], signal?: AbortSignal) => Promise<Map<string, PullRequestState>>;
+/** An ask a pass reads: what it's about, when it was asked, and in which chat (null: not known). */
+type Entry = { ask: Ask; subject: AskSubject; at: string; thread: string | null; decision: Decision | null };
 
 /**
  * The re-check for one Team runtime. `pass` reads Harbormaster's records and
@@ -306,6 +315,32 @@ export function createRelevance(
     return null;
   }
 
+  /** An ask with what it's about, when, and the chat it asks in: an adopted decision's orchestrator, else the ask's own. */
+  function entryOf(ask: Ask, decision: Decision | null): Entry | null {
+    const subject = subjectOf(ask, decision);
+    if (!subject) return null;
+    return { ask, subject, decision, at: decision?.createdAt ?? ask.createdAt, thread: decision ? decision.orchestratorThreadId : ask.threadId };
+  }
+
+  /**
+   * Answered asks that may replace one of these open ones: created after
+   * the oldest open one in a known chat, and not in a hold. None is read
+   * while no open ask could be replaced.
+   */
+  function answeredAfter(open: readonly Entry[]): Entry[] {
+    const times = open
+      .filter((s) => s.ask.state === "open" && !s.ask.after.heldUntil && s.thread !== null)
+      .map((s) => Date.parse(s.at))
+      .filter((at) => Number.isFinite(at));
+    if (!times.length) return [];
+    return engine.store.answeredAsksSince(new Date(Math.min(...times)).toISOString()).flatMap((ask) => {
+      if (ask.after.heldUntil) return [];
+      const decision = ask.legacyDecisionId ? service.store.decision(ask.legacyDecisionId) : null;
+      if (ask.legacyDecisionId && !decision) return [];
+      return entryOf(ask, decision) ?? [];
+    });
+  }
+
   /** Every pull request an orchestrator chat's tasks opened, read once a pass. */
   let byThread = new Map<string, string[]>();
   function threadPullRequests(threadId: string): string[] {
@@ -339,7 +374,7 @@ export function createRelevance(
       .filter((t) => t.role !== "review" && t.delivery === "pr" && t.prUrl && t.readyAt);
     const all = engine.store.liveAsks(ready.map((t) => t.id));
     const asks = all.filter((ask) => LIVE.has(ask.state) && !ask.after.heldUntil);
-    const subjects: { ask: Ask; subject: AskSubject; at: string; thread: string | null; decision: Decision | null }[] = [];
+    const subjects: Entry[] = [];
     for (const ask of asks) {
       let decision: Decision | null = null;
       if (ask.legacyDecisionId) {
@@ -347,18 +382,24 @@ export function createRelevance(
         // Closed already (the mirror replaces it), or an answer is on its way: leave it be.
         if (!decision || decision.status !== "open" || deliveringDecision(decision.id)) continue;
       }
-      const subject = subjectOf(ask, decision);
-      if (subject)
-        // The chat it asks in: an adopted decision's orchestrator, else the ask's own.
-        subjects.push({ ask, subject, decision, at: decision?.createdAt ?? ask.createdAt, thread: decision ? decision.orchestratorThreadId : ask.threadId });
+      const entry = entryOf(ask, decision);
+      if (entry) subjects.push(entry);
     }
     const reasons = new Map<string, { reason: string; closed?: string[]; detail: Record<string, unknown> }>();
     for (const { ask, subject } of subjects) {
       const why = retirement(ask, subject, read);
       if (why) reasons.set(ask.id, { ...why, detail: { cause: "relevance", tasks: subject.tasks, prs: subject.prs } });
     }
-    for (const [older, newer] of supersededAsks(subjects.filter((s) => !reasons.has(s.ask.id))))
-      if (!reasons.has(newer)) reasons.set(older, { reason: RETIRED_SUPERSEDED, detail: { cause: "superseded", supersededBy: newer } });
+    // A newer open ask replaces an older one, and so does a newer answered one (only ever read here, never retired).
+    const candidates = subjects.filter((s) => !reasons.has(s.ask.id));
+    candidates.push(...answeredAfter(candidates));
+    const states = new Map(candidates.map((s) => [s.ask.id, s.ask.state]));
+    for (const [older, newer] of supersededAsks(candidates))
+      if (!reasons.has(newer))
+        reasons.set(older, {
+          reason: states.get(newer) === "answered" ? RETIRED_SUPERSEDED_ANSWERED : RETIRED_SUPERSEDED,
+          detail: { cause: "superseded", supersededBy: newer },
+        });
     const retired: Ask[] = [];
     const watch: ReopenWatch[] = [];
     const stamp = new Date(now()).toISOString();

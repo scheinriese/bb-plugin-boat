@@ -168,6 +168,29 @@ export class TeamStore {
       }
     return asks;
   }
+  /**
+   * Answered asks created after `since`: a newer answered ask retires an
+   * older open one about the same work (src/team/relevance.ts). Read apart
+   * from list("ask") like liveAsks, so a pass never reads every old answer.
+   */
+  answeredAsksSince(since: string): Records["ask"][] {
+    const rows = this.db()
+      .prepare(
+        `SELECT id,body FROM team_records WHERE kind='ask' AND json_valid(body)
+          AND json_extract(body,'$.state')='answered'
+          AND julianday(json_extract(body,'$.createdAt')) > julianday(?)
+          ORDER BY rowid`,
+      )
+      .all(since) as { id: string; body: string }[];
+    const asks: Records["ask"][] = [];
+    for (const row of rows)
+      try {
+        asks.push(askSchema.parse(JSON.parse(row.body)));
+      } catch (error) {
+        this.onInvalid?.("ask", row.id, error);
+      }
+    return asks;
+  }
   get<K extends keyof Records>(kind: K, id: string): Records[K] {
     const row = this.db()
       .prepare("SELECT body FROM team_records WHERE kind=? AND id=?")

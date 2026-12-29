@@ -20,6 +20,7 @@ import {
   supersededAsks,
   RETIRED_SANDBOX_DELETED,
   RETIRED_SUPERSEDED,
+  RETIRED_SUPERSEDED_ANSWERED,
   RETIRED_TASK_CANCELLED,
   RETIRED_TASK_CLOSED,
   RETIRED_TASK_SHIPPED,
@@ -420,6 +421,168 @@ test("asks in different chats about the same work are both kept; in the same cha
   assert.deepEqual(e.team.relevance.pass().map((a) => [a.id, a.state, a.closedReason]), [[inLead.id, "retired", RETIRED_SUPERSEDED]]);
   assert.equal(e.retiredEvents(inLead.id)[0]?.supersededBy, again.id);
   assert.deepEqual([e.engine.store.get("ask", inTask.id).state, e.engine.store.get("ask", again.id).state], ["open", "open"]);
+  e.nothingGranted();
+});
+
+test("an answered newer ask replaces an open older one too; mid-confirm, verifying, held or closed it doesn't", () => {
+  const ask = (id: string, state: Ask["state"], options: { heldUntil?: string; decision?: string } = {}) =>
+    ({
+      id, state, legacyDecisionId: options.decision ?? null,
+      after: { ranAt: null, revocable: false, heldUntil: options.heldUntil ?? null, undoUntil: null, failure: null },
+    }) as unknown as Ask;
+  const subject = { kind: "Approve:ship", tasks: ["t_1"], prs: [], retention: false };
+  const entry = (a: Ask, at: string, thread: string | null = "home-web") => ({ ask: a, subject, at, thread });
+  const older = entry(ask("k_old", "open"), "2026-11-26T09:00:00Z");
+  const newer = (state: Ask["state"], options: { heldUntil?: string; decision?: string } = {}, thread: string | null = "home-web") =>
+    entry(ask("k_new", state, options), "2026-11-26T10:00:00Z", thread);
+  assert.deepEqual([...supersededAsks([older, newer("answered")])], [["k_old", "k_new"]]);
+  // Mid-confirm or being checked, it finishes first; one that was closed otherwise never counts.
+  for (const state of ["confirming", "verifying", "retired", "superseded", "withdrawn", "expired"] as const)
+    assert.equal(supersededAsks([older, newer(state)]).size, 0, state);
+  // An answer in its hold may still be cancelled (the ask opens again, and replaces the older one then).
+  assert.equal(supersededAsks([older, newer("answered", { heldUntil: "2026-11-26T10:01:00Z" })]).size, 0);
+  // Another chat, or a chat that isn't known on either side: both stay.
+  assert.equal(supersededAsks([older, newer("answered", {}, "chat-t_1")]).size, 0);
+  assert.equal(supersededAsks([older, newer("answered", {}, null)]).size, 0);
+  assert.equal(supersededAsks([entry(ask("k_old", "open"), "2026-11-26T09:00:00Z", null), newer("answered")]).size, 0);
+  // Older than the open one, or the same moment: nothing replaced.
+  assert.equal(supersededAsks([older, entry(ask("k_new", "answered"), "2026-11-26T08:00:00Z")]).size, 0);
+  assert.equal(supersededAsks([older, entry(ask("k_new", "answered"), "2026-11-26T09:00:00Z")]).size, 0);
+  // Only an open ask retires: an older answered one stays answered.
+  assert.equal(supersededAsks([entry(ask("k_old", "answered"), "2026-11-26T09:00:00Z"), newer("open")]).size, 0);
+  // Adopted decisions only by adopted decisions, Team asks only by Team asks.
+  assert.equal(supersededAsks([older, newer("answered", { decision: "dec_1" })]).size, 0);
+  const adopted = entry(ask("k_old", "open", { decision: "dec_0" }), "2026-11-26T09:00:00Z");
+  assert.deepEqual([...supersededAsks([adopted, newer("answered", { decision: "dec_1" })])], [["k_old", "k_new"]]);
+  // A newer open one and a newer answered one: the answered one is named.
+  const open = entry(ask("k_open", "open"), "2026-11-26T11:00:00Z");
+  assert.deepEqual([...supersededAsks([older, open, newer("answered")])], [["k_old", "k_new"]]);
+});
+
+/** A ship ask for t_06 the lead raises in `threadId`, as engine.createAsk records it (no prepare runs). */
+const videoShip = (e: Awaited<ReturnType<typeof setup>>, threadId: string, title: string, due: string | null = null) =>
+  e.engine.createAsk({
+    memberId: e.lead.id, threadId, verb: "Approve", title, unblocks: "Shipping the video pipeline", secondary: "Deny", due,
+    options: [{ id: "approve", label: "Approve", effect: "Push to master. It can't be undone.", tier: "confirm", recommended: true }], recommendedBecause: "the review approved it",
+    scope: { actionClass: SHIP_ACTION, targets: ["t_06"], members: [e.lead.id], uses: 1, expiresAt: later() },
+    confirmLabel: "Ship to master",
+  });
+/** The owner's tap on Approve in the tray, and the confirm that opens: each settles (prepares) as the tray's handlers do. */
+async function tapShip(e: Awaited<ReturnType<typeof setup>>, askId: string) {
+  const chosen = (await e.rpc<{ ask: Ask }>("answerAsk", { askId, revision: e.engine.store.get("ask", askId).revision, option: "approve", surface: "tray" })).ask;
+  assert.equal(chosen.state, "confirming");
+  return e.rpc<{ ask: Ask; confirmToken: string }>("openAskConfirm", { askId, revision: chosen.revision });
+}
+const confirmShip = (e: Awaited<ReturnType<typeof setup>>, opened: { ask: Ask; confirmToken: string }) =>
+  e.rpc<Ask>("confirmAsk", { askId: opened.ask.id, revision: opened.ask.revision, confirmToken: opened.confirmToken });
+const grantsOf = (e: Awaited<ReturnType<typeof setup>>, askId: string) => e.engine.store.list("grant").filter((g) => g.askId === askId);
+const confirmTokens = (e: Awaited<ReturnType<typeof setup>>, askId: string) =>
+  (e.engine.store.db().prepare("SELECT count(*) AS n FROM team_confirm_tokens WHERE ask_id=?").get(askId) as { n: number }).n;
+
+test("the ship ask raised again with a due time and answered there retires the older one; mid-confirm it stays", async (t) => {
+  const e = await setup(t);
+  await insertShipTask(e.env, "t_06", "home-web", "Ship to Video pipeline master");
+  const older = videoShip(e, "home-web", "Ship the video pipeline");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const newer = videoShip(e, "home-web", "Ship the video pipeline tonight", new Date(Date.now() + 6 * 3_600_000).toISOString());
+  // The owner taps Ship on the newer one: mid-confirm, it doesn't replace the older one yet.
+  const opened = await tapShip(e, newer.id);
+  assert.equal(e.engine.store.get("ask", older.id).state, "open", "a newer ask mid-confirm doesn't replace it");
+  assert.deepEqual(e.team.relevance.pass(), []);
+  // Confirmed: the newer one is answered, and the older one retires with it.
+  await confirmShip(e, opened);
+  assert.equal(e.engine.store.get("ask", newer.id).state, "answered");
+  const after = e.engine.store.get("ask", older.id);
+  assert.deepEqual([after.state, after.closedReason, after.answer], ["retired", RETIRED_SUPERSEDED_ANSWERED, null]);
+  assert.doesNotMatch(RETIRED_SUPERSEDED_ANSWERED, /k_/, "the card never shows an id");
+  const [event] = e.retiredEvents(older.id);
+  assert.deepEqual([event?.cause, event?.supersededBy, event?.grants], ["superseded", newer.id, []], "the ledger says which ask replaced it");
+  // Retiring answered, approved and granted nothing: only the newer ask's own confirm made a grant.
+  assert.deepEqual(grantsOf(e, older.id), []);
+  assert.equal(grantsOf(e, newer.id).length, 1);
+  const { yourMove, tray } = await e.shown();
+  assert.ok(!yourMove.includes(older.id) && !tray.includes(older.id));
+});
+
+test("an older ask mid-confirm stays until it's open again, then retires and refuses every later answer or confirm", async (t) => {
+  const e = await setup(t);
+  await insertShipTask(e.env, "t_06", "home-web", "Ship to Video pipeline master");
+  const older = videoShip(e, "home-web", "Ship the video pipeline");
+  // The owner opened the older one's confirm, and left it.
+  const stale = await tapShip(e, older.id);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const newer = videoShip(e, "home-web", "Ship the video pipeline tonight");
+  await confirmShip(e, await tapShip(e, newer.id));
+  assert.equal(e.engine.store.get("ask", older.id).state, "confirming", "a confirm in progress finishes first");
+  // Cancelled, it's open again: the answered newer one retires it.
+  await e.rpc("cancelAskConfirm", { askId: older.id, revision: stale.ask.revision });
+  await e.shown();
+  const retired = e.engine.store.get("ask", older.id);
+  assert.deepEqual([retired.state, retired.closedReason], ["retired", RETIRED_SUPERSEDED_ANSWERED]);
+  assert.equal(confirmTokens(e, older.id), 0, "no confirm token is left");
+  // A stale card's tap: refused with the reason, nothing recorded.
+  const tapped = await e.rpc<{ ask: Ask; message: string }>("answerAsk", { askId: older.id, revision: retired.revision, option: "approve", surface: "tray" });
+  assert.deepEqual([tapped.ask.state, tapped.message], ["retired", RETIRED_SUPERSEDED_ANSWERED]);
+  assert.equal(tapAnswer(e.engine, { askId: older.id, revision: retired.revision, option: "approve" }).ask.state, "retired", "a tap straight on the engine too");
+  // No confirm opens, and the token its old confirm had applies nothing.
+  await assert.rejects(e.rpc("openAskConfirm", { askId: older.id, revision: retired.revision }));
+  await assert.rejects(e.rpc("confirmAsk", { askId: older.id, revision: stale.ask.revision, confirmToken: stale.confirmToken }));
+  await assert.rejects(e.rpc("confirmAsk", { askId: older.id, revision: retired.revision, confirmToken: stale.confirmToken }));
+  await assert.rejects(e.rpc("reconfirmAsk", { askId: older.id, revision: retired.revision }));
+  const final = e.engine.store.get("ask", older.id);
+  assert.deepEqual([final.state, final.answer], ["retired", null], "not approved");
+  assert.deepEqual(grantsOf(e, older.id), [], "no grant, ever");
+});
+
+test("a newer ask that was retired or superseded, or answered in another chat, leaves the older one open", async (t) => {
+  const e = await setup(t);
+  await insertShipTask(e.env, "t_06", "home-web", "Ship to Video pipeline master");
+  const older = videoShip(e, "home-web", "Ship the video pipeline");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const retired = videoShip(e, "home-web", "Ship the video pipeline today");
+  e.engine.retire(retired.id, retired.revision, RETIRED_EXPIRED);
+  const superseded = videoShip(e, "home-web", "Ship the video pipeline now");
+  e.engine.putAsk(superseded, { state: "superseded" });
+  // The same ship, answered in the task's own chat: another chat, so both stay.
+  const inTask = videoShip(e, "chat-t_06", "Ship the video pipeline from its chat");
+  await confirmShip(e, await tapShip(e, inTask.id));
+  assert.equal(e.engine.store.get("ask", inTask.id).state, "answered");
+  assert.deepEqual(e.team.relevance.pass(), []);
+  const { yourMove } = await e.shown();
+  assert.equal(e.engine.store.get("ask", older.id).state, "open");
+  assert.ok(yourMove.includes(older.id), "it still asks");
+  assert.deepEqual(e.retiredEvents(older.id), []);
+});
+
+test("an adopted decision answered in the tray retires the older one about the same pull request from the same lead", async (t) => {
+  const e = await setup(t);
+  const question = { question: "Merge PR #105 into main?", shortLabel: "Merge PR #105", context: "https://github.com/acme/web/pull/105" };
+  const first = e.decision(question);
+  await e.shown();
+  const older = e.adopted(first.id);
+  // The owner opened its confirm and left it; the lead asks again meanwhile.
+  const tapped = (await e.rpc<{ ask: Ask }>("answerAsk", { askId: older.id, revision: older.revision, option: "0", surface: "tray" })).ask;
+  assert.equal(tapped.state, "confirming");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = e.decision(question);
+  await e.shown();
+  const newer = e.adopted(second.id);
+  assert.equal(e.adopted(first.id).state, "confirming", "a confirm in progress finishes first");
+  // The owner answers the newer one.
+  const chosen = (await e.rpc<{ ask: Ask }>("answerAsk", { askId: newer.id, revision: newer.revision, option: "0", surface: "tray" })).ask;
+  const opened = await e.rpc<{ ask: Ask; confirmToken: string }>("openAskConfirm", { askId: newer.id, revision: chosen.revision });
+  await e.rpc<Ask>("confirmAsk", { askId: newer.id, revision: opened.ask.revision, confirmToken: opened.confirmToken });
+  await e.shown();
+  assert.equal(e.adopted(second.id).state, "answered");
+  // The older confirm is cancelled: open again, it retires, and its decision is withdrawn unanswered.
+  await e.rpc("cancelAskConfirm", { askId: older.id, revision: tapped.revision });
+  const { yourMove } = await e.shown();
+  const after = e.adopted(first.id);
+  assert.deepEqual([after.state, after.closedReason, after.answer], ["retired", RETIRED_SUPERSEDED_ANSWERED, null]);
+  assert.equal(e.retiredEvents(older.id)[0]?.supersededBy, newer.id);
+  assert.ok(!yourMove.includes(older.id));
+  const withdrawn = e.env.store.decision(first.id)!;
+  assert.deepEqual([withdrawn.status, withdrawn.answer], ["withdrawn", null]);
   e.nothingGranted();
 });
 
