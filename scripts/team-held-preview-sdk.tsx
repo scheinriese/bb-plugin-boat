@@ -23,7 +23,7 @@ export const experimental_useRpcMutation = ({ method }: { method: string }) => {
 const paths: Record<string, string> = {
   Clock: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 7v5l3 2",
   Check: "M4 12.5l5 5L20 6.5", Lock: "M5 11V8a7 7 0 0 1 14 0v3M4 11h16v10H4z",
-  ArrowRight: "M4 12h16M14 6l6 6-6 6",
+  ArrowRight: "M4 12h16M14 6l6 6-6 6", ChevronRight: "M9 6l6 6-6 6",
 };
 export const experimental_Icon = ({ name, className }: { name: string; className?: string }) =>
   <svg className={className} data-icon-root="" viewBox="0 0 24 24" fill="none"

@@ -12,6 +12,8 @@ import type { ProjectDto } from "../contract";
 export { heldFixture } from "./team-held-fixture";
 export { shipReadFixture } from "./team-ship-read-fixture";
 export { taskAsksFixture } from "./team-task-asks-fixture";
+export { cleanupFixture } from "./team-cleanup-fixture";
+import { cleanupWarnings } from "./team-cleanup-fixture";
 import { RETIRED_REPO_WIDE, RETIRED_SHIPPED } from "../src/team/stale-asks";
 import { RETIRED_SANDBOX_DELETED, RETIRED_SUPERSEDED } from "../src/team/relevance";
 import { collectYourMove } from "../src/team/your-move";
@@ -19,6 +21,7 @@ import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
 import { shipLabels } from "../src/team/ask-labels";
 import { finishedAsks, type TaskWorkFacts } from "../src/team/finished-asks";
+import { KEPT_DIRTY } from "../src/archive-work";
 /**
  * What Harbormaster's task records say for the fictional tasks the scenes
  * name: the auto-ship check fix shipped at 15:20, after its last turn.
@@ -41,6 +44,9 @@ const TRAY_MOMENTS: Record<string, string> = {
   "tray-calm-open": "15:45",
   "tray-long-labels": "09:00",
   "tray-long-labels-folded": "09:00",
+  // Quiet, so the Cleanup group sits under two asks.
+  "tray-cleanup-kept": "09:00",
+  "tray-cleanup-clearing": "09:00",
   "ask-long-labels": "09:00",
   "confirm-long-labels": "09:00",
   "board-long-labels": "09:00",
@@ -86,6 +92,10 @@ export const TEAM_PREVIEW_SCENES = [
   "tray-calm-open",
   "tray-long-labels",
   "tray-long-labels-folded",
+  // Cleanup's Clear all (fictional): to try (confirm, Undo, the card it keeps), then a card it kept, then while it runs.
+  "tray-cleanup",
+  "tray-cleanup-kept",
+  "tray-cleanup-clearing",
   "ask-long-labels",
   "confirm-long-labels",
   "board-long-labels",
@@ -257,6 +267,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
     }
   }
   if (scene.startsWith("tray-calm")) calmScene(engine);
+  const cleanupState = scene === "tray-cleanup-kept" || scene === "tray-cleanup-clearing" ? cleanupScene(engine, scene === "tray-cleanup-clearing") : undefined;
   // The same long ship ask in the tray, on its own page (open and confirming), and in the board's detail.
   const longAskId = scene.includes("-long-labels")
     ? longLabelScene(engine, {
@@ -395,7 +406,7 @@ export function renderScene(scene: string, card = false, fixture?: TeamState) {
   const checkProposals = checks ? [CHECK_PROPOSAL] : [];
   const state =
     fixture ??
-    engine.state(false, items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null), [], checkProposals, retiredRows);
+    engine.state(false, items, finishedAsks(engine.store.list("ask"), (id) => PREVIEW_TASK_FACTS[id] ?? null), [], checkProposals, retiredRows, cleanupState);
   if (scene === "merge-flow") return `<div id="merge-demo"></div><script id="merge-fixture" type="application/json">${JSON.stringify(state).replaceAll("<", "\\u003c")}</script><script type="module" src="/merge-preview.js"></script>`;
   setTeamFixture(state);
   const chief = engine.chief()!;
@@ -586,6 +597,16 @@ function calmScene(engine: TeamEngine) {
  * it in that work's board detail; `confirming` taps it, with the commits the
  * plugin read, so its own page shows the full confirmation.
  */
+/**
+ * The tray's Cleanup after a Clear all (fictional, scripts/team-cleanup-fixture.ts):
+ * the oldest card it kept says why under it; while clearing, every card is busy.
+ */
+function cleanupScene(engine: TeamEngine, clearing: boolean): TeamState["cleanup"] {
+  const ids = cleanupWarnings(engine);
+  return clearing
+    ? { kept: [], busy: ids }
+    : { kept: [{ askId: ids[0], reason: KEPT_DIRTY, at: "2026-11-26T08:55:00Z" }], busy: [] };
+}
 function longLabelScene(
   engine: TeamEngine,
   { assignmentId = null, confirming = false }: { assignmentId?: string | null; confirming?: boolean } = {},
