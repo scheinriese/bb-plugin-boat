@@ -2,6 +2,7 @@ import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
 import { approvalOnHold, headsScript, parseHeads, REVIEW_HOLD, sameHeads, shortSha, type HeadRead } from "./review-heads.ts";
+import { archiveScript, KEPT_NO_CHECKOUT, parseArchive, type ArchiveOutcome, type ArchiveTarget } from "./archive-work.ts";
 import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -5775,6 +5776,49 @@ export class BoatService {
       .finally(() => this.sandboxWakes.delete(sandboxId));
     this.sandboxWakes.set(sandboxId, wake);
     return wake;
+  }
+
+  /**
+   * Archive a task's unshipped work before Clear all lets it go
+   * (src/archive-work.ts): wake its stopped sandbox (one wake at a time per
+   * sandbox, as a confirm's read does), then push each repo's head to
+   * refs/archive/<task-id> on its origin and read it back. The sandbox is
+   * held meanwhile, so nothing stops it halfway. Fails closed: a dirty tree,
+   * a missing checkout, a sandbox that doesn't wake, a push or a read-back
+   * that fails is a reason to keep the task, never to let it go.
+   */
+  async archiveWork(taskId: string, signal?: AbortSignal): Promise<ArchiveOutcome> {
+    const task = this.mustGet(taskId);
+    const targets: ArchiveTarget[] =
+      task.repoPath === null || task.baseBranch === null
+        ? []
+        : [
+            { path: task.repoPath, baseBranch: task.baseBranch, repo: task.repo },
+            ...task.extraRepos
+              .filter((extra): extra is { repo: string; baseBranch: string; path: string } => typeof extra.path === "string")
+              .map((extra) => ({ path: extra.path, baseBranch: extra.baseBranch, repo: extra.repo || null })),
+          ];
+    const sandboxId = task.sandboxId;
+    if (sandboxId === null || targets.length === 0) return { ok: false, reason: KEPT_NO_CHECKOUT };
+    const kept = (why: string) => ({ ok: false as const, reason: `${why}, so it was kept.` });
+    const provider = this.sandboxProvider(task);
+    const sandbox = await provider.findInfo(sandboxId, signal).catch((error: unknown) => {
+      this.hooks.log.warn(`archive ${task.id}: info ${sandboxId}: ${errorText(error)}`);
+      return undefined;
+    });
+    if (sandbox === undefined) return kept("Its sandbox couldn't be reached");
+    if (sandbox === null) return kept("Its sandbox is gone");
+    if (!ACTIVE_STATES.has(sandbox.state) && !(await this.wakeToRead(sandboxId, task.id, signal))) return kept("Its sandbox didn't wake");
+    const release = this.claim(sandboxId);
+    try {
+      const result = await provider.exec(sandboxId, archiveScript(targets, task.id), { timeoutMs: 180_000, signal });
+      return parseArchive(result.stdout, result.exitCode, targets, task.id);
+    } catch (error) {
+      this.hooks.log.warn(`archive ${task.id}: ${errorText(error)}`);
+      return kept("Its work couldn't be archived");
+    } finally {
+      release();
+    }
   }
 
   /**
