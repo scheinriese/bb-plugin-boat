@@ -1364,15 +1364,20 @@ the reason its card shows, when:
   it missing from its provider's list and the provider answered for it with
   a real "not found" (`sandbox-gone` in the task's history). A list or
   lookup that fails decides nothing;
-- a newer open ask replaces it: same kind of question about exactly the
+- a newer ask replaces it: same kind of question about exactly the
   same tasks and pull requests, from the same chat (the ask's own chat;
   for an adopted decision, its orchestrator's), both adopted or both
-  Team's own, and both open (one mid-confirm waits: a cancelled confirm is
-  open again, and replaces the older then). An ask whose chat isn't known
-  never replaces another or is replaced: "A newer ask about the same
-  work replaced this one." The
-  ledger's `retired` event names the newer ask (`supersededBy`); the card
-  never shows an id;
+  Team's own. The older one must be open, and the newer one open ("A
+  newer ask about the same work replaced this one.") or answered ("A newer
+  ask about the same work was answered, so this one no longer needs
+  you."); with both, the answered one counts. A newer one mid-confirm,
+  being checked (verifying) or in its hold waits: a cancelled confirm is
+  open again, and replaces the older then. One that was withdrawn,
+  expired, superseded or retired never replaces anything. An ask whose chat isn't known never replaces another
+  or is replaced. The ledger's `retired` event names the newer ask
+  (`supersededBy`); the card never shows an id. Answered asks are only
+  read for this (those created after the oldest open ask in a known chat,
+  `TeamStore.answeredAsksSince`), never retired by it;
 - its grant expired (the rules above).
 
 **Retiring fails closed.** It only closes the question: it never presses an

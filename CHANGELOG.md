@@ -12,14 +12,19 @@
   Harbormaster decision and retires it, with a plain reason on its card,
   when its pull request merged or was closed, its task shipped, was
   cancelled or was closed, its sandbox was deleted (Ship or let go), a
-  newer ask about exactly the same work replaced it, or its grant expired.
-  Pull requests are read through `gh` in one read-only query for up to 20,
-  in the background, at most once every 2 minutes each; a lookup that fails
-  keeps the card. One closed without merging is checked again, at most
-  every 15 minutes for 30 days: reopened, its task comes back (a fresh
-  Review ask or its Merge row), while the retired card stays retired. A
-  newer ask replaces an older one only in the same chat. A ready pull request task from before Team, with no ask,
-  loses its Merge row the same way. Retiring fails closed: it never
+  newer ask about exactly the same work replaced it or was answered, or
+  its grant expired. Pull requests are read through `gh` in one read-only
+  query for up to 20, in the background, at most once every 2 minutes
+  each; a lookup that fails keeps the card. One closed without merging is
+  checked again, at most every 15 minutes for 30 days: reopened, its task
+  comes back (a fresh Review ask or its Merge row), while the retired card
+  stays retired. A newer ask replaces an older one only in the same chat,
+  and only while it's open or answered: a ship ask raised again with a due
+  time and answered there ("A newer ask about the same work was answered,
+  so this one no longer needs you.") takes the older one with it, while
+  one mid-confirm, or one that was itself retired or replaced, leaves it.
+  A ready pull request task from before Team, with no ask, loses its Merge
+  row the same way. Retiring fails closed: it never
   answers, approves, ships, merges or lets go of anything, uses or creates
   no grant, and a retired ask (the new `retired` state) can never be
   approved afterwards; an adopted decision is withdrawn with it,
