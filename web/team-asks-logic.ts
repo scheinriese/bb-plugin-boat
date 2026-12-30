@@ -1,6 +1,7 @@
 // Pure rules for the ask surfaces beside a chat's composer (HANDOFF §3.4–3.6,
 // §3.8, §3.9 and §6). No React and no SDK, so they can be tested directly.
 import {
+  CLEAR_ALL_MAX,
   askConfirmLabel,
   isMergeAsk,
   isShipScopeAsk,
@@ -319,12 +320,14 @@ export const trayFoldKey = (threadId: string) => `boat.team.trayFolded:${threadI
 export const trayCleanupKey = (threadId: string) => `boat.team.trayCleanupFolded:${threadId}`;
 /**
  * The Cleanup cards Clear all would let go of: open, with no due time, and
- * not being worked on by a Clear all already. The server checks each one
- * again (src/team/cleanup.ts) and leaves anything else as it is.
+ * not being worked on by a Clear all already; the whole group, up to the
+ * CLEAR_ALL_MAX one Clear all takes (any more stay for the next one). The
+ * server checks each one again (src/team/cleanup.ts) and leaves anything
+ * else as it is.
  */
 export function clearAllAsks(cleanup: readonly Ask[], state: Pick<TeamState, "cleanup">): Ask[] {
   const busy = new Set(state.cleanup?.busy ?? []);
-  return cleanup.filter((a) => a.state === "open" && !a.due && !!a.legacyDecisionId && !busy.has(a.id));
+  return cleanup.filter((a) => a.state === "open" && !a.due && !!a.legacyDecisionId && !busy.has(a.id)).slice(0, CLEAR_ALL_MAX);
 }
 /** Clear all's one confirm: "Let go of 3 old items? Their work is archived first, so nothing is lost." */
 export const clearAllQuestion = (count: number) =>

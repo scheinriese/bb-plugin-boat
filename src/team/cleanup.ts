@@ -34,10 +34,15 @@
 // Let it go by hand." A submodule's commits live in a repo of its own, which
 // no archive here holds; the read in step 4 checks again. The log says
 // "skipped" with the code, and the job's last line counts every outcome.
-// Undo stops every card not let go yet. Archives already made stay, which
-// is harmless.
+// The whole Cleanup group goes in one job (up to CLEAR_ALL_MAX cards), with
+// one confirm, one Undo window, one start line and one last line; more than
+// CLEAR_ALL_BATCH cards are worked through a batch at a time. Every card
+// still goes only after its own archive, so a failure in one batch keeps
+// only that card.
+// Undo stops every card not let go yet, in every batch. Archives already
+// made stay, which is harmless.
 import { randomUUID } from "node:crypto";
-import type { Ask, CleanupState } from "../../contract-team.ts";
+import { CLEAR_ALL_MAX, type Ask, type CleanupState } from "../../contract-team.ts";
 import type { OwnerConsent } from "../../contract-consent.ts";
 import { assertOwnerConsent, type OwnerTap } from "../owner-consent.ts";
 import { holdDecision } from "../decision-answers.ts";
@@ -51,6 +56,14 @@ import type { TeamEngine } from "./engine.ts";
 export const CLEAR_ALL_UNDO_MS = 10_000;
 /** Cards worked on at once. */
 export const CLEAR_ALL_CONCURRENCY = 2;
+/**
+ * Cards per batch: a Clear all of more works through them a batch at a
+ * time (archive, the Undo window, let go), under the one confirm, job and
+ * Undo window. Each card still goes only after its own archive.
+ */
+export const CLEAR_ALL_BATCH = 200;
+/** Task ids the start line names; more are counted. */
+const LOGGED_IDS = 200;
 /** The newest manifest entries kept (the bundles themselves stay in the plugin's data folder). */
 export const MANIFEST_LIMIT = 2000;
 /** Refs listed per manifest entry (a repo with more lists the first ones; the bundle has them all). */
@@ -349,15 +362,20 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
   }
   const summary = (job: Job) => clearAllSummary(job.items.map((item) => item.outcome));
   async function run(job: Job) {
-    // Every card at once, in order; the limiters keep it to `concurrency` per step.
-    await Promise.all(
-      job.items.map((item) =>
-        one(job, item).catch(() => {
-          item.outcome ??= "unexpected";
-          log(`Clear all stopped on ${item.taskId}: unexpected`);
-        }),
-      ),
-    );
+    // A batch at a time; in a batch, every card at once, in order, and the
+    // limiters keep it to `concurrency` per step. A card that fails, in any
+    // batch, is kept on its own: every other card still goes only after its
+    // own archive, and Undo stops every card not let go yet, in every batch.
+    for (let at = 0; at < job.items.length; at += CLEAR_ALL_BATCH) {
+      await Promise.all(
+        job.items.slice(at, at + CLEAR_ALL_BATCH).map((item) =>
+          one(job, item).catch(() => {
+            item.outcome ??= "unexpected";
+            log(`Clear all stopped on ${item.taskId}: unexpected`);
+          }),
+        ),
+      );
+    }
     for (const item of job.items) busy.delete(item.askId);
     jobs.delete(job.id);
     log(summary(job));
@@ -401,7 +419,10 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
           if (kept()[item.askId]) note(item.askId, null);
         }
         jobs.set(job.id, job);
-        log(`Clear all started for ${ready.length} card${ready.length === 1 ? "" : "s"}: ${ready.map((i) => i.taskId).join(", ")}`);
+        const batches = Math.ceil(ready.length / CLEAR_ALL_BATCH);
+        const named = ready.slice(0, LOGGED_IDS).map((i) => i.taskId).join(", ");
+        const more = ready.length > LOGGED_IDS ? ` and ${ready.length - LOGGED_IDS} more` : "";
+        log(`Clear all started for ${ready.length} card${ready.length === 1 ? "" : "s"}${batches > 1 ? ` in ${batches} batches` : ""}: ${named}${more}`);
         const done = run(job).finally(() => running.delete(done));
         running.add(done);
         engine.changed();
@@ -426,8 +447,8 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
         kept: Object.entries(kept())
           .filter(([askId]) => live.has(askId))
           .map(([askId, entry]) => ({ askId, reason: entry.reason, at: entry.at }))
-          .slice(-500),
-        busy: [...busy.keys()].slice(0, 500),
+          .slice(-CLEAR_ALL_MAX),
+        busy: [...busy.keys()].slice(0, CLEAR_ALL_MAX),
       };
     },
     /** The manifest of what Clear all archived, oldest first. */

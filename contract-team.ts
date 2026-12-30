@@ -481,9 +481,11 @@ export type RetiredRow = z.infer<typeof retiredRowSchema>;
  * kept, each with why in plain words (an archive that failed, a dirty tree,
  * a card that changed meanwhile), and the cards a Clear all is working on now.
  */
+/** The most cards one Clear all takes: every card Your move can hold (its 2000), so the whole Cleanup group. */
+export const CLEAR_ALL_MAX = 2000;
 export const cleanupStateSchema = z.object({
-  kept: z.array(z.object({ askId: z.string().max(100), reason: z.string().max(400), at: z.string() })).max(500).default([]),
-  busy: z.array(z.string().max(100)).max(500).default([]),
+  kept: z.array(z.object({ askId: z.string().max(100), reason: z.string().max(400), at: z.string() })).max(CLEAR_ALL_MAX).default([]),
+  busy: z.array(z.string().max(100)).max(CLEAR_ALL_MAX).default([]),
 });
 export type CleanupState = z.infer<typeof cleanupStateSchema>;
 export const beforeTeamTaskSchema = z.object({
@@ -665,10 +667,11 @@ export const teamRpcContract = defineRpcContract({
    * each task's work first (src/team/cleanup.ts). The owner's tap only: a UI
    * handler, never an agent tool or a CLI command. Cards that aren't in
    * Cleanup now are left as they are (`skipped`). Nothing is let go before
-   * `undoUntil`.
+   * `undoUntil`. The whole Cleanup group in one call (up to CLEAR_ALL_MAX):
+   * one confirm, one job, one Undo window, worked through in batches.
    */
   confirmClearAll: {
-    input: z.object({ items: z.array(z.object({ askId: text(100), revision: z.number().int() })).min(1).max(200) }),
+    input: z.object({ items: z.array(z.object({ askId: text(100), revision: z.number().int() })).min(1).max(CLEAR_ALL_MAX) }),
     output: z.object({ jobId: z.string(), count: z.number().int(), skipped: z.number().int(), undoUntil: z.string() }),
   },
   /** Undo a Clear all: every card it hasn't let go yet stays (archives already made stay too). */

@@ -17,7 +17,7 @@ import { insertShipTask } from "./ship-heads.ts";
 import { ownerTap } from "./owner-tap.ts";
 import { archiveSandbox } from "./archive-sandbox.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
-import { KEPT_CHANGED, type ArchiveManifestEntry } from "../src/team/cleanup.ts";
+import { CLEAR_ALL_BATCH, KEPT_CHANGED, type ArchiveManifestEntry } from "../src/team/cleanup.ts";
 import { ARCHIVE_FAILURES, KEPT_DIRTY, fingerprintOf } from "../src/archive-work.ts";
 import { NOT_OWNER } from "../src/owner-consent.ts";
 import { answerSource } from "../contract-consent.ts";
@@ -25,7 +25,7 @@ import { clearAllAsks, clearAllKept, clearAllQuestion, trayModel } from "../web/
 import type { ArchivedWork, ArchiveSandbox as SandboxRef } from "../src/service.ts";
 import type { ArchivedRepo } from "../src/archive-work.ts";
 import type { Runtime } from "../src/runtime.ts";
-import type { Ask, TeamState } from "../contract-team.ts";
+import { CLEAR_ALL_MAX, teamRpcContract, type Ask, type TeamState } from "../contract-team.ts";
 
 const DAY = 86_400_000;
 
@@ -404,6 +404,104 @@ test("Undo within the window keeps every card; nothing is let go", async (t) => 
   assert.deepEqual([state.cleanup.kept, state.cleanup.busy], [[], []], "kept on the owner's word: no note");
   // A second Undo has nothing left to stop.
   assert.equal((await e.rpc<{ stopped: number }>("undoClearAll", { jobId: started.jobId })).stopped, 0);
+});
+
+/** More cards than one batch (CLEAR_ALL_BATCH, 200) takes: 205 stale tasks in Cleanup. */
+const MANY = Array.from({ length: CLEAR_ALL_BATCH + 5 }, (_, i) => `t_${(i + 1).toString(16).padStart(8, "0")}`);
+
+test("201+ cards are all handled under one confirm, one job and one Undo window; a failure in one batch keeps only its own card", async (t) => {
+  const e = await setup(t, { undoMs: 300 });
+  e.env.boat.limitsValue.maxActiveSandboxes = MANY.length * 2;
+  await e.stale(...MANY);
+  const { cleanup, clearable } = await e.cleanupGroup();
+  assert.equal(cleanup.length, MANY.length, "all of them are in Cleanup");
+  assert.equal(clearable.length, MANY.length, "the tray sends the whole group");
+  const taskOf = new Map(MANY.map((id) => [e.askFor(id).id, id]));
+  const ids = clearable.map((a) => taskOf.get(a.id)!);
+  // One card in the first batch can't be verified; two in the second are dirty or have a submodule.
+  const [first, second, third] = [ids[3]!, ids[CLEAR_ALL_BATCH + 1]!, ids[CLEAR_ALL_BATCH + 3]!];
+  e.sandbox.answers.set(first, "verify");
+  e.sandbox.answers.set(second, "dirty");
+  e.sandbox.answers.set(third, "submodule");
+  const closedAt = new Map<string, number>();
+  const close = e.env.service.closeTask.bind(e.env.service);
+  e.env.service.closeTask = (async (id: string, opts: Parameters<typeof close>[1]) => {
+    closedAt.set(id, Date.now());
+    return close(id, opts);
+  }) as typeof e.env.service.closeTask;
+  // One call, one job, one Undo window for all of them.
+  const started = await e.clearAll(clearable);
+  assert.deepEqual([started.count, started.skipped], [MANY.length, 0]);
+  assert.equal((await e.state()).cleanup.busy.length, MANY.length, "every card is being worked on, in every batch");
+  await e.team.cleanup.settled();
+  const failed = new Set([first, second, third]);
+  for (const id of ids) {
+    if (failed.has(id)) continue;
+    assert.equal(e.status(id), "cancelled", id);
+    const archived = e.order.indexOf(`archive:${id}`);
+    assert.ok(archived >= 0 && archived < e.order.indexOf(`close:${id}`), `${id}: let go only after its own archive`);
+    assert.ok(closedAt.get(id)! >= Date.parse(started.undoUntil), `${id}: not let go inside the Undo window`);
+  }
+  // The second batch starts after the first: its first archive comes after the first batch's last.
+  const firstBatchArchives = ids.slice(0, CLEAR_ALL_BATCH).map((id) => e.order.indexOf(`archive:${id}`));
+  assert.ok(Math.max(...firstBatchArchives) < e.order.indexOf(`archive:${ids[CLEAR_ALL_BATCH]!}`));
+  // The failed ones stay, each with its own reason, in its own batch.
+  const state = await e.state();
+  for (const [id, reason] of [[first, ARCHIVE_FAILURES["archive-verification-failed"]], [second, KEPT_DIRTY], [third, ARCHIVE_FAILURES["has-submodule"]]] as const) {
+    assert.equal(e.status(id), "idle", id);
+    assert.equal(clearAllKept(e.askFor(id), state), reason, id);
+    assert.ok(!closedAt.has(id), `${id} isn't let go`);
+    assert.ok(e.env.boat.sandboxes.has(`bx_${id}`), `${id}: its sandbox stays, with the work`);
+  }
+  assert.equal(e.team.cleanup.manifest().length, MANY.length - 3, "one manifest entry per archived card, across both batches");
+  assert.deepEqual(state.cleanup.busy, []);
+  assert.deepEqual(state.cleanup.kept.map((k) => k.askId).sort(), [first, second, third].map((id) => e.askFor(id).id).sort());
+  // One start line and one summary for the whole job.
+  const logs = e.harness.inspection.logEntries.map((l) => l.message);
+  const starts = logs.filter((l) => l.startsWith("Clear all started"));
+  assert.equal(starts.length, 1, logs.join("\n"));
+  assert.match(starts[0]!, new RegExp(`^Clear all started for ${MANY.length} cards in 2 batches: ${ids[0]}, .* and 5 more$`));
+  assert.deepEqual(
+    logs.filter((l) => l.startsWith("Clear all finished")),
+    [`Clear all finished for ${MANY.length} cards: ${MANY.length - 3} let go, 2 kept (archive-verification-failed 1, uncommitted-changes 1), 1 skipped (has-submodule 1)`],
+  );
+});
+
+test("201+ cards: one Undo inside the window keeps every card in every batch; the later batch isn't even archived", async (t) => {
+  const e = await setup(t, { undoMs: 5_000 });
+  e.env.boat.limitsValue.maxActiveSandboxes = MANY.length * 2;
+  await e.stale(...MANY);
+  const { clearable } = await e.cleanupGroup();
+  assert.equal(clearable.length, MANY.length);
+  const taskOf = new Map(MANY.map((id) => [e.askFor(id).id, id]));
+  const ids = clearable.map((a) => taskOf.get(a.id)!);
+  const started = await e.clearAll(clearable);
+  assert.equal(started.count, MANY.length);
+  const undone = await e.rpc<{ stopped: number }>("undoClearAll", { jobId: started.jobId });
+  assert.equal(undone.stopped, MANY.length, "Undo stops all of them, in every batch");
+  await e.team.cleanup.settled();
+  assert.ok(Date.now() < Date.parse(started.undoUntil), "settled inside the Undo window: Undo doesn't wait for it");
+  assert.ok(MANY.every((id) => e.status(id) === "idle"));
+  assert.ok(!e.order.some((o) => o.startsWith("close:")));
+  assert.ok(ids.slice(CLEAR_ALL_BATCH).every((id) => !e.order.includes(`archive:${id}`)), "the second batch never started");
+  const { state, cleanup } = await e.cleanupGroup();
+  assert.equal(cleanup.length, MANY.length);
+  assert.deepEqual([state.cleanup.kept, state.cleanup.busy], [[], []]);
+  const logs = e.harness.inspection.logEntries.map((l) => l.message);
+  assert.deepEqual(logs.filter((l) => l.startsWith("Clear all undone")), [`Clear all undone: ${MANY.length} cards kept`]);
+  assert.deepEqual(logs.filter((l) => l.startsWith("Clear all finished")), [`Clear all finished for ${MANY.length} cards: 0 let go, 0 kept, 0 skipped, ${MANY.length} stopped by Undo`]);
+});
+
+test("one Clear all takes up to CLEAR_ALL_MAX cards; the tray sends no more than that", () => {
+  const item = (i: number) => ({ askId: `ask_${i}`, revision: 1 });
+  const schema = teamRpcContract.confirmClearAll.input;
+  assert.ok(schema.safeParse({ items: Array.from({ length: CLEAR_ALL_BATCH + 1 }, (_, i) => item(i)) }).success, "more than one batch");
+  assert.ok(schema.safeParse({ items: Array.from({ length: CLEAR_ALL_MAX }, (_, i) => item(i)) }).success);
+  assert.ok(!schema.safeParse({ items: Array.from({ length: CLEAR_ALL_MAX + 1 }, (_, i) => item(i)) }).success);
+  const asks = Array.from({ length: CLEAR_ALL_MAX + 3 }, (_, i) => ({ id: `ask_${i}`, state: "open", due: null, legacyDecisionId: `d_${i}` }) as unknown as Ask);
+  const sent = clearAllAsks(asks, { cleanup: { kept: [], busy: [] } });
+  assert.equal(sent.length, CLEAR_ALL_MAX, "the rest stay for the next Clear all");
+  assert.equal(sent[0]!.id, "ask_0");
 });
 
 test("Undo stops the cards not let go yet; one already let go stays let go, and archives stay", async (t) => {
