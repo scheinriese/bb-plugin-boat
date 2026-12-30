@@ -41,7 +41,9 @@ function bundle(branch: string, tag: string | null) {
 }
 
 /** What a checkout answers with: its archive (ok), or the step it fails at (the bundle script's codes). */
-export type SandboxAnswer = "ok" | "dirty" | "access" | "origin" | "verify";
+export type SandboxAnswer = "ok" | "dirty" | "access" | "origin" | "verify" | "submodule" | "subcheck";
+/** What the read before the let-go finds in a checkout besides its refs: a submodule now, or a check that fails. */
+export type SandboxRead = "submodule" | "subcheck";
 
 export interface ArchiveSandbox {
   /** Each task's answer to the bundle script (default ok). */
@@ -52,6 +54,8 @@ export interface ArchiveSandbox {
   stash(taskId: string): void;
   /** A tree that isn't clean any more, for the read before the let-go. */
   dirty(taskId: string): void;
+  /** What the read before the let-go finds besides the refs (a submodule since, or a check that fails). */
+  reads: Map<string, SandboxRead>;
   /** The checkout's refs now. */
   refs(taskId: string): ArchivedRef[];
   head: string;
@@ -67,6 +71,7 @@ export function archiveSandbox(names: { branch?: string; tag?: string } = {}): A
   const stashed = new Set<string>();
   const dirty = new Set<string>();
   const answers = new Map<string, SandboxAnswer>();
+  const reads = new Map<string, SandboxRead>();
   const order: string[] = [];
   const refs = (taskId: string): ArchivedRef[] => [
     { name: `refs/heads/${branch}`, sha: real.head, where: "bundle" },
@@ -79,6 +84,7 @@ export function archiveSandbox(names: { branch?: string; tag?: string } = {}): A
   const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
   return {
     answers,
+    reads,
     order,
     head: real.head,
     refs,
@@ -103,7 +109,7 @@ export function archiveSandbox(names: { branch?: string; tag?: string } = {}): A
       if (script.includes("BOAT_ARCHIVE_DROPPED")) return ok("BOAT_ARCHIVE_DROPPED\n");
       if (script.includes("BOAT_INVENTORY_DONE")) {
         order.push(`read:${task}`);
-        return ok(`BOAT_INVENTORY 0 ${dirty.has(task) ? "dirty" : "clean"} ${fingerprintOf(refs(task))}\nBOAT_INVENTORY_DONE\n`);
+        return ok(`BOAT_INVENTORY 0 ${reads.get(task) ?? (dirty.has(task) ? "dirty" : "clean")} ${fingerprintOf(refs(task))}\nBOAT_INVENTORY_DONE\n`);
       }
       return null;
     },

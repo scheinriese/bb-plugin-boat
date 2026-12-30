@@ -199,6 +199,55 @@ test("a dirty tree is kept: nothing is archived and nothing is let go", async (t
   assert.equal(e.status("t_0000000d"), "cancelled");
 });
 
+test("a task with a submodule is skipped with its label, and so is one Harbormaster can't check; neither is archived or let go", async (t) => {
+  const e = await setup(t);
+  await e.stale("t_0000000a", "t_0000000b", "t_0000000c");
+  // b's checkout has a submodule (a clean parent whose submodule commit isn't pushed); c's check fails.
+  e.sandbox.answers.set("t_0000000b", "submodule");
+  e.sandbox.answers.set("t_0000000c", "subcheck");
+  const { clearable } = await e.cleanupGroup();
+  await e.clearAll(clearable);
+  await e.team.cleanup.settled();
+  assert.deepEqual(["t_0000000a", "t_0000000b", "t_0000000c"].map(e.status), ["cancelled", "idle", "idle"]);
+  const state = await e.state();
+  assert.equal(clearAllKept(e.askFor("t_0000000b"), state), "It has a submodule, so it was skipped. Let it go by hand.");
+  assert.equal(clearAllKept(e.askFor("t_0000000c"), state), "Its repos couldn't be checked for submodules, so it was skipped. Let it go by hand.");
+  for (const id of ["t_0000000b", "t_0000000c"]) {
+    assert.deepEqual([e.askFor(id).state, e.askFor(id).answer], ["open", null], "still in Cleanup, unanswered");
+    assert.equal(e.env.store.latestEvent(id, "archived"), null);
+    assert.ok(e.env.boat.sandboxes.has(`bx_${id}`), "its sandbox stays, with the work");
+    assert.ok(!e.order.includes(`close:${id}`));
+  }
+  assert.deepEqual(e.team.cleanup.manifest().map((m) => m.taskId), ["t_0000000a"]);
+  // The log counts them as skipped, with the fixed code.
+  const logs = e.harness.inspection.logEntries.map((l) => l.message);
+  assert.ok(logs.includes("Clear all skipped t_0000000b: has-submodule"), logs.join("\n"));
+  assert.ok(logs.includes("Clear all skipped t_0000000c: submodule-check-failed"), logs.join("\n"));
+  assert.ok(logs.includes("Clear all finished for 3 cards: 1 let go, 0 kept, 2 skipped (has-submodule 1, submodule-check-failed 1)"), logs.join("\n"));
+});
+
+test("a submodule that turns up during the Undo window, or a check that fails then, keeps the card when it's read again", async (t) => {
+  const e = await setup(t, { undoMs: 400 });
+  await e.stale("t_0000000a", "t_0000000b", "t_0000000c");
+  const { clearable } = await e.cleanupGroup();
+  const started = await e.clearAll(clearable);
+  for (let i = 0; i < 400 && e.order.filter((o) => o.startsWith("archive:")).length < 3; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(Date.now() < Date.parse(started.undoUntil), "archived, still inside the Undo window");
+  e.sandbox.reads.set("t_0000000b", "submodule");
+  e.sandbox.reads.set("t_0000000c", "subcheck");
+  await e.team.cleanup.settled();
+  assert.deepEqual(["t_0000000a", "t_0000000b", "t_0000000c"].map(e.status), ["cancelled", "idle", "idle"]);
+  for (const id of ["t_0000000b", "t_0000000c"]) {
+    assert.ok(e.order.includes(`read:${id}`) && !e.order.includes(`close:${id}`), e.order.join(", "));
+    assert.equal(e.askFor(id).state, "open");
+  }
+  const state = await e.state();
+  assert.equal(clearAllKept(e.askFor("t_0000000b"), state), ARCHIVE_FAILURES["has-submodule"]);
+  assert.equal(clearAllKept(e.askFor("t_0000000c"), state), ARCHIVE_FAILURES["submodule-check-failed"]);
+  const logs = e.harness.inspection.logEntries.map((l) => l.message);
+  assert.ok(logs.includes("Clear all finished for 3 cards: 1 let go, 0 kept, 2 skipped (has-submodule 1, submodule-check-failed 1)"), logs.join("\n"));
+});
+
 test("right before the let-go the work is read again: anything new is archived again; a dirty tree or another sandbox keeps the card", async (t) => {
   const e = await setup(t, { undoMs: 400 });
   await e.stale("t_0000000a", "t_0000000b", "t_0000000c");

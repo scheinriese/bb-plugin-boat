@@ -29,6 +29,11 @@
 //    answer its decision.
 // A card whose archive fails, whose tree is dirty, or that changed meanwhile
 // stays, and the card says why in fixed words (no git output, URL or path).
+// A task with a git submodule in any of its checkouts (or one Harbormaster
+// can't check for them) is skipped: "It has a submodule, so it was skipped.
+// Let it go by hand." A submodule's commits live in a repo of its own, which
+// no archive here holds; the read in step 4 checks again. The log says
+// "skipped" with the code, and the job's last line counts every outcome.
 // Undo stops every card not let go yet. Archives already made stay, which
 // is harmless.
 import { randomUUID } from "node:crypto";
@@ -36,7 +41,7 @@ import type { Ask, CleanupState } from "../../contract-team.ts";
 import type { OwnerConsent } from "../../contract-consent.ts";
 import { assertOwnerConsent, type OwnerTap } from "../owner-consent.ts";
 import { holdDecision } from "../decision-answers.ts";
-import { ARCHIVE_FAILURES, archiveFailed, archiveLine, shownArchive, type ArchiveFailure, type ArchivedRef, type ArchivedRepo } from "../archive-work.ts";
+import { ARCHIVE_FAILURES, ARCHIVE_SKIPS, archiveFailed, archiveLine, shownArchive, type ArchiveFailure, type ArchivedRef, type ArchivedRepo } from "../archive-work.ts";
 import { isRetentionWarning } from "./native-ask.ts";
 import type { ArchivedWork, ArchiveSandbox, BoatService } from "../service.ts";
 import type { Decision, Task } from "../store.ts";
@@ -56,6 +61,25 @@ export const KEPT_BUSY = "It was being answered somewhere else, so it was kept."
 export const KEPT_OUTSIDE = "It isn't in Cleanup any more, so it was kept.";
 export const KEPT_CLOSE_FAILED = "Its task couldn't be closed, so it was kept.";
 const KEPT_GONE = "It's gone.";
+const isSkip = (code: string) => ARCHIVE_SKIPS.has(code as ArchiveFailure);
+
+/**
+ * The job's one line at the end: how many were let go, kept and skipped
+ * (with each code), and how many Undo stopped. "Clear all finished for 5
+ * cards: 2 let go, 1 kept (uncommitted-changes 1), 2 skipped (has-submodule 2)".
+ */
+export function clearAllSummary(outcomes: readonly (string | undefined)[]): string {
+  const letGo = outcomes.filter((o) => o === "let-go").length;
+  const undone = outcomes.filter((o) => o === undefined).length;
+  const codes = (skip: boolean) => {
+    const counts = new Map<string, number>();
+    for (const o of outcomes) if (o !== undefined && o !== "let-go" && isSkip(o) === skip) counts.set(o, (counts.get(o) ?? 0) + 1);
+    const n = [...counts.values()].reduce((a, b) => a + b, 0);
+    return `${n} ${skip ? "skipped" : "kept"}${n ? ` (${[...counts].sort(([a], [b]) => a.localeCompare(b)).map(([code, count]) => `${code} ${count}`).join(", ")})` : ""}`;
+  };
+  const cards = `${outcomes.length} card${outcomes.length === 1 ? "" : "s"}`;
+  return `Clear all finished for ${cards}: ${letGo} let go, ${codes(false)}, ${codes(true)}${undone ? `, ${undone} stopped by Undo` : ""}`;
+}
 
 /**
  * One archived repo of a task that Clear all let go, or tried to. Its names
@@ -133,6 +157,8 @@ interface Item {
   taskId: string;
   option: string;
   consent: OwnerConsent;
+  /** How it ended: "let-go", or the code it was kept or skipped with (none: Undo stopped it first). */
+  outcome?: string;
 }
 interface Job {
   id: string;
@@ -197,10 +223,11 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
     engine.store.saveSetting("cleanupKept", next);
     engine.changed();
   }
-  /** Keep a card: its note says why (fixed words), and the log says the code. */
+  /** Keep a card: its note says why (fixed words), and the log says the code (skipped: a task Clear all doesn't take, ARCHIVE_SKIPS). */
   function keep(item: Item, reason: string, code: string) {
+    item.outcome = code;
     note(item.askId, reason);
-    log(`Clear all kept ${item.taskId}: ${code}`);
+    log(`Clear all ${isSkip(code) ? "skipped" : "kept"} ${item.taskId}: ${code}`);
   }
   const keepFor = (item: Item, code: ArchiveFailure) => keep(item, ARCHIVE_FAILURES[code], code);
 
@@ -316,20 +343,24 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
         return { repo: shown.repo, path: shown.path, branch: shown.branch, head: repo.head, fingerprint: repo.fingerprint, bundle: repo.bundle?.file ?? null, sha256: repo.bundle?.sha256 ?? null, restore: repo.restore };
       }),
     });
+    item.outcome = "let-go";
     note(item.askId, null);
     log(`Clear all let go of ${item.taskId}. ${archivedText}`);
   }
+  const summary = (job: Job) => clearAllSummary(job.items.map((item) => item.outcome));
   async function run(job: Job) {
     // Every card at once, in order; the limiters keep it to `concurrency` per step.
     await Promise.all(
       job.items.map((item) =>
         one(job, item).catch(() => {
+          item.outcome ??= "unexpected";
           log(`Clear all stopped on ${item.taskId}: unexpected`);
         }),
       ),
     );
     for (const item of job.items) busy.delete(item.askId);
     jobs.delete(job.id);
+    log(summary(job));
     engine.changed();
   }
 

@@ -72,8 +72,8 @@ function repo(dir: string, name: string, commits = 2) {
   return { origin, worker, seed, target: { path: worker, repo: `acme/${name}` } satisfies ArchiveTarget };
 }
 
-/** The "sandbox": bash on this machine, with its own HOME (where the bundle is staged). */
-function sandbox(dir: string): { home: string; exec: ArchiveExec; scripts: string[] } {
+/** The "sandbox": bash on this machine, with its own HOME (where the bundle is staged), and `env` on top. */
+function sandbox(dir: string, env: Record<string, string> = {}): { home: string; exec: ArchiveExec; scripts: string[] } {
   const home = join(dir, "sandbox-home");
   mkdirSync(home, { recursive: true });
   const scripts: string[] = [];
@@ -82,7 +82,7 @@ function sandbox(dir: string): { home: string; exec: ArchiveExec; scripts: strin
     scripts,
     exec: async (script) => {
       scripts.push(script);
-      const result = spawnSync("bash", ["-c", script], { env: { ...ENV, HOME: home }, encoding: "utf8", maxBuffer: 64 << 20 });
+      const result = spawnSync("bash", ["-c", script], { env: { ...ENV, HOME: home, ...env }, encoding: "utf8", maxBuffer: 64 << 20 });
       return { stdout: result.stdout, exitCode: result.status };
     },
   };
@@ -271,6 +271,83 @@ test("the read before the let-go sees a commit, a stash, a tag, a dirty tree or 
   assert.equal(await archiveStillCurrent([{ ...web.target, path: join(dir, "gone") }], box.exec, [{ ...outcome.repos[0]!, path: join(dir, "gone") }]), "no-checkout");
   assert.equal(await archiveStillCurrent([web.target], async () => { throw new Error("socket closed"); }, outcome.repos), "sandbox-unreachable");
   assert.equal(await archiveStillCurrent([web.target], box.exec, []), "changed", "a checkout that wasn't archived");
+});
+
+/** A git on PATH that fails every call naming `failOn` (one of the submodule checks' own), and runs the real one otherwise. */
+function failingGit(dir: string, failOn: string): Record<string, string> {
+  const bin = join(dir, `bin-${failOn.replace(/\W/g, "")}`);
+  mkdirSync(bin, { recursive: true });
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = ${JSON.stringify(failOn)} ] && exit 1; done\nexec ${JSON.stringify(real)} "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  return { PATH: `${bin}:${process.env.PATH}` };
+}
+
+test("a clean checkout whose submodule has a commit origin doesn't is skipped, in fixed words, with nothing archived", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "boat-archive-"));
+  const web = repo(dir, "web", 1);
+  const lib = repo(dir, "lib", 0);
+  // The reviewer's case: a submodule, a commit in it that's on no origin, and the parent's commit recording it; the parent is clean.
+  git(web.worker, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", `file://${lib.origin}`, "lib");
+  writeFileSync(join(web.worker, "lib", "only-here.txt"), "the only copy\n");
+  git(join(web.worker, "lib"), "add", ".");
+  git(join(web.worker, "lib"), "commit", "--quiet", "-m", "unpushed");
+  git(web.worker, "add", "lib", ".gitmodules");
+  git(web.worker, "commit", "--quiet", "-m", "record the submodule");
+  assert.equal(git(web.worker, "status", "--porcelain", "--ignore-submodules=none"), "", "the parent is clean");
+  const archives = join(dir, "archives");
+  const box = sandbox(dir);
+  const outcome = await archiveTask({ taskId: TASK, targets: [web.target], exec: box.exec, dir: archives });
+  assert.deepEqual(outcome, { ok: false, code: "has-submodule", reason: "It has a submodule, so it was skipped. Let it go by hand." });
+  assert.equal(existsSync(archives), false, "nothing archived");
+  assert.equal(existsSync(join(box.home, ".boat-archive", TASK)), false);
+  // A second repo of the task with the submodule skips the whole task too.
+  const docs = repo(dir, "docs", 1);
+  const both = await archiveTask({ taskId: TASK, targets: [docs.target, web.target], exec: box.exec, dir: archives });
+  assert.equal(both.ok ? "ok" : both.code, "has-submodule");
+});
+
+test("a submodule only in the index, or only in commits origin doesn't have, is found too; one on origin's history isn't new", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "boat-archive-"));
+  const box = sandbox(dir);
+  // A gitlink in the index, with no .gitmodules and nothing initialized.
+  const web = repo(dir, "web", 1);
+  git(web.worker, "update-index", "--add", "--cacheinfo", `160000,${git(web.worker, "rev-parse", "HEAD")},vendor/x`);
+  git(web.worker, "commit", "--quiet", "-m", "a gitlink");
+  const indexed = await archiveTask({ taskId: TASK, targets: [web.target], exec: box.exec, dir: join(dir, "a") });
+  assert.equal(indexed.ok ? "ok" : indexed.code, "has-submodule");
+  // One added and removed again in unpushed commits: nothing in the tree or the index now, but it's in the work.
+  git(web.worker, "rm", "--quiet", "--cached", "vendor/x");
+  git(web.worker, "commit", "--quiet", "-m", "drop it again");
+  assert.equal(git(web.worker, "ls-files", "--stage").includes("160000"), false);
+  const history = await archiveTask({ taskId: TASK, targets: [web.target], exec: box.exec, dir: join(dir, "b") });
+  assert.equal(history.ok ? "ok" : history.code, "has-submodule");
+  // Once origin has those commits, the work has no submodule of its own: archived.
+  git(web.worker, "push", "--quiet", "origin", "HEAD:refs/heads/shipped");
+  const shipped = await archiveTask({ taskId: TASK, targets: [web.target], exec: box.exec, dir: join(dir, "c") });
+  assert.ok(shipped.ok, JSON.stringify(shipped));
+});
+
+test("a submodule check that fails skips the task, at the archive and at the read before the let-go", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "boat-archive-"));
+  const web = repo(dir, "web", 1);
+  for (const failOn of ["--stage", "--raw", "--git-common-dir"]) {
+    const box = sandbox(dir, failingGit(dir, failOn));
+    const outcome = await archiveTask({ taskId: TASK, targets: [web.target], exec: box.exec, dir: join(dir, "archives") });
+    assert.deepEqual(outcome, { ok: false, code: "submodule-check-failed", reason: "Its repos couldn't be checked for submodules, so it was skipped. Let it go by hand." }, failOn);
+  }
+  assert.equal(existsSync(join(dir, "archives")), false, "nothing archived");
+  // Archived fine, then the read before the let-go can't check: skipped.
+  const fine = await archiveTask({ taskId: TASK, targets: [web.target], exec: sandbox(dir).exec, dir: join(dir, "archives") });
+  assert.ok(fine.ok, JSON.stringify(fine));
+  assert.equal(await archiveStillCurrent([web.target], sandbox(dir).exec, fine.repos), "same");
+  for (const failOn of ["--stage", "--raw"])
+    assert.equal(await archiveStillCurrent([web.target], sandbox(dir, failingGit(dir, failOn)).exec, fine.repos), "submodule-check-failed", failOn);
+  // And a submodule added since (committed, so the tree is clean): skipped too.
+  const lib = repo(dir, "lib", 0);
+  git(web.worker, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", `file://${lib.origin}`, "lib");
+  git(web.worker, "commit", "--quiet", "-m", "a submodule since");
+  assert.equal(await archiveStillCurrent([web.target], sandbox(dir).exec, fine.repos), "has-submodule");
 });
 
 test("names git gave are shown without emails, links or tokens, capped; the restore file keeps them exactly", async () => {

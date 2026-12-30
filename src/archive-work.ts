@@ -71,7 +71,9 @@ export type ArchiveFailure =
   | "sandbox-asleep"
   | "sandbox-changed"
   | "work-changed"
-  | "work-unreadable";
+  | "work-unreadable"
+  | "has-submodule"
+  | "submodule-check-failed";
 
 /** The card's words for each code: fixed, so nothing from git or the sandbox shows. */
 export const ARCHIVE_FAILURES: Record<ArchiveFailure, string> = {
@@ -89,7 +91,15 @@ export const ARCHIVE_FAILURES: Record<ArchiveFailure, string> = {
   "sandbox-changed": "Its sandbox changed after it was archived, so it was kept.",
   "work-changed": "Its work changed after it was archived, so it was kept.",
   "work-unreadable": "Its work couldn't be read, so it was kept.",
+  "has-submodule": "It has a submodule, so it was skipped. Let it go by hand.",
+  "submodule-check-failed": "Its repos couldn't be checked for submodules, so it was skipped. Let it go by hand.",
 };
+/**
+ * Codes Clear all counts as skipped, not kept: a task it doesn't take at all
+ * (a submodule's commits live in a repo of their own, which no archive here
+ * holds), whatever the owner does in its chat.
+ */
+export const ARCHIVE_SKIPS: ReadonlySet<ArchiveFailure> = new Set(["has-submodule", "submodule-check-failed"]);
 export const KEPT_DIRTY = ARCHIVE_FAILURES["uncommitted-changes"];
 export const KEPT_NO_CHECKOUT = ARCHIVE_FAILURES["no-checkout"];
 export const isArchiveFailure = (code: unknown): code is ArchiveFailure => typeof code === "string" && Object.hasOwn(ARCHIVE_FAILURES, code);
@@ -185,11 +195,54 @@ boat_inventory() {
   { git log -g --format=%H refs/stash -- 2>/dev/null || true; } | awk '{ printf "stash %d %s\n", NR - 1, $1 }'
 }`;
 
+/**
+ * Shell functions: does the checkout in the current folder have a git
+ * submodule? Each prints yes or no, and exits non-zero when it can't tell
+ * (the caller keeps the task). boat_submodule_here: a .gitmodules file, a
+ * modules folder in its git dir (a submodule initialized there), or a
+ * submodule (a gitlink, mode 160000) in its index.
+ * boat_submodule_history (stdin: boat_inventory's lines; $1: origin's
+ * branch tips as just fetched): a gitlink added, changed or removed in any
+ * commit those refs, HEAD and stash entries reach that origin's branches
+ * don't, read from the commits' trees only (no rename detection, so a
+ * blobless checkout fetches nothing), whatever the checkout's config says
+ * to ignore. A ref that isn't a commit: its tree, if it has one.
+ */
+const SUBMODULE_FN = String.raw`boat_submodule_here() {
+  [ -e .gitmodules ] && { echo yes; return 0; }
+  SM_DIR=$(git rev-parse --git-dir 2>/dev/null) || return 1
+  SM_COMMON=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  if [ -e "$SM_DIR/modules" ] || [ -e "$SM_COMMON/modules" ]; then echo yes; return 0; fi
+  SM_INDEX=$(git ls-files --stage 2>/dev/null) || return 1
+  if grep -q '^160000 ' <<<"$SM_INDEX"; then echo yes; else echo no; fi
+}
+boat_submodule_history() {
+  SM_TIPS=
+  while read -r SM_A SM_B SM_C; do
+    case "$SM_A" in
+      (HEAD) [ "$SM_B" = none ] && continue; SM_T=$SM_B ;;
+      (stash) SM_T=$SM_C ;;
+      (*) SM_T=$SM_A ;;
+    esac
+    if SM_P=$(git rev-parse --verify -q "$SM_T^{commit}" 2>/dev/null); then SM_TIPS="$SM_TIPS $SM_P"
+    elif SM_P=$(git rev-parse --verify -q "$SM_T^{tree}" 2>/dev/null); then
+      SM_TREE=$(git ls-tree -r "$SM_P" 2>/dev/null) || return 1
+      if grep -q '^160000 ' <<<"$SM_TREE"; then echo yes; return 0; fi
+    fi
+  done
+  [ -n "$SM_TIPS" ] || { echo no; return 0; }
+  SM_NOT=
+  [ -z "$1" ] || SM_NOT="--not $1"
+  SM_RAW=$(git -c diff.ignoreSubmodules=none log --raw --root -m --no-renames --no-abbrev --ignore-submodules=none --format= $SM_TIPS $SM_NOT -- 2>/dev/null) || return 1
+  if grep -qE '^:[0-7]{6} 160000 |^:160000 ' <<<"$SM_RAW"; then echo yes; else echo no; fi
+}`;
+
 const PRELUDE = `set -uo pipefail
 export GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 LC_ALL=C
 ${SAFE_GIT_FN}
 ${CLEAN_TREE_FN}
-${INVENTORY_FN}`;
+${INVENTORY_FN}
+${SUBMODULE_FN}`;
 
 /**
  * The bundle script: every checkout clean and with an origin before
@@ -204,6 +257,8 @@ export function bundleScript(targets: readonly ArchiveTarget[], taskId: string, 
 STAGE=${stage(taskId)}
 fail() { echo "BOAT_ARCHIVE_ERROR $1 $2"; exit 3; }
 ${each((target, i) => `cd ${shellQuote(target.path)} 2>/dev/null || fail ${i} missing
+SM=$(boat_submodule_here) || fail ${i} subcheck
+[ "$SM" = no ] || fail ${i} submodule
 boat_clean_tree >/dev/null 2>&1 || fail ${i} dirty
 git remote get-url origin >/dev/null 2>&1 || fail ${i} origin`)}
 ${each((target, i) => `cd ${shellQuote(target.path)} 2>/dev/null || fail ${i} missing
@@ -223,6 +278,8 @@ awk '$1 == "HEAD" { if ($2 != "none") print "create refs/boat-archive/head " $2;
   $1 == "stash" { print "create refs/boat-archive/stash/" $2 " " $3; next }
   { print "create " $2 " " $1 }' "$W/inventory" | git --git-dir="$W/r.git" update-ref --stdin >/dev/null 2>&1 || fail ${i} bundle
 NOT=$(git for-each-ref --format='%(objectname)' refs/remotes/origin/ | LC_ALL=C sort -u | tr '\\n' ' ')
+SM=$(boat_submodule_history "$NOT" < "$W/inventory") || fail ${i} subcheck
+[ "$SM" = no ] || fail ${i} submodule
 BUNDLED=0
 if [ -n "$(git --git-dir="$W/r.git" for-each-ref --count=1)" ]; then
   if OUT=$(git --git-dir="$W/r.git" bundle create "$W/work.bundle" --all \${NOT:+--not $NOT} 2>&1); then BUNDLED=1
@@ -273,8 +330,16 @@ export function dropScript(taskId: string): string {
 export function inventoryScript(targets: readonly ArchiveTarget[]): string {
   return `${PRELUDE}
 ${targets.map((target, i) => `if cd ${shellQuote(target.path)} 2>/dev/null; then
-  if boat_clean_tree >/dev/null 2>&1; then STATE=clean; else STATE=dirty; fi
+  if ! SM=$(boat_submodule_here); then STATE=subcheck
+  elif [ "$SM" != no ]; then STATE=submodule
+  elif boat_clean_tree >/dev/null 2>&1; then STATE=clean
+  else STATE=dirty; fi
   if INV=$(boat_inventory); then FP=$(printf '%s\\n' "$INV" | boat_sha256); else FP=-; fi
+  if [ "$STATE" = clean ] && [ "$FP" != - ]; then
+    NOT=$(git for-each-ref --format='%(objectname)' refs/remotes/origin/ | LC_ALL=C sort -u | tr '\\n' ' ')
+    if ! SM=$(boat_submodule_history "$NOT" <<<"$INV"); then STATE=subcheck
+    elif [ "$SM" != no ]; then STATE=submodule; fi
+  fi
   echo "BOAT_INVENTORY ${i} $STATE $FP"
 else echo "BOAT_INVENTORY ${i} missing -"; fi`).join("\n")}
 echo "BOAT_INVENTORY_DONE"
@@ -290,6 +355,8 @@ const STEP_FAILURE: Record<string, ArchiveFailure> = {
   bundle: "archive-verification-failed",
   verify: "archive-verification-failed",
   large: "archive-too-large",
+  submodule: "has-submodule",
+  subcheck: "submodule-check-failed",
 };
 
 const SHA = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
@@ -532,7 +599,9 @@ export async function archiveStillCurrent(targets: readonly ArchiveTarget[], exe
   }
   if (out.exitCode !== 0 || !/^BOAT_INVENTORY_DONE$/m.test(out.stdout)) return "work-unreadable";
   for (const [i, repo] of archived.entries()) {
-    const line = new RegExp(`^BOAT_INVENTORY ${i} (clean|dirty|missing) ([0-9a-f]{64}|-)$`, "m").exec(out.stdout);
+    const line = new RegExp(`^BOAT_INVENTORY ${i} (clean|dirty|missing|submodule|subcheck) ([0-9a-f]{64}|-)$`, "m").exec(out.stdout);
+    if (line?.[1] === "submodule") return "has-submodule";
+    if (line?.[1] === "subcheck") return "submodule-check-failed";
     if (!line || line[2] === "-") return line?.[1] === "missing" ? "no-checkout" : "work-unreadable";
     if (line[1] === "dirty") return "uncommitted-changes";
     if (line[2] !== repo.fingerprint) return "changed";
