@@ -24,30 +24,19 @@
   keeps the card. A card that's kept says why in fixed words, never with
   git's output, a URL or a token. Each archive goes into a manifest (task,
   repo, branch, head, every ref, the bundle's path and SHA-256, time), the
-  task's history and the plugin log. Then the card is answered "Let it go"
+  task's history and the plugin log, with names from git shown without
+  emails, links or tokens; the exact names stay only in a restore file
+  beside the bundle (mode 0600). Then the card is answered "Let it go"
   with your consent recorded ("Confirmed in bb"; it isn't retired), its
   task closes with its sandbox, as Close on the overview does, and its
   receipt says it ran ("ran 10:02 (by Harbormaster)"). Only cards in
   Cleanup count: a due card, a decision or anything else stays exactly as
   it was. Undo keeps every card not let go yet; bundles already made stay
-  on your Mac, which is harmless. It's your tap only, proven by its message
-  in Nora's chat (below): no RPC call alone, agent tool or CLI command can
-  start it.
-
-- **Fixed: a CLI call could confirm a Team ask as if you'd tapped it.** bb
-  labels its app, its CLI and agents' shells the same to a plugin's UI
-  handlers, so `bb plugin rpc call` could confirm an ask (making a ship
-  grant, say) or answer one that takes effect at once, with your consent
-  recorded. Now those taps in the tray, and Clear all, are proven by a
-  message: the tray sends its words in Nora's chat through bb's own
-  composer (`[team · tap] Confirm “Approve” on “…”. [/team]`), and the
-  plugin accepts it only as your message from bb's app, with the one-time
-  request it opened, once. A call without it changes nothing and says
-  "Tap it in Nora's chat in bb". Where Nora's chat isn't on screen, these
-  buttons say "Open Nora's chat to do this". Choosing an option that only
-  opens its confirm, Not now and Confirm again work as before. The
-  overview's Ship and Merge forms, Today's decision answers and the
-  overview's Close don't have this proof yet (SECURITY.md).
+  on your Mac, which is harmless. It's your tap, with the same check as a
+  card's own Let it go: no agent tool, plugin CLI command or other plugin
+  can start it. Like every tap, a caller holding bb's local token could
+  reach it as the app does (SECURITY.md); the archive comes first, so even
+  then nothing is lost.
 
 - **A long Cleanup group no longer takes over the chat.** Opened, the tray
   in the chief's chat grew with every "Ship or let go of unshipped work"

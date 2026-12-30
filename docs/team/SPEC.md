@@ -1464,46 +1464,17 @@ That channel is now the one source of the owner's consent:
   input can make one; tests check that only that module registers a
   message and mints from it.
 
-**A tap that decides something is proven by the tray's message.** bb
-labels every caller of a UI handler "client": its app, its CLI and an agent
-running `bb plugin rpc call` look the same. So a call alone no longer counts
-for an ask's confirm (`confirmAsk`), an answer that takes effect at once
-(`answerAsk` with a Contained option, `answerTakesEffect` in
-`contract-team.ts`) or Clear all (`confirmClearAll`, §5.14). Those go in
-three steps (`src/team/gestures.ts`):
-
-1. `openOwnerGesture` opens a one-time request for exactly that action (an
-   ask at one revision and option, or Clear all's cards) and returns its id
-   and its words, `[team · tap] Confirm “<option>” on “<title>”. [/team]`
-   (or `Answer …`, or `Clear all: let go of N old items in Cleanup. …`).
-   Nothing is decided.
-2. The tray (`useOwnerGesture`, `web/team.tsx`) writes those words into the
-   chief home chat's composer and submits them with `{ boatGesture: <id> }`
-   as the composer's submission data, then puts the owner's own draft back.
-   bb delivers that data to dispatch hooks paired with the submitting
-   plugin's id (`experimental_submission`). Team's dispatch hook mints a
-   gesture tap (`gestureTap`, `src/owner-consent.ts`) only when it's this
-   plugin's submission for an open request, in the chat the request was
-   opened for, sent by the owner (initiator user, no sending chat, no other
-   plugin named) and not through bb's CLI or SDK, a fresh message with the
-   request's exact words. Anything else with this plugin's data is refused
-   (`reject`, so it isn't sent), and its request goes. `bb thread send`
-   sends no submission data, and another plugin's data is paired with its
-   own id, so neither proves a tap. The message itself is labelled as
-   Team's: it voids no approval (§5.13), and the turn record counts it as
-   the plugin's words, never the owner's own.
-3. The handler, called with `gesture: <id>`, takes that tap once, for
-   exactly the action it was opened for (60 seconds), and mints the
-   consent from it. The record keeps `gesture: {threadId, requestId}`. The
-   engine refuses any other bb-ui record for these (`assertOwnerGesture`).
-
-Choosing an option that only opens its confirm, **Not now**, **Confirm
-again** (it revokes a grant and reopens the confirm) and a Review ask's
-**Merge…** (the Merge form decides, §5.6) stay plain taps: they decide
-nothing yet. Where Nora's chat isn't on screen, the tray's buttons say
-"Open Nora's chat to do this". The overview's Ship and Merge forms,
-Today's decision answers and the overview's Close still take the
-handler's word (SECURITY.md).
+**Any client with bb's local token can act as the owner on these handlers.**
+bb labels every caller of a UI handler "client": its app, its CLI, an agent
+running `bb plugin rpc call` and a script on bb's local HTTP API look the
+same (`experimental_caller` only tells another plugin's call apart, SDK
+0.6.104). So an ask's answer and confirm, a card's Let it go, Clear all
+(§5.14), the Ship and Merge forms, `answerDecision` and the overview's
+Close with discard take the handler's word. Agent tools can't reach them.
+Fixing this needs a bb platform channel for authenticated user gestures; a
+proof through the chief's composer was tried and dropped, because bb's send
+endpoint takes a caller-supplied plugin submission, so the same token can
+forge it (SECURITY.md).
 
 **Bound and used once.**
 
@@ -2473,15 +2444,17 @@ about to delete. Its work is archived first, so nothing is lost.
 **Owner-only.** **Clear all** sits in the Cleanup header, next to its
 fold. It opens one confirm, "Let go of N old items? Their work is archived
 first, so nothing is lost.", with **Let all go** and **Cancel**. Let all go
-sends the tray's message for it through Nora's composer, then calls
-`confirmClearAll` with that proven tap (§5.11), a UI handler registered
-with the tray's other owner handlers (`registerOwnerRpc`) and nowhere else.
-No RPC call alone (so not `bb plugin rpc call` from an agent's shell), agent
-tool, CLI command or MCP path can start it. The handler mints the owner's
-bb-ui consent for each card from that tap (an `ask` subject: the card, its
-revision, its "Let it go" option), and the job (`src/team/cleanup.ts`) and
-`engine.answerCleared` assert every one, gesture-proven, before anything
-runs. Another plugin's call is refused (`NOT_OWNER`).
+calls `confirmClearAll`, a UI handler registered with the tray's other
+owner handlers (`registerOwnerRpc`) and nowhere else: the same check as a
+card's own Let it go (`answerAsk`, `confirmAsk`), no weaker and no new
+channel. No agent tool, plugin CLI command or MCP path can start it. The
+handler mints the owner's bb-ui consent for each card (an `ask` subject:
+the card, its revision, its "Let it go" option), and the job
+(`src/team/cleanup.ts`) and `engine.answerCleared` assert every one before
+anything runs. Another plugin's call is refused (`NOT_OWNER`). Like every
+tap, a client with bb's local token can call it as the app does (§5.11):
+the RPC context can't tell bb's app from its CLI, so there is no extra gate.
+What bounds it is the archive, verified before anything is let go.
 
 **Scope.** The input names the cards the confirm counted, each at its
 revision. Only a card in Cleanup now counts: an open adopted retention
@@ -2525,14 +2498,20 @@ a decision, a Team ask, a card already mid-confirm), and it gets no note.
    `.part` until checked). There its size and SHA-256 must be the sandbox's
    and `git bundle list-heads` must show every ref the sandbox put in it at
    the same commit; the refs must make the fingerprint the sandbox read.
-   The sandbox's staging copy goes either way. Restore: clone origin, then
-   `git fetch <bundle> 'refs/*:refs/restored/*'`.
+   The sandbox's staging copy goes either way. Beside the bundles, a
+   restore file (`<time>.restore.json`, mode 0600) keeps each repo's exact
+   refs, HEAD, branch and bundle. Restore: clone origin, then `git fetch
+   <bundle> 'refs/*:refs/restored/*'`.
 4. Record each verified archive: the manifest (Team setting
    `archiveManifest`, the newest 2000: job, task, title, repo as
    owner/name, path, branch, head, sandbox, fingerprint, every ref and
-   where it is, the bundle's path, size and SHA-256, verifiedAt), the
-   task's history (`archived`) and the plugin log. No remote URL is read or
-   written (one can carry a token).
+   where it is, the bundle's path, size and SHA-256, the restore file's
+   path, verifiedAt), the task's history (`archived`) and the plugin log.
+   No remote URL is read or written (one can carry a token). Names from git
+   (branch, tags, refs) are shown there through `safeGitName`: the
+   plugin's credential redaction (`redactSecrets`), then no email, link,
+   other `@` part or control character, at most 100 characters. Only the
+   restore file and the bundle keep them exactly.
 5. Wait out the Undo window: 10 s from the tap. Nothing is let go before
    it ends.
 6. Read the card again. It must still be the one the owner confirmed: open,
