@@ -58,8 +58,6 @@ interface DispatchContext extends MessageProvenance {
   senderThreadId: string | null;
   input: { text: string };
   queuedMessages?: readonly (MessageProvenance & { createdAt: number })[];
-  /** A plugin's composer submit (src/team/gestures.ts): words a plugin wrote, never the owner's own. */
-  experimental_submission?: { pluginId: string } | null;
 }
 
 /** A plugin's id as bb records it (originPluginId), or null when it names none. */
@@ -124,8 +122,7 @@ export class TurnOrigins {
     const queued = rows.map((row) => row.createdAt).filter((at) => typeof at === "number" && Number.isFinite(at));
     const via = context.origin === undefined || context.origin === null ? null : (["app", "cli", "plugin", "sdk", "mixed"].includes(context.origin) ? (context.origin as TurnVia) : "mixed");
     // bb's own summary of the group's plugin ids; a row naming one that the summary doesn't is a mix.
-    // A message a plugin's composer submit sent (the tray's tap) carries that plugin's words: it counts as the plugin's.
-    const pluginId = pluginOf(context.originPluginId) ?? pluginOf(context.experimental_submission?.pluginId) ?? (rows.some((row) => pluginOf(row.originPluginId) !== null) ? "mixed" : null);
+    const pluginId = pluginOf(context.originPluginId) ?? (rows.some((row) => pluginOf(row.originPluginId) !== null) ? "mixed" : null);
     this.origins.set(threadId, {
       initiator: context.initiator,
       senderThreadId: context.senderThreadId,

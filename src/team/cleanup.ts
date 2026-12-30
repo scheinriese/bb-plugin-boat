@@ -2,11 +2,13 @@
 // by the owner, after one confirm, lets go of every "Ship or let go" card in
 // it, and archives each task's work first.
 //
-// Owner-only. A job starts only from the confirmClearAll UI handler, with a
-// tap the owner's composer message proved (src/team/gestures.ts): it mints
-// the owner's consent for each card (src/owner-consent.ts), and start checks
-// every one before anything runs. No RPC call alone, agent tool, CLI command
-// or other plugin can start one. Only cards in Cleanup right now count: an
+// Owner-only, with the same check as a card's own Let it go: a job starts
+// only from the confirmClearAll UI handler, which mints the owner's consent
+// for each card (src/owner-consent.ts), and start checks every one before
+// anything runs. No agent tool, plugin CLI command or other plugin can start
+// one. (bb can't tell its app from its CLI or an agent's shell calling the
+// same handler; SECURITY.md. What bounds that is the archive: nothing is let
+// go until its work is archived and checked.) Only cards in Cleanup right now count: an
 // open "Ship or let go" warning that Team adopted, with no due time, no scope
 // and no hold, for one open push task. Anything else the input names stays
 // exactly as it was.
@@ -32,7 +34,7 @@
 import { randomUUID } from "node:crypto";
 import type { Ask, CleanupState } from "../../contract-team.ts";
 import type { OwnerConsent } from "../../contract-consent.ts";
-import { assertOwnerGesture, type OwnerTap } from "../owner-consent.ts";
+import { assertOwnerConsent, type OwnerTap } from "../owner-consent.ts";
 import { holdDecision } from "../decision-answers.ts";
 import { ARCHIVE_FAILURES, archiveFailed, archiveLine, type ArchiveFailure, type ArchivedRef, type ArchivedRepo } from "../archive-work.ts";
 import { isRetentionWarning } from "./native-ask.ts";
@@ -322,8 +324,7 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
   return {
     /**
      * Start Clear all for these cards, as the confirm counted them. `owner`
-     * is the tap the owner's composer message proved (src/team/gestures.ts,
-     * taken by the confirmClearAll handler): it makes the consent for each
+     * is the confirmClearAll handler's tap: it makes the consent for each
      * card, checked here before anything runs. Cards not in Cleanup now
      * are skipped and left as they are.
      */
@@ -338,12 +339,12 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
         const target = cleanupTarget(engine, service, askId, revision);
         if (typeof target !== "string") targets.push(target);
       }
-      // The owner's consent for each card, before anything runs: a tap no
-      // composer message proved (an RPC call alone) refuses the whole Clear all.
+      // The owner's consent for each card, before anything runs: a tap that
+      // isn't the owner's (another plugin) refuses the whole Clear all.
       const ready: Item[] = targets.map((target) => {
         const subject = { kind: "ask" as const, askId: target.ask.id, revision: target.ask.revision, option: target.option };
         const consent = owner.consent(subject);
-        assertOwnerGesture(consent, subject);
+        assertOwnerConsent(consent, subject);
         return { askId: target.ask.id, revision: target.ask.revision, decisionId: target.decision.id, taskId: target.task.id, option: target.option, consent };
       });
       const undoUntil = Date.now() + undoMs;

@@ -9,7 +9,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { makeService } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
-import { tapAnswer, tapConfirm, trayRpc } from "./owner-tap.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { SHIP_ACTION } from "../src/team/consent.ts";
 import { deliveryOf, RETIRED_CLOSED, RETIRED_EXPIRED, RETIRED_MEMBER, RETIRED_MERGED, RETIRED_PAUSED, RETIRED_REPO_WIDE, RETIRED_SHIPPED, staleAskReason } from "../src/team/stale-asks.ts";
@@ -42,7 +42,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const lead = engine.store.list("member").find((m) => m.homeThreadId === "home-web") as Member;
   let head: string | null = HEAD_A;
   answerHeads(env, () => head);
-  const rpc = trayRpc(<T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>, team);
+  const rpc = <T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>;
   /** A lead from an older project chat that's no longer on the team (fictional). */
   const retiredLead = engine.store.put("member", {
     ...lead, id: "m_retired", name: "Old web lead", homeThreadId: "home-old", orchestratorProjectId: "old-web",

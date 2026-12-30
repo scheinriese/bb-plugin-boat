@@ -24,7 +24,7 @@ import {
 import { TeamStore } from "./store.ts";
 import { collectYourMove } from "./your-move.ts";
 import { core, CONSENT } from "./instructions.ts";
-import { assertOwnerConsent, assertOwnerGesture, NOT_OWNER } from "../owner-consent.ts";
+import { assertOwnerConsent, NOT_OWNER } from "../owner-consent.ts";
 import { answerSource, fromChiefChat, grantConsented, type OwnerConsent } from "../../contract-consent.ts";
 import type { OwnerApproval } from "../../contract-team.ts";
 /** Answers relabelled from "unverified tap" when the code path proves the UI handler. */
@@ -1081,10 +1081,6 @@ export class TeamEngine {
           }),
           message: "Not now",
         };
-      // A tap that takes effect at once: only one the owner's composer message proved (src/team/gestures.ts).
-      // A Review ask's Merge goes on to Harbormaster's Merge form, which confirms it (src/merge.ts).
-      if (owner && option.tier !== "confirm" && !isMergeAsk(a))
-        assertOwnerGesture(origin, { kind: "ask", askId: input.askId, revision: input.revision, option: input.option });
       const answer = {
         option: option.id,
         text: input.text,
@@ -1118,7 +1114,7 @@ export class TeamEngine {
    */
   answerCleared(askId: string, revision: number, option: string, consent: OwnerConsent): Ask {
     this.requireEnabled();
-    assertOwnerGesture(consent, { kind: "ask", askId, revision, option });
+    assertOwnerConsent(consent, { kind: "ask", askId, revision, option });
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
       const stale = this.stale(a, revision);
@@ -1385,8 +1381,7 @@ export class TeamEngine {
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
       if (isMergeAsk(a)) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
-      // Only a tap the owner's composer message proved (src/team/gestures.ts): never an RPC call alone.
-      assertOwnerGesture(consent, {
+      assertOwnerConsent(consent, {
         kind: "ask",
         askId,
         revision,

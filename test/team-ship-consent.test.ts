@@ -14,7 +14,6 @@ import { strictTeamSpawn } from "./team-spawn.ts";
 import type { Ask, Grant, Member, TeamState } from "../contract-team.ts";
 import { setEffectHoldForTests } from "../src/team/engine.ts";
 import { yourMoveAction } from "../web/team-asks-logic.ts";
-import { trayRpc } from "./owner-tap.ts";
 // The 30-second hold before a guarded ship or merge, shortened for tests.
 setEffectHoldForTests(25);
 
@@ -117,20 +116,18 @@ async function setup(t: { after(fn: () => unknown): void }) {
     scope: { actionClass: "ship", targets: [task.id], members: [lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
     confirmLabel: "Ship to master",
   });
-  /** The owner's taps as the tray sends them: proven by its message through the composer, which the plugin's dispatch hook reads. */
-  const tray = trayRpc((method: string, input: unknown) => harness.callRpc(method, input), { dispatch: (context) => harness.inspection.registrations.hooks["message.dispatch"]!(context) });
   /** The owner's one tray tap and its confirm step, through the same RPCs as the tray. */
   async function approveInTray(askId: string) {
     let current = (await state()).asks.find((a) => a.id === askId)!;
-    current = ((await tray("answerAsk", { askId, revision: current.revision, option: "approve", surface: "tray" })) as { ask: Ask }).ask;
+    current = ((await harness.callRpc("answerAsk", { askId, revision: current.revision, option: "approve", surface: "tray" })) as { ask: Ask }).ask;
     assert.equal(current.state, "confirming");
     const { confirmToken } = (await harness.callRpc("openAskConfirm", { askId, revision: current.revision })) as { confirmToken: string };
-    return (await tray("confirmAsk", { askId, revision: current.revision, confirmToken })) as Ask;
+    return (await harness.callRpc("confirmAsk", { askId, revision: current.revision, confirmToken })) as Ask;
   }
   const grants = async (askId: string) => (await state()).grants.filter((g: Grant) => g.askId === askId);
   const text = (result: unknown) => JSON.stringify(result);
   return {
-    harness, tray, task, lead, chief, ask, approveInTray, grants, text, state, finishAll, report, reported, edit, sent,
+    harness, task, lead, chief, ask, approveInTray, grants, text, state, finishAll, report, reported, edit, sent,
     setOutline: (items: Item[]) => {
       outline = items;
     },
@@ -285,7 +282,7 @@ test("Team on: a ship ask that names its push task (taskId) ships from the tray 
   );
   assert.equal((await e.state()).asks.find((a) => a.id === ask.id)!.state, "confirming", "the ship confirm is still open");
   const { confirmToken } = (await e.harness.callRpc("openAskConfirm", { askId: ask.id, revision: chosen.revision })) as { confirmToken: string };
-  const confirmed = (await e.tray("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken })) as Ask;
+  const confirmed = (await e.harness.callRpc("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken })) as Ask;
   assert.equal(confirmed.state, "answered");
   // The lead ships under the grant, and the ask records the effect.
   const from = e.sent.length;

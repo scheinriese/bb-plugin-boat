@@ -10,7 +10,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { makeService } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
-import { tapAnswer, tapConfirm, trayRpc } from "./owner-tap.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { SHIP_ACTION } from "../src/team/consent.ts";
 import { RETIRED_EXPIRED } from "../src/team/stale-asks.ts";
@@ -65,7 +65,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const engine = team.engine;
   const lead = engine.store.list("member").find((m) => m.homeThreadId === "home-web") as Member;
   answerHeads(env, () => HEAD_A);
-  const rpc = trayRpc(<T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>, team);
+  const rpc = <T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>;
   /** What Today and the tray draw, after GitHub's answers (if any were asked) came back. */
   const shown = async () => {
     await rpc<TeamState>("teamState", null);

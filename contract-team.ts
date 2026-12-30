@@ -341,17 +341,6 @@ export const isShipScopeAsk = (ask: Pick<Ask, "scope">) =>
 export const isMergeAsk = <A extends Pick<Ask, "taskId" | "scope">>(
   ask: A,
 ): ask is A & { taskId: string } => !!ask.taskId && !isShipScopeAsk(ask);
-/**
- * Does the owner's answer with this option take effect at once? Not one
- * that waits for its confirm, Not now, or a Review ask's Merge (its Merge
- * form confirms it). One that does is the owner's tap only with the tray's
- * message to prove it (src/team/gestures.ts).
- */
-export function answerTakesEffect(ask: Pick<Ask, "taskId" | "scope" | "options">, optionId: string): boolean {
-  if (optionId === "defer" || isMergeAsk(ask)) return false;
-  const option = ask.options.find((o) => o.id === optionId);
-  return option !== undefined && option.action !== "defer" && option.tier !== "confirm";
-}
 export const grantSchema = scopeSchema.extend({
   id: z.string(),
   askId: z.string(),
@@ -608,19 +597,6 @@ const answerInput = z.object({
     .enum(["today", "tray", "strip", "board", "confirm-view"])
     .default("today"),
 });
-/** A one-time request a tap opens, proven by the owner's composer message (src/team/gestures.ts). */
-const gestureId = z.string().regex(/^g_[0-9a-f]{32}$/);
-const askRef = { askId: text(100), revision: z.number().int() };
-/**
- * What a tap that carries consent is for: an answer that takes effect at
- * once, a confirm, or Clear all's cards. (An answer that waits for its
- * confirm, Not now, and Confirm again decide nothing by themselves.)
- */
-export const gestureActionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("answerAsk"), ...askRef, option: text(60) }),
-  z.object({ kind: z.literal("confirmAsk"), ...askRef }),
-  z.object({ kind: z.literal("clearAll"), items: z.array(z.object(askRef)).min(1).max(200) }),
-]);
 export const teamRpcContract = defineRpcContract({
   teamState: {
     input: z.null(),
@@ -642,23 +618,8 @@ export const teamRpcContract = defineRpcContract({
     input: z.object({ text: text(4000) }),
     output: z.object({ threadId: z.string(), queued: z.boolean() }),
   },
-  /**
-   * Step 1 of a tap that carries consent: a one-time request for exactly
-   * this action. The tray sends `text` in `threadId` (the chief's home)
-   * through its composer with `{ boatGesture: requestId }`, then calls the
-   * action with `gesture: requestId`. Nothing is decided here.
-   */
-  openOwnerGesture: {
-    input: gestureActionSchema,
-    output: z.object({ requestId: z.string(), text: z.string(), threadId: z.string(), expiresAt: z.string() }),
-  },
-  /** Whether bb's dispatch hook has seen the owner's message for this request yet. */
-  ownerGestureState: {
-    input: z.object({ requestId: gestureId }),
-    output: z.object({ state: z.enum(["open", "proven", "gone"]) }),
-  },
   answerAsk: {
-    input: answerInput.extend({ gesture: gestureId.optional() }),
+    input: answerInput,
     output: z.object({ ask: askSchema, message: z.string() }),
   },
   openAskConfirm: {
@@ -674,7 +635,6 @@ export const teamRpcContract = defineRpcContract({
       askId: text(100),
       revision: z.number().int(),
       confirmToken: text(200),
-      gesture: gestureId.optional(),
     }),
     output: askSchema,
   },
@@ -702,14 +662,13 @@ export const teamRpcContract = defineRpcContract({
   /**
    * Clear all in the tray's Cleanup group, after its one confirm: let go of
    * exactly these cards, each at the revision the confirm counted, archiving
-   * each task's work first (src/team/cleanup.ts). The owner's tap only,
-   * proven by their composer message (`gesture`, from openOwnerGesture):
-   * never an RPC call alone, an agent tool or a CLI command. Cards that
-   * aren't in Cleanup now are left as they are (`skipped`). Nothing is let
-   * go before `undoUntil`.
+   * each task's work first (src/team/cleanup.ts). The owner's tap only: a UI
+   * handler, never an agent tool or a CLI command. Cards that aren't in
+   * Cleanup now are left as they are (`skipped`). Nothing is let go before
+   * `undoUntil`.
    */
   confirmClearAll: {
-    input: z.object({ items: z.array(z.object({ askId: text(100), revision: z.number().int() })).min(1).max(200), gesture: gestureId.optional() }),
+    input: z.object({ items: z.array(z.object({ askId: text(100), revision: z.number().int() })).min(1).max(200) }),
     output: z.object({ jobId: z.string(), count: z.number().int(), skipped: z.number().int(), undoUntil: z.string() }),
   },
   /** Undo a Clear all: every card it hasn't let go yet stays (archives already made stay too). */
@@ -718,7 +677,6 @@ export const teamRpcContract = defineRpcContract({
     output: z.object({ stopped: z.number().int() }),
   },
 });
-export type GestureAction = z.infer<typeof gestureActionSchema>;
 export type AnswerInput = Omit<z.infer<typeof answerInput>, "surface"> & {
   surface: z.infer<typeof answerInput>["surface"] | "tool";
 };

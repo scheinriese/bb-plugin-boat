@@ -3,35 +3,20 @@ import { useState } from "react";
 export const experimental_useRpcQuery = () => ({ data: undefined });
 export const useBbNavigate = () => ({ toThread() {}, toPluginPanel() {} });
 export const useComposer = () => ({ scope: { kind: "new-thread" } });
-async function fixtureCall(method: string, input: unknown) {
-  const id = document.body.dataset.fixture;
-  const response = await fetch(`/fixture/mutate?id=${id}`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ method, input }),
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
-  window.dispatchEvent(new Event("fixture-changed"));
-  return result;
-}
-/** Nora's chat's composer, as bb's app has it on screen: its submit sends the draft, which the fixture's dispatch hook reads. */
-let draft = { text: "", mentions: [] as unknown[], attachments: [] as unknown[] };
-const noraComposer = {
-  scope: { kind: "thread", threadId: "home-nora" },
-  get draft() { return draft; },
-  replace(next: { text: string; mentions: unknown[]; attachments?: unknown[] }) { draft = { attachments: draft.attachments, ...next }; },
-  async submit(options: { experimental_data?: unknown }) {
-    await fixtureCall("composerSubmit", { threadId: "home-nora", text: draft.text, data: options.experimental_data ?? null });
-    draft = { text: "", mentions: [], attachments: [] };
-  },
-};
-export const useComposers = () => [noraComposer];
 export const experimental_useRpcMutation = ({ method }: { method: string }) => {
   const [isPending, pending] = useState(false);
   return { isPending, async mutate(input: unknown) {
     pending(true);
     try {
-      return await fixtureCall(method, input);
+      const id = document.body.dataset.fixture;
+      const response = await fetch(`/fixture/mutate?id=${id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method, input }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      window.dispatchEvent(new Event("fixture-changed"));
+      return result;
     } finally { pending(false); }
   } };
 };

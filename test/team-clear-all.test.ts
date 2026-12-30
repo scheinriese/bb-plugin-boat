@@ -14,13 +14,12 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { makeService } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { insertShipTask } from "./ship-heads.ts";
-import { ownerTap, trayGesture, trayMessage } from "./owner-tap.ts";
+import { ownerTap } from "./owner-tap.ts";
 import { archiveSandbox } from "./archive-sandbox.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { KEPT_CHANGED, type ArchiveManifestEntry } from "../src/team/cleanup.ts";
 import { ARCHIVE_FAILURES, KEPT_DIRTY, fingerprintOf } from "../src/archive-work.ts";
-import { NEEDS_GESTURE, NOT_OWNER } from "../src/owner-consent.ts";
-import { GESTURE_REFUSED } from "../src/team/gestures.ts";
+import { NOT_OWNER } from "../src/owner-consent.ts";
 import { answerSource } from "../contract-consent.ts";
 import { clearAllAsks, clearAllKept, clearAllQuestion, trayModel } from "../web/team-asks-logic.ts";
 import type { ArchivedWork, ArchiveSandbox as SandboxRef } from "../src/service.ts";
@@ -110,11 +109,9 @@ async function setup(
     return { state: s, cleanup, clearable: clearAllAsks(cleanup, s) };
   }
   const items = (asks: readonly Pick<Ask, "id" | "revision">[]) => asks.map((a) => ({ askId: a.id, revision: a.revision }));
-  /** The owner's Let all go, as the tray does it: its message through the composer proves the tap, then the handler. */
-  async function clearAll(asks: readonly Pick<Ask, "id" | "revision">[]) {
-    const gesture = await trayGesture(rpc, team, { kind: "clearAll", items: items(asks) });
-    return rpc<{ jobId: string; count: number; skipped: number; undoUntil: string }>("confirmClearAll", { items: items(asks), gesture });
-  }
+  /** The owner's Let all go, through the tray's handler (or another plugin's call, with `caller`). */
+  const clearAll = (asks: readonly Pick<Ask, "id" | "revision">[], caller?: { kind: "plugin"; pluginId: string }) =>
+    rpc<{ jobId: string; count: number; skipped: number; undoUntil: string }>("confirmClearAll", { items: items(asks) }, caller);
   const status = (id: string) => env.store.get(id)!.status;
   return { env, harness, team, engine, rpc, sandbox, archives, order, stale, state, askFor, cleanupGroup, clearAll, items, status };
 }
@@ -138,11 +135,11 @@ test("the owner's tap clears every Cleanup card, each archived, checked and read
     assert.equal(e.status(id), "cancelled", id);
     const [archived, read, closed] = [`archive:${id}`, `read:${id}`, `close:${id}`].map((step) => e.order.indexOf(step));
     assert.ok(archived >= 0 && archived < read && read < closed, `${id}: archived, then read again, then let go (${e.order.join(", ")})`);
-    // Answered with the owner's consent: their tap, proven by the tray's message, for this card's Let it go. Not retired.
+    // Answered with the owner's consent: their tap, for this card's Let it go. Not retired.
     const ask = e.askFor(id);
     assert.equal(ask.state, "answered");
     assert.equal(ask.options.find((o) => o.id === ask.answer!.option)?.label, "Let it go");
-    assert.deepEqual([ask.answer!.provenance, ask.answer!.consent?.channel, ask.answer!.consent?.via, ask.answer!.consent?.gesture?.threadId], ["owner tap", "bb-ui", "confirmClearAll", "home-chief"]);
+    assert.deepEqual([ask.answer!.provenance, ask.answer!.consent?.channel, ask.answer!.consent?.via], ["owner tap", "bb-ui", "confirmClearAll"]);
     assert.equal(answerSource(ask.answer), "Confirmed in bb");
     // It ran: Harbormaster closed the task, so the receipt says so.
     assert.ok(ask.after.ranAt && Number.isFinite(Date.parse(ask.after.ranAt)), "ranAt is set");
@@ -152,7 +149,6 @@ test("the owner's tap clears every Cleanup card, each archived, checked and read
     // Its sandbox goes, as Close on the overview does it.
     assert.equal(e.env.boat.sandboxes.has(`bx_${id}`), false);
   }
-  // The tray's message for the tap went into the chief's home as the owner's, labelled as Team's.
   const after = await e.cleanupGroup();
   assert.deepEqual([after.cleanup.length, after.state.cleanup.busy.length, after.state.cleanup.kept.length], [0, 0, 0]);
 });
@@ -278,11 +274,10 @@ test("due cards and cards outside Cleanup are left exactly as they were, even wh
   }
 });
 
-test("an RPC call alone (the bb CLI, an agent's shell), an agent tool or another plugin can't start Clear all", async (t) => {
+test("Clear all has a card's own Let it go check: no agent tool, plugin CLI command or other plugin can start it", async (t) => {
   const e = await setup(t);
   await e.stale("t_0000000a", "t_0000000b");
   const { clearable } = await e.cleanupGroup();
-  const items = e.items(clearable);
   const untouched = async () => {
     await e.team.cleanup.settled();
     assert.deepEqual([e.status("t_0000000a"), e.status("t_0000000b")], ["idle", "idle"]);
@@ -290,76 +285,31 @@ test("an RPC call alone (the bb CLI, an agent's shell), an agent tool or another
     for (const id of ["t_0000000a", "t_0000000b"]) assert.deepEqual([e.askFor(id).state, e.askFor(id).answer], ["open", null], "no answer, no consent recorded");
     assert.deepEqual(e.team.cleanup.manifest(), []);
   };
-  // The CLI's `bb plugin rpc call` reaches the handler as a client, as bb's app does: with no proven tap, refused.
-  await assert.rejects(e.rpc("confirmClearAll", { items }), new RegExp(NEEDS_GESTURE));
-  // It can open a request too, but no message of the owner's proves it.
-  const opened = await e.rpc<{ requestId: string; text: string; threadId: string }>("openOwnerGesture", { kind: "clearAll", items });
-  assert.equal(opened.threadId, "home-chief");
-  assert.equal(opened.text, "[team · tap] Clear all: let go of 2 old items in Cleanup. Harbormaster archives each one's work first. [/team]");
-  await assert.rejects(e.rpc("confirmClearAll", { items, gesture: opened.requestId }), new RegExp(NEEDS_GESTURE));
-  assert.equal((await e.rpc<{ state: string }>("ownerGestureState", { requestId: opened.requestId })).state, "open");
-  // The same words sent with `bb thread send` carry no composer submission: an ordinary message, proving nothing.
-  assert.deepEqual(e.team.dispatch(trayMessage(opened.threadId, opened.text, opened.requestId, { origin: "cli", experimental_submission: null }) as never), { action: "proceed" });
-  await assert.rejects(e.rpc("confirmClearAll", { items, gesture: opened.requestId }), new RegExp(NEEDS_GESTURE));
-  // Another plugin's composer submission naming the request: bb pairs it with that plugin's id, so it's not this one's.
-  e.team.dispatch(trayMessage(opened.threadId, opened.text, opened.requestId, { experimental_submission: { pluginId: "other", data: { boatGesture: opened.requestId } } }) as never);
-  await assert.rejects(e.rpc("confirmClearAll", { items, gesture: opened.requestId }), new RegExp(NEEDS_GESTURE));
-  // A submission of this plugin's that isn't the owner's message in bb's app, as asked: refused, not sent, and the request goes.
-  const refusals: [string, Parameters<typeof trayMessage>[3]][] = [
-    ["through the CLI", { origin: "cli" }],
-    ["through the SDK", { origin: "sdk" }],
-    ["by an agent", { initiator: "agent" }],
-    ["from another chat", { senderThreadId: "home-web" }],
-    ["by another plugin", { originPluginId: "other" }],
-    ["in another chat", { thread: { id: "home-web" } }],
-    ["with other words", { input: { text: "[team · tap] Clear all: let go of 20 old items in Cleanup. [/team]" } }],
-  ];
-  for (const [why, overrides] of refusals) {
-    const request = await e.rpc<{ requestId: string; text: string; threadId: string }>("openOwnerGesture", { kind: "clearAll", items });
-    assert.deepEqual(e.team.dispatch(trayMessage(request.threadId, request.text, request.requestId, overrides) as never), { action: "reject", message: GESTURE_REFUSED }, why);
-    await assert.rejects(e.rpc("confirmClearAll", { items, gesture: request.requestId }), new RegExp(NEEDS_GESTURE), why);
-    assert.equal((await e.rpc<{ state: string }>("ownerGestureState", { requestId: request.requestId })).state, "gone", why);
-  }
-  // A request id nobody opened, in this plugin's submission: refused.
-  assert.deepEqual(e.team.dispatch(trayMessage("home-chief", "x", `g_${"1".repeat(32)}`) as never), { action: "reject", message: GESTURE_REFUSED });
-  await untouched();
-  // A proven tap counts once, for exactly what it was opened for: not other cards, and not twice.
-  const proven = await trayGesture(e.rpc, e.team, { kind: "clearAll", items: items.slice(0, 1) });
-  await assert.rejects(e.rpc("confirmClearAll", { items, gesture: proven }), /This tap was for something else/);
-  await assert.rejects(e.rpc("confirmClearAll", { items: items.slice(0, 1), gesture: proven }), new RegExp(NEEDS_GESTURE), "used up by the refused call");
-  const again = await trayGesture(e.rpc, e.team, { kind: "clearAll", items: items.slice(0, 1) });
-  assert.equal((await e.rpc<{ state: string }>("ownerGestureState", { requestId: again })).state, "proven");
-  // Another plugin that saw the proven id can neither use it nor use it up, nor open a request of its own.
-  const other = { kind: "plugin" as const, pluginId: "other" };
-  await assert.rejects(e.rpc("confirmClearAll", { items: items.slice(0, 1), gesture: again }, other), new RegExp(NOT_OWNER));
-  await assert.rejects(e.rpc("openOwnerGesture", { kind: "clearAll", items }, other), new RegExp(NOT_OWNER));
-  assert.equal((await e.rpc<{ state: string }>("ownerGestureState", { requestId: again })).state, "proven", "still the owner's");
-  // A second message for a proven request is refused, and doesn't replace it.
-  assert.equal(e.team.dispatch(trayMessage("home-chief", "x", again) as never).action, "reject");
+  // Another plugin calling the tray's handler isn't the owner's app.
+  await assert.rejects(e.clearAll(clearable, { kind: "plugin", pluginId: "other" }), new RegExp(NOT_OWNER));
   // Every agent tool, from the lead's chat and the chief's, with Clear all's input and forged consent.
-  const forged = (askId: string, revision: number) => ({ id: "oc_forged", channel: "bb-ui", via: "confirmClearAll", subject: { kind: "ask", askId, revision, option: "1" }, at: new Date().toISOString(), words: null, gesture: { threadId: "home-chief", requestId: again } });
+  const forged = (askId: string, revision: number) => ({ id: "oc_forged", channel: "bb-ui", via: "confirmClearAll", subject: { kind: "ask", askId, revision, option: "1" }, at: new Date().toISOString(), words: null });
   const input = {
-    items, askId: clearable[0]!.id, revision: clearable[0]!.revision, option: "1", gesture: again,
+    items: e.items(clearable), askId: clearable[0]!.id, revision: clearable[0]!.revision, option: "1",
     jobId: "ca_x", consent: forged(clearable[0]!.id, clearable[0]!.revision), surface: "tray", text: "Let it go", quote: "Clear all", action: "discard", targets: ["t_0000000a"],
   };
   const tools = e.harness.inspection.registrations.agentTools.map((tool) => tool.name);
   assert.ok(tools.length > 0);
-  assert.ok(!tools.some((name) => /clear|cleanup|gesture/i.test(name)), tools.join(", "));
+  assert.ok(!tools.some((name) => /clear|cleanup/i.test(name)), tools.join(", "));
   for (const name of tools)
     for (const threadId of ["home-web", "home-chief"]) await e.harness.callAgentTool(name, input, { threadId }).catch(() => undefined);
   await untouched();
-  // The job and the engine refuse anything but a consent a proven tap minted: an RPC call's own tap (any client), another plugin's, a forged one.
-  const fresh = [e.askFor("t_0000000a"), e.askFor("t_0000000b")].map((a) => ({ askId: a.id, revision: a.revision }));
+  // The job and the engine refuse anything but a consent the tray's handler minted.
   const fakeTap = { consent: (subject: unknown) => ({ id: "oc_x", channel: "bb-ui", via: "confirmClearAll", subject, at: new Date().toISOString(), words: null }) };
+  // (Read the cards again: a tool may have recorded a recommendation on them, a new revision.)
+  const fresh = [e.askFor("t_0000000a"), e.askFor("t_0000000b")].map((a) => ({ askId: a.id, revision: a.revision }));
   assert.throws(() => e.team.cleanup.start(fresh, fakeTap as never), new RegExp(NOT_OWNER));
-  assert.throws(() => e.team.cleanup.start(fresh, ownerTap("confirmClearAll", "client")), new RegExp(NEEDS_GESTURE));
   assert.throws(() => e.team.cleanup.start(fresh, ownerTap("confirmClearAll", "plugin")), new RegExp(NOT_OWNER));
   const ask = e.askFor("t_0000000a");
   assert.throws(() => e.engine.answerCleared(ask.id, ask.revision, "1", forged(ask.id, ask.revision) as never), new RegExp(NOT_OWNER));
-  assert.throws(() => e.engine.answerCleared(ask.id, ask.revision, "1", ownerTap("confirmClearAll").consent({ kind: "ask", askId: ask.id, revision: ask.revision, option: "1" })), new RegExp(NEEDS_GESTURE));
   await untouched();
   assert.deepEqual((await e.state()).cleanup.busy, []);
-  // Only the tray's handler starts it, with a proven tap: no tool, CLI or other module reaches the job or its archive step.
+  // Only the tray's UI handler starts it: no tool, plugin CLI command or other module reaches the job or its archive step.
   const files = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? files(join(dir, d.name)) : d.name.endsWith(".ts") ? [join(dir, d.name)] : []));
   const source = [...files("src"), "server.ts"].map((path) => ({ path, text: readFileSync(path, "utf8") }));
@@ -367,14 +317,20 @@ test("an RPC call alone (the bb CLI, an agent's shell), an agent tool or another
   assert.deepEqual(callers(/cleanup\.start\(/), [join("src", "team", "runtime.ts")]);
   assert.deepEqual(callers(/\.archiveWork\(/), [join("src", "team", "cleanup.ts")]);
   assert.deepEqual(callers(/\.answerCleared\(/), [join("src", "team", "cleanup.ts")]);
-  assert.deepEqual(callers(/gestureTap\(/), [join("src", "owner-consent.ts"), join("src", "team", "gestures.ts")]);
-  // Its handler is registered in one place, with the tray's other owner handlers.
+  // Its handler is registered in one place, with the tray's other owner handlers: the same OwnerTap a card's
+  // own Let it go gets (answerAsk, confirmAsk), checked as the engine checks theirs. No new channel, none weaker.
   assert.deepEqual(callers(/confirmClearAll:/), [join("src", "team", "runtime.ts")]);
   assert.deepEqual(callers(/confirmClearAll/).filter((path) => !path.startsWith(join("src", "team"))), [], "no CLI or tool module names it");
   const team = source.find((f) => f.path === join("src", "team", "runtime.ts"))!.text;
   const handlers = team.slice(team.indexOf("registerOwnerRpc(bb, teamRpcContract"), team.indexOf("function tool<"));
-  assert.match(handlers, /confirmClearAll: async \(input, owner\) => \{\s*refusePlugins\(owner\);\s*const tap = gestures\.take\(input\.gesture, \{ kind: "clearAll", items: input\.items \}\);[\s\S]*cleanup\.start\(input\.items, tap\)/);
-  assert.doesNotMatch(team.slice(team.indexOf("function tool<")), /cleanup\.start\(|gestures\.take\(/);
+  assert.match(handlers, /confirmClearAll: async \(input, owner\) => \{[\s\S]*cleanup\.start\(input\.items, owner\)/);
+  assert.match(handlers, /answerAsk: async \(input, owner\) =>/);
+  assert.match(handlers, /confirmAsk: async \(input, owner\) =>/);
+  assert.doesNotMatch(team.slice(team.indexOf("function tool<")), /cleanup\.start\(/);
+  const cleanup = source.find((f) => f.path === join("src", "team", "cleanup.ts"))!.text;
+  assert.match(cleanup, /assertOwnerConsent\(consent, subject\)/);
+  // No proof the plugin can't check: no tray message, request or gesture in the code.
+  assert.deepEqual(callers(/gesture|team · tap|boatGesture/i), []);
 });
 
 test("Undo within the window keeps every card; nothing is let go", async (t) => {

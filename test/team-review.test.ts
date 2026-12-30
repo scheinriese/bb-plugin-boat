@@ -29,7 +29,7 @@ import {
   answerSurface,
   receiptState,
 } from "../lib/team-copy.ts";
-import { tapAnswer, tapConfirm, trayRpc } from "./owner-tap.ts";
+import { tapAnswer, tapConfirm } from "./owner-tap.ts";
 import { setEffectHoldForTests } from "../src/team/engine.ts";
 // The 30-second hold before a guarded ship or merge, shortened for tests.
 setEffectHoldForTests(25);
@@ -343,7 +343,7 @@ test("Team decision answers are durably queued once and relayed with provenance;
   const ask = e.team.engine.store
     .list("ask")
     .find((a) => a.legacyDecisionId === d.id)!;
-  const pending = (await trayRpc((method: string, input: unknown) => e.harness.behavior.callRpc(method, input), e.team)("answerAsk", {
+  const pending = (await e.harness.behavior.callRpc("answerAsk", {
     askId: ask.id,
     revision: ask.revision,
     option: "0",
@@ -354,7 +354,7 @@ test("Team decision answers are durably queued once and relayed with provenance;
     askId: ask.id,
     revision: pending.ask.revision,
   })) as { confirmToken: string };
-  await trayRpc((method: string, input: unknown) => e.harness.behavior.callRpc(method, input), e.team)("confirmAsk", {
+  await e.harness.behavior.callRpc("confirmAsk", {
     askId: ask.id,
     revision: pending.ask.revision,
     confirmToken: token.confirmToken,
@@ -924,7 +924,7 @@ test("empty free-text decisions require a real answer and preserve it in the rel
   assert.equal(ask.options[0].id, "free-text");
   await assert.rejects(
     () =>
-      trayRpc((method: string, input: unknown) => e.harness.behavior.callRpc(method, input), e.team)("answerAsk", {
+      e.harness.behavior.callRpc("answerAsk", {
         askId: ask.id,
         revision: ask.revision,
         option: "free-text",
@@ -933,7 +933,7 @@ test("empty free-text decisions require a real answer and preserve it in the rel
       }),
     /Write an answer/,
   );
-  const choice = (await trayRpc((method: string, input: unknown) => e.harness.behavior.callRpc(method, input), e.team)("answerAsk", {
+  const choice = (await e.harness.behavior.callRpc("answerAsk", {
     askId: ask.id,
     revision: ask.revision,
     option: "free-text",
@@ -941,7 +941,7 @@ test("empty free-text decisions require a real answer and preserve it in the rel
     surface: "today",
   })) as { ask: Ask };
   const ct = e.team.engine.openConfirm(ask.id, choice.ask.revision);
-  await trayRpc((method: string, input: unknown) => e.harness.behavior.callRpc(method, input), e.team)("confirmAsk", {
+  await e.harness.behavior.callRpc("confirmAsk", {
     askId: ask.id,
     revision: choice.ask.revision,
     confirmToken: ct.confirmToken,
