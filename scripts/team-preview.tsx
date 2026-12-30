@@ -21,7 +21,7 @@ import type { TeamState } from "../contract-team";
 import { nativeAskText, nativeOption, nativeRecommendation } from "../src/team/native-ask";
 import { shipLabels } from "../src/team/ask-labels";
 import { finishedAsks, type TaskWorkFacts } from "../src/team/finished-asks";
-import { KEPT_DIRTY } from "../src/archive-work";
+import { ARCHIVE_FAILURES, KEPT_DIRTY } from "../src/archive-work";
 /**
  * What Harbormaster's task records say for the fictional tasks the scenes
  * name: the auto-ship check fix shipped at 15:20, after its last turn.
@@ -605,7 +605,13 @@ function cleanupScene(engine: TeamEngine, clearing: boolean): TeamState["cleanup
   const ids = cleanupWarnings(engine);
   return clearing
     ? { kept: [], busy: ids }
-    : { kept: [{ askId: ids[0], reason: KEPT_DIRTY, at: "2026-11-26T08:55:00Z" }], busy: [] };
+    : {
+        kept: [
+          { askId: ids[0], reason: KEPT_DIRTY, at: "2026-11-26T08:55:00Z" },
+          { askId: ids[1], reason: ARCHIVE_FAILURES["has-submodule"], at: "2026-11-26T08:55:00Z" },
+        ],
+        busy: [],
+      };
 }
 function longLabelScene(
   engine: TeamEngine,
