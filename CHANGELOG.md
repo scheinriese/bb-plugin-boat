@@ -18,8 +18,14 @@
   can read it), where its size and SHA-256 must match and `git bundle
   list-heads` must show every ref at the same commit. A checkout with
   uncommitted or untracked files is kept: a bundle holds commits, never a
-  working tree. Right before each let-go, the work is read again: the same
-  sandbox, still clean, with the same refs, HEAD and stash entries. A commit
+  working tree. A task with a git submodule in any of its repos (a
+  `.gitmodules` file, an initialized submodule, or a gitlink in its index
+  or in commits origin doesn't have) is skipped, and so is one whose repos
+  can't be checked for them: its card stays in Cleanup, "It has a
+  submodule, so it was skipped. Let it go by hand." A submodule's commits
+  live in a repo of its own, which the bundle doesn't hold. Right before
+  each let-go, the work is read again: the same sandbox, still clean, with
+  the same refs, HEAD and stash entries, and still no submodule. A commit
   or stash since is archived again first; a dirty tree or a new sandbox
   keeps the card. A card that's kept says why in fixed words, never with
   git's output, a URL or a token. Each archive goes into a manifest (task,
@@ -31,12 +37,14 @@
   task closes with its sandbox, as Close on the overview does, and its
   receipt says it ran ("ran 10:02 (by Harbormaster)"). Only cards in
   Cleanup count: a due card, a decision or anything else stays exactly as
-  it was. Undo keeps every card not let go yet; bundles already made stay
-  on your Mac, which is harmless. It's your tap, with the same check as a
-  card's own Let it go: no agent tool, plugin CLI command or other plugin
-  can start it. Like every tap, a caller holding bb's local token could
-  reach it as the app does (SECURITY.md); the archive comes first, so even
-  then nothing is lost.
+  it was. The whole group goes under the one confirm and the one Undo, up
+  to 2000 cards, 200 at a time, and the log ends with one line counting
+  what was let go, kept and skipped. Undo keeps every card not let go yet;
+  bundles already made stay on your Mac, which is harmless. It's your tap,
+  with the same check as a card's own Let it go: no agent tool, plugin CLI
+  command or other plugin can start it. Like every tap, a caller holding
+  bb's local token could reach it as the app does (SECURITY.md); the archive
+  comes first, so even then nothing is lost.
 
 - **A long Cleanup group no longer takes over the chat.** Opened, the tray
   in the chief's chat grew with every "Ship or let go of unshipped work"

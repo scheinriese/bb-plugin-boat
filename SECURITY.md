@@ -107,7 +107,12 @@ What limits it today:
   "Ship or let go" cards in Cleanup now, never a due card or anything
   else, and never before its 10 seconds of **Undo** end. **Archive rule:**
   a task is let go only once its work is in a private git bundle on your
-  Mac, checked there. In the sandbox, every checkout must be clean
+  Mac, checked there. In the sandbox, no checkout may have a git submodule
+  (a `.gitmodules` file, an initialized submodule, or a gitlink in its
+  index or in commits origin doesn't have): a submodule's commits live in
+  a repo of their own, which no bundle here holds, so such a task is
+  skipped and left for you to let go by hand. A check that can't run skips
+  it too. Every checkout must be clean
   (uncommitted or untracked files keep the task) and have an origin it can
   fetch (none, or no access, keeps the task: the cached `origin/<base>` is
   never trusted). Every local branch, tag and other ref, HEAD and each
@@ -118,8 +123,10 @@ What limits it today:
   must show every ref at the same commit. Nothing is pushed anywhere, so
   nothing in the work leaves your machines. Right before each let-go, the
   checkouts are read again: the same sandbox, still clean, the same refs,
-  HEAD and stash entries. Anything new is archived again first, or the
-  card is kept. Failures are fixed codes with fixed words: no git output,
+  HEAD and stash entries, and still no submodule. Anything new is archived
+  again first, or the card is kept. One confirm covers the whole Cleanup
+  group, up to 2000 cards, 200 at a time; each card still goes only after
+  its own archive. Failures are fixed codes with fixed words: no git output,
   remote URL or token reaches a card, the log or the manifest. Names from
   git (branches, tags, refs) are shown in the history, the log and the
   manifest without emails, links or tokens, and capped. Unarchived work is

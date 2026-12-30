@@ -2463,6 +2463,16 @@ task that hasn't shipped since its last turn, with a "Let it go" option.
 Anything else it names is skipped and left exactly as it was (a due card,
 a decision, a Team ask, a card already mid-confirm), and it gets no note.
 
+**One job for the whole group.** The tray sends every card it counted, up
+to `CLEAR_ALL_MAX` (2000, as many as Your move holds; any more stay for the
+next Clear all), in one `confirmClearAll`: one confirm, one job, one Undo
+window, one start line in the log ("Clear all started for 205 cards in 2
+batches: …", naming the first 200 tasks) and one last line counting every
+outcome. More than `CLEAR_ALL_BATCH` (200) cards are worked through 200 at
+a time, each batch through the steps below. Every card still goes only
+after its own archive, so a failure in one batch keeps only that card, and
+Undo stops every card not let go yet, in every batch.
+
 **Each card, two archives and two let-gos at a time:**
 
 1. Hold its decision (`holdDecision`, one answer at a time as for
@@ -2472,7 +2482,14 @@ a decision, a Team ask, a card already mid-confirm), and it gets no note.
    git bundle, never a push. Wake the stopped sandbox (one wake per
    sandbox, as a confirm's read) and hold it. With no data folder to keep
    bundles in (`archiveDir`, the plugin's `archives/`), nothing runs and
-   the card is kept. In the sandbox, first every checkout must be clean as
+   the card is kept. In the sandbox, first no checkout may have a git
+   submodule (`boat_submodule_here`): a `.gitmodules` file, a `modules/`
+   folder in its git dir (an initialized submodule) or a gitlink (mode
+   160000) in its index means one. A submodule's commits live in a repo of
+   its own that no bundle here holds, so such a task is **skipped**: its
+   card stays, "It has a submodule, so it was skipped. Let it go by hand."
+   (`has-submodule`). A check that can't run skips it too, fail closed
+   (`submodule-check-failed`). Then every checkout must be clean as
    `boat_clean_tree` reads it (nothing uncommitted or untracked: a bundle
    holds commits, never a working tree) and have an origin. Then each repo
    fetches origin's branches (`git fetch --prune --no-tags origin
@@ -2481,10 +2498,14 @@ a decision, a Team ask, a card already mid-confirm), and it gets no note.
    every ref outside `refs/remotes` (branches, tags, `refs/stash`), HEAD
    (as `refs/boat-archive/head`) and each stash entry (as
    `refs/boat-archive/stash/<n>`). Their sha256 is the repo's
-   **fingerprint**. Those refs go into a throwaway bare repo that borrows
-   the checkout's objects (`objects/info/alternates`), so the checkout's
-   own refs never change, and `git bundle create --all --not <origin's
-   branches as just fetched>` writes everything origin doesn't have. The
+   **fingerprint**. No commit they reach that isn't on origin's branches
+   may add or change a gitlink (`boat_submodule_history`, `git log --raw`
+   over exactly the commits the bundle will hold, merges included), and no
+   ref that names a tree may hold one: either skips the task, as above.
+   Those refs go into a throwaway bare repo that borrows the checkout's
+   objects (`objects/info/alternates`), so the checkout's own refs never
+   change, and `git bundle create --all --not <origin's branches as just
+   fetched>` writes everything origin doesn't have. The
    task checkouts are blobless (`--filter=blob:none`): they have no blob of
    origin's history and need none, since those commits are the bundle's
    prerequisites, on origin. `git bundle verify` runs there, and each ref
@@ -2520,10 +2541,12 @@ a decision, a Team ask, a card already mid-confirm), and it gets no note.
 7. Read the work again (`BoatService.stillArchived`): the task's sandbox
    must be the one it was archived in (same id and creation time; a new
    one under the same id keeps the card), and every checkout clean with
-   the same fingerprint. Anything new since (a commit, a ref, a stash
-   entry) is archived once more (steps 2 to 4, "Archived again") and read
-   again; still different, or a tree that isn't clean now, keeps the card.
-   Then the card is read once more (step 6).
+   the same fingerprint, and still no submodule (the same checks as step 2;
+   one that turned up since, or a check that fails, skips the card).
+   Anything new since (a commit, a ref, a stash entry) is archived once
+   more (steps 2 to 4, "Archived again") and read again; still different,
+   or a tree that isn't clean now, keeps the card. Then the card is read
+   once more (step 6).
 8. Let go: answer the card with that consent (`engine.answerCleared`:
    provenance "owner tap", "Confirmed in bb"; it's the owner's action, never
    `retired`). Then close the task with `discard` and status cancelled, as
@@ -2542,9 +2565,15 @@ all of it. Reasons are fixed codes (`ArchiveFailure`) with fixed words
 "archive-copy-failed", "archive-too-large", "no-archive-storage",
 "no-checkout", "sandbox-unreachable", "sandbox-gone", "sandbox-asleep",
 "sandbox-changed", "work-changed", "work-unreadable"; plus a card that
-changed, was busy elsewhere, or whose close failed. The log gets the code;
-no git output, remote URL, path or token reaches a card, the log or the
-manifest. The other cards go on.
+changed, was busy elsewhere, or whose close failed. Two codes are skips,
+not failures (`ARCHIVE_SKIPS`): "has-submodule" and
+"submodule-check-failed", both "Let it go by hand." The log gets the code
+("Clear all kept t_…: no-origin", "Clear all skipped t_…: has-submodule"),
+and the job's last line counts them: "Clear all finished for 205 cards:
+202 let go, 2 kept (archive-verification-failed 1, uncommitted-changes 1),
+1 skipped (has-submodule 1)", plus any stopped by Undo. No git output,
+remote URL, path or token reaches a card, the log or the manifest. The
+other cards go on.
 
 **Undo.** `undoClearAll` stops every card not let go yet: one waiting for
 its archive, the window or its let-go. A card already let go stays let go.
