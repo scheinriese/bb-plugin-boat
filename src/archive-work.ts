@@ -28,13 +28,20 @@
 // the sandbox read: what Clear all reads again right before it lets go, so
 // a commit or a stash made since is never lost.
 //
+// Each archive also writes a restore file there (mode 0600): every repo's
+// exact refs, HEAD, branch and bundle. Only it (and the bundles) keep the
+// names git gave exactly.
+//
 // Failures are fixed codes with fixed words (ARCHIVE_FAILURES): no git
 // output, remote URL, path or token ever reaches a card, a log or the
-// manifest. Repos are named by the owner/name the task records.
+// manifest. Names git gave (branches, tags, refs) reach the task's history,
+// the log and the manifest only through safeGitName. Repos are named by the
+// owner/name the task records.
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { chmod, mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { redactSecrets } from "./auto-checks.ts";
 import { shellQuote } from "./providers/shell.ts";
 import { CLEAN_TREE_FN, SAFE_GIT_FN } from "./review-heads.ts";
 
@@ -114,6 +121,8 @@ export interface ArchivedRepo {
   refs: ArchivedRef[];
   /** The bundle on this machine; null when origin has every ref already. */
   bundle: { file: string; sha256: string; bytes: number } | null;
+  /** The archive's restore file on this machine (mode 0600): the exact refs, HEAD, branch and bundle of each repo. */
+  restore: string;
 }
 
 export type ArchiveOutcome =
@@ -122,6 +131,38 @@ export type ArchiveOutcome =
   | { ok: false; code: ArchiveFailure; reason: string };
 
 export const archiveFailed = (code: ArchiveFailure): { ok: false; code: ArchiveFailure; reason: string } => ({ ok: false, code, reason: ARCHIVE_FAILURES[code] });
+
+/** The longest name from git (a branch, tag or ref) the task's history, the log or the manifest shows. */
+export const GIT_NAME_MAX = 100;
+const LINK = /\b[a-z][a-z0-9+.-]*:\/\/\S*/gi;
+const EMAIL = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+const AT_PART = /[^\s/]*@[^\s/]*/g;
+const HOST = /\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|io|dev|app|ai|co|gg|me|sh|xyz|info|biz|edu|gov|cloud|site|tech|page|so|ly|us|uk|de|eu|fr|ch|nl|se|jp|in|ca|au)\b(?:\/\S*)?/gi;
+/**
+ * A name git gave (a branch, a tag, any ref) as the task's history, the
+ * plugin log and the manifest show it: the plugin's redaction rules for
+ * credentials (redactSecrets), then no email, no link (a ref name can't hold
+ * `scheme://`, as git refuses `:`, but it can hold a host and a path), no
+ * other part with an `@` in it, no control character, and at most `max`
+ * characters. The exact names stay in the archive's restore file and bundle.
+ */
+export function safeGitName(name: string, max = GIT_NAME_MAX): string {
+  const shown = redactSecrets(name.replace(/[\u0000-\u001f\u007f]/g, "?"))
+    .replace(LINK, "[link]")
+    .replace(EMAIL, "[email]")
+    .replace(AT_PART, "[hidden]")
+    .replace(HOST, "[link]");
+  return shown.length > max ? `${shown.slice(0, max - 1)}…` : shown;
+}
+/** What the history, the log and the manifest show of an archived repo: every name from git through safeGitName. */
+export function shownArchive(repo: ArchivedRepo): Pick<ArchivedRepo, "repo" | "path" | "branch" | "refs"> {
+  return {
+    repo: repo.repo === null ? null : safeGitName(repo.repo),
+    path: safeGitName(repo.path, 200),
+    branch: safeGitName(repo.branch),
+    refs: repo.refs.map((ref) => ({ ...ref, name: safeGitName(ref.name) })),
+  };
+}
 
 /** Run a script in the task's sandbox. */
 export type ArchiveExec = (script: string, timeoutMs: number) => Promise<{ stdout: string; exitCode: number | null }>;
@@ -381,19 +422,20 @@ export async function archiveTask(input: ArchiveTaskInput): Promise<ArchiveOutco
     return archiveFailed(read.code);
   }
   const folder = join(input.dir, taskId);
-  const stamp = (input.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  const repos: ArchivedRepo[] = [];
+  const now = input.now?.() ?? new Date();
+  const stamp = now.toISOString().replace(/[:.]/g, "-");
+  const repos: Omit<ArchivedRepo, "restore">[] = [];
   try {
+    try {
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await chmod(folder, 0o700);
+    } catch {
+      return archiveFailed("no-archive-storage");
+    }
     for (const [index, repo] of read.repos.entries()) {
       if (repo.bundle === null) {
         repos.push({ ...repo, bundle: null });
         continue;
-      }
-      try {
-        await mkdir(folder, { recursive: true, mode: 0o700 });
-        await chmod(folder, 0o700);
-      } catch {
-        return archiveFailed("no-archive-storage");
       }
       const file = join(folder, `${stamp}-${index}.bundle`);
       const part = `${file}.part`;
@@ -411,9 +453,29 @@ export async function archiveTask(input: ArchiveTaskInput): Promise<ArchiveOutco
       }
       repos.push({ ...repo, bundle: { file, ...repo.bundle } });
     }
-    return { ok: true, repos };
+    // The exact names, only here: the restore file, next to the bundles (mode 0600).
+    const restore = join(folder, `${stamp}.restore.json`);
+    if (!(await writePrivate(restore, JSON.stringify({ taskId, archivedAt: now.toISOString(), repos }, null, 2)))) return archiveFailed("no-archive-storage");
+    return { ok: true, repos: repos.map((repo) => ({ ...repo, restore })) };
   } finally {
     await drop();
+  }
+}
+
+/** Write a new file only the owner can read (mode 0600). False when it can't be written whole. */
+async function writePrivate(file: string, text: string): Promise<boolean> {
+  let handle;
+  try {
+    handle = await open(file, "wx", 0o600);
+    await handle.writeFile(text);
+    return true;
+  } catch {
+    await handle?.close().catch(() => undefined);
+    handle = undefined;
+    await rm(file, { force: true }).catch(() => undefined);
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -480,8 +542,9 @@ export async function archiveStillCurrent(targets: readonly ArchiveTarget[], exe
 
 /** "acme/web: boat/x at abc1234, 3 refs in a git bundle on this machine (sha256 1a2b3c4d5e6f…), 1 on origin", for the task's history and the log. */
 export function archiveLine(repo: ArchivedRepo): string {
-  const name = repo.repo ?? repo.path;
-  const at = repo.head ? `${repo.branch} at ${repo.head.slice(0, 7)}` : repo.branch;
+  const shown = shownArchive(repo);
+  const name = shown.repo ?? shown.path;
+  const at = repo.head ? `${shown.branch} at ${repo.head.slice(0, 7)}` : shown.branch;
   const bundled = repo.refs.filter((ref) => ref.where === "bundle").length;
   const onOrigin = repo.refs.length - bundled;
   const plural = (n: number) => `${n} ref${n === 1 ? "" : "s"}`;

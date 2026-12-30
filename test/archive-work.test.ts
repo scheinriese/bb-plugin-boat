@@ -23,6 +23,8 @@ import {
   inventoryText,
   KEPT_DIRTY,
   parseBundles,
+  safeGitName,
+  shownArchive,
   type ArchiveExec,
   type ArchiveTarget,
 } from "../src/archive-work.ts";
@@ -114,7 +116,13 @@ test("every local ref, HEAD and stash entry of a blobless checkout lands in a pr
   assert.equal(statSync(join(archives, TASK)).mode & 0o777, 0o700);
   assert.equal(sha256(archived.bundle.file), archived.bundle.sha256);
   assert.equal(statSync(archived.bundle.file).size, archived.bundle.bytes);
-  assert.deepEqual(readdirSync(join(archives, TASK)), ["2026-12-01T10-00-00-000Z-0.bundle"], "no .part left");
+  assert.deepEqual(readdirSync(join(archives, TASK)).sort(), ["2026-12-01T10-00-00-000Z-0.bundle", "2026-12-01T10-00-00-000Z.restore.json"], "no .part left");
+  // The restore file beside it: every ref exactly, the bundle's place and sum, mode 0600.
+  assert.equal(archived.restore, join(archives, TASK, "2026-12-01T10-00-00-000Z.restore.json"));
+  assert.equal(statSync(archived.restore).mode & 0o777, 0o600);
+  const restoreData = JSON.parse(readFileSync(archived.restore, "utf8"));
+  assert.deepEqual(restoreData.repos[0].refs, archived.refs);
+  assert.deepEqual([restoreData.taskId, restoreData.repos[0].branch, restoreData.repos[0].bundle.sha256], [TASK, "boat/x", archived.bundle.sha256]);
   // Every ref, as the checkout has it; master is on origin, the rest in the bundle.
   const head = git(web.worker, "rev-parse", "HEAD");
   const where = Object.fromEntries(archived.refs.map((ref) => [ref.name, `${ref.where} ${ref.sha}`]));
@@ -168,7 +176,8 @@ test("origin is fetched first: a cached origin/master that claims the work shipp
   assert.ok(again.ok, JSON.stringify(again));
   assert.equal(again.repos[0]!.bundle, null);
   assert.deepEqual(again.repos[0]!.refs.map((ref) => ref.where), ["origin", "origin"]);
-  assert.equal(existsSync(join(dir, "archives-2")), false, "nothing written when origin has it all");
+  assert.deepEqual(readdirSync(join(dir, "archives-2", TASK)).filter((f) => !f.endsWith(".restore.json")), [], "no bundle when origin has it all, only the restore file");
+  assert.deepEqual(JSON.parse(readFileSync(again.repos[0]!.restore, "utf8")).repos[0].refs, again.repos[0]!.refs);
   assert.match(archiveLine(again.repos[0]!), /^acme\/web: master at [0-9a-f]{7}, nothing origin doesn't have \(2 refs on origin\)$/);
 });
 
@@ -262,6 +271,45 @@ test("the read before the let-go sees a commit, a stash, a tag, a dirty tree or 
   assert.equal(await archiveStillCurrent([{ ...web.target, path: join(dir, "gone") }], box.exec, [{ ...outcome.repos[0]!, path: join(dir, "gone") }]), "no-checkout");
   assert.equal(await archiveStillCurrent([web.target], async () => { throw new Error("socket closed"); }, outcome.repos), "sandbox-unreachable");
   assert.equal(await archiveStillCurrent([web.target], box.exec, []), "changed", "a checkout that wasn't archived");
+});
+
+test("names git gave are shown without emails, links or tokens, capped; the restore file keeps them exactly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "boat-archive-"));
+  const web = repo(dir, "web", 1);
+  // An email in the branch (a GitHub noreply address) and a host with a path in a tag: git allows both in a ref name.
+  const branch = "fix/1234+octo@users.noreply.github.com-typo";
+  const tag = "release-github.com/acme/web";
+  git(web.worker, "checkout", "--quiet", "-b", branch);
+  git(web.worker, "branch", "--quiet", "-D", "boat/x");
+  git(web.worker, "tag", tag);
+  const box = sandbox(dir);
+  const outcome = await archiveTask({ taskId: TASK, targets: [web.target], exec: box.exec, dir: join(dir, "archives") });
+  assert.ok(outcome.ok, JSON.stringify(outcome));
+  const [archived] = outcome.repos;
+  // As archived (in memory, the bundle and the restore file): exact.
+  assert.equal(archived!.branch, branch);
+  assert.ok(archived!.refs.some((ref) => ref.name === `refs/tags/${tag}`));
+  const restored = JSON.parse(readFileSync(archived!.restore, "utf8"));
+  assert.equal(restored.repos[0].branch, branch);
+  assert.deepEqual(restored.repos[0].refs.map((ref: { name: string }) => ref.name).sort(), archived!.refs.map((ref) => ref.name).sort());
+  assert.equal(statSync(archived!.restore).mode & 0o777, 0o600);
+  // As shown (the history and log line, the manifest's fields): hidden.
+  const line = archiveLine(archived!);
+  assert.match(line, /^acme\/web: fix\/\[email\] at [0-9a-f]{7}, /);
+  const shown = shownArchive(archived!);
+  assert.equal(shown.branch, "fix/[email]");
+  assert.ok(shown.refs.some((ref) => ref.name === "refs/tags/[link]"), JSON.stringify(shown.refs));
+  assert.doesNotMatch(`${line} ${JSON.stringify(shown)}`, /@|noreply|github\.com|octo/);
+  // The rules, one by one: the plugin's credential rules, emails, links, other @ parts, control characters, length.
+  assert.equal(safeGitName("boat/ghp_FAKEFAKEFAKE"), "boat/ghp_***");
+  assert.equal(safeGitName("https://x-access-token:abc123@github.com/acme/web.git"), "[link]");
+  assert.equal(safeGitName("acme/web"), "acme/web");
+  assert.equal(safeGitName("feature/x-access-token@ghe"), "feature/[hidden]");
+  assert.equal(safeGitName("docs/www.example.com/page"), "docs/[link]");
+  assert.equal(safeGitName("v1.2.3"), "v1.2.3");
+  assert.equal(safeGitName("a\u0007b"), "a?b");
+  assert.equal(safeGitName("x".repeat(300)), `${"x".repeat(99)}…`);
+  assert.equal(safeGitName("x".repeat(300)).length, 100);
 });
 
 test("the checkout's own hooks don't run, and a failure line never carries git's own words", async () => {

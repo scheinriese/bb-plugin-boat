@@ -36,7 +36,7 @@ import type { Ask, CleanupState } from "../../contract-team.ts";
 import type { OwnerConsent } from "../../contract-consent.ts";
 import { assertOwnerConsent, type OwnerTap } from "../owner-consent.ts";
 import { holdDecision } from "../decision-answers.ts";
-import { ARCHIVE_FAILURES, archiveFailed, archiveLine, type ArchiveFailure, type ArchivedRef, type ArchivedRepo } from "../archive-work.ts";
+import { ARCHIVE_FAILURES, archiveFailed, archiveLine, shownArchive, type ArchiveFailure, type ArchivedRef, type ArchivedRepo } from "../archive-work.ts";
 import { isRetentionWarning } from "./native-ask.ts";
 import type { ArchivedWork, ArchiveSandbox, BoatService } from "../service.ts";
 import type { Decision, Task } from "../store.ts";
@@ -57,7 +57,11 @@ export const KEPT_OUTSIDE = "It isn't in Cleanup any more, so it was kept.";
 export const KEPT_CLOSE_FAILED = "Its task couldn't be closed, so it was kept.";
 const KEPT_GONE = "It's gone.";
 
-/** One archived repo of a task that Clear all let go, or tried to. */
+/**
+ * One archived repo of a task that Clear all let go, or tried to. Its names
+ * from git (branch, refs) are as shown (safeGitName: no email, link or
+ * token, capped); the exact ones are in `restore`.
+ */
 export interface ArchiveManifestEntry {
   jobId: string;
   taskId: string;
@@ -75,6 +79,8 @@ export interface ArchiveManifestEntry {
   bundle: { file: string; sha256: string; bytes: number } | null;
   /** Each ref: in the bundle, or a commit on origin's branches as fetched then. */
   refs: ArchivedRef[];
+  /** The restore file on this machine (mode 0600, beside the bundle): every ref, HEAD and branch exactly as git named them. */
+  restore: string;
   /** When the bundle was checked here (its SHA-256 and its refs). */
   verifiedAt: string;
 }
@@ -201,10 +207,13 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
   /** Save what was archived: the manifest, the task's history and the plugin log. Only verified archives get here. */
   function record(job: Job, task: Task, archived: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }, again: boolean) {
     const at = engine.at();
-    const entries: ArchiveManifestEntry[] = archived.repos.map((repo) => ({
-      jobId: job.id, taskId: task.id, title: task.title.slice(0, 200), repo: repo.repo, path: repo.path, branch: repo.branch, head: repo.head,
-      sandboxId: archived.sandbox.id, fingerprint: repo.fingerprint, bundle: repo.bundle, refs: repo.refs.slice(0, MANIFEST_REFS), verifiedAt: at,
-    }));
+    const entries: ArchiveManifestEntry[] = archived.repos.map((repo) => {
+      const shown = shownArchive(repo);
+      return {
+        jobId: job.id, taskId: task.id, title: task.title.slice(0, 200), repo: shown.repo, path: shown.path, branch: shown.branch, head: repo.head,
+        sandboxId: archived.sandbox.id, fingerprint: repo.fingerprint, bundle: repo.bundle, refs: shown.refs.slice(0, MANIFEST_REFS), restore: repo.restore, verifiedAt: at,
+      };
+    });
     const manifest = engine.store.setting<ArchiveManifestEntry[]>("archiveManifest", []);
     engine.store.saveSetting("archiveManifest", [...manifest, ...entries].slice(-MANIFEST_LIMIT));
     const lines = archived.repos.map(archiveLine).join("; ");
@@ -302,7 +311,10 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
     service.store.addEvent(item.taskId, "cleared", `Let go with Clear all, the owner's tap in bb (${item.consent.via} ${item.consent.id}). ${archivedText}`);
     engine.store.event(item.askId, "cleared", "owner", engine.at(), {
       jobId: job.id, taskId: item.taskId, consent: item.consent.id, sandboxId: archived.sandbox.id,
-      archives: archived.repos.map((repo) => ({ repo: repo.repo, path: repo.path, branch: repo.branch, head: repo.head, fingerprint: repo.fingerprint, bundle: repo.bundle?.file ?? null, sha256: repo.bundle?.sha256 ?? null })),
+      archives: archived.repos.map((repo) => {
+        const shown = shownArchive(repo);
+        return { repo: shown.repo, path: shown.path, branch: shown.branch, head: repo.head, fingerprint: repo.fingerprint, bundle: repo.bundle?.file ?? null, sha256: repo.bundle?.sha256 ?? null, restore: repo.restore };
+      }),
     });
     note(item.askId, null);
     log(`Clear all let go of ${item.taskId}. ${archivedText}`);

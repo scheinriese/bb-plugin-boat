@@ -12,25 +12,32 @@ import { fingerprintOf, type ArchivedRef } from "../src/archive-work.ts";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1" };
 
-let made: { bytes: Buffer; head: string; stash: string } | null = null;
-/** One real bundle: refs/heads/boat/sticky-header, refs/boat-archive/head, refs/stash and refs/boat-archive/stash/0. */
-function bundle() {
-  if (made) return made;
+const made = new Map<string, { bytes: Buffer; head: string; stash: string }>();
+/**
+ * One real bundle: refs/heads/<branch> (boat/sticky-header), refs/boat-archive/head,
+ * refs/stash and refs/boat-archive/stash/0, and refs/tags/<tag> when there is one.
+ */
+function bundle(branch: string, tag: string | null) {
+  const key = `${branch}\0${tag ?? ""}`;
+  const known = made.get(key);
+  if (known) return known;
   const dir = mkdtempSync(join(tmpdir(), "boat-archive-sandbox-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: ENV, encoding: "utf8" }).trim();
-  git("init", "--quiet", "-b", "boat/sticky-header");
+  git("init", "--quiet", "-b", branch);
   writeFileSync(join(dir, "a.txt"), "work\n");
   git("add", ".");
   git("commit", "--quiet", "-m", "work");
+  if (tag) git("tag", tag);
   writeFileSync(join(dir, "a.txt"), "stashed\n");
   git("stash", "--quiet");
   const head = git("rev-parse", "HEAD");
   const stash = git("rev-parse", "refs/stash");
   git("update-ref", "refs/boat-archive/head", head);
   git("update-ref", "refs/boat-archive/stash/0", stash);
-  git("bundle", "create", "--quiet", join(dir, "work.bundle"), "refs/heads/boat/sticky-header", "refs/boat-archive/head", "refs/stash", "refs/boat-archive/stash/0");
-  made = { bytes: readFileSync(join(dir, "work.bundle")), head, stash };
-  return made;
+  git("bundle", "create", "--quiet", join(dir, "work.bundle"), `refs/heads/${branch}`, ...(tag ? [`refs/tags/${tag}`] : []), "refs/boat-archive/head", "refs/stash", "refs/boat-archive/stash/0");
+  const result = { bytes: readFileSync(join(dir, "work.bundle")), head, stash };
+  made.set(key, result);
+  return result;
 }
 
 /** What a checkout answers with: its archive (ok), or the step it fails at (the bundle script's codes). */
@@ -52,14 +59,18 @@ export interface ArchiveSandbox {
   exec(script: string, taskId: string): { exitCode: number; stdout: string; stderr: string } | null;
 }
 
-export function archiveSandbox(): ArchiveSandbox {
-  const real = bundle();
+/** `names`: the branch the checkouts are on (boat/sticky-header), and a tag on its commit (none). */
+export function archiveSandbox(names: { branch?: string; tag?: string } = {}): ArchiveSandbox {
+  const branch = names.branch ?? "boat/sticky-header";
+  const tag = names.tag ?? null;
+  const real = bundle(branch, tag);
   const stashed = new Set<string>();
   const dirty = new Set<string>();
   const answers = new Map<string, SandboxAnswer>();
   const order: string[] = [];
   const refs = (taskId: string): ArchivedRef[] => [
-    { name: "refs/heads/boat/sticky-header", sha: real.head, where: "bundle" },
+    { name: `refs/heads/${branch}`, sha: real.head, where: "bundle" },
+    ...(tag ? [{ name: `refs/tags/${tag}`, sha: real.head, where: "bundle" as const }] : []),
     ...(stashed.has(taskId) ? [{ name: "refs/stash", sha: real.stash, where: "bundle" as const }] : []),
     { name: "refs/boat-archive/head", sha: real.head, where: "bundle" },
     ...(stashed.has(taskId) ? [{ name: "refs/boat-archive/stash/0", sha: real.stash, where: "bundle" as const }] : []),
@@ -81,7 +92,7 @@ export function archiveSandbox(): ArchiveSandbox {
         if (answer !== "ok") return { exitCode: 3, stdout: `BOAT_ARCHIVE_ERROR 0 ${answer}\n`, stderr: "fatal: unable to access 'https://x-access-token:FAKE-TOKEN-VALUE@github.com/acme/web.git/': 403\n" };
         const items = refs(task);
         const lines = items.map((ref) => `BOAT_ITEM 0 bundle ${ref.sha} ${ref.name}`).join("\n");
-        return ok(`${lines}\nBOAT_BUNDLE 0 ${sum} ${real.bytes.length} ${fingerprintOf(items)} ${real.head} boat/sticky-header\nBOAT_ARCHIVE_DONE\n`);
+        return ok(`${lines}\nBOAT_BUNDLE 0 ${sum} ${real.bytes.length} ${fingerprintOf(items)} ${real.head} ${branch}\nBOAT_ARCHIVE_DONE\n`);
       }
       const chunk = /dd if="\$F" bs=(\d+) skip=(\d+)/.exec(script);
       if (chunk) {

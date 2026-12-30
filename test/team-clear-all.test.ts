@@ -37,6 +37,8 @@ async function setup(
     archiveDir?: string | null;
     archive?: (taskId: string, real: (id: string) => Promise<ArchivedWork>) => Promise<ArchivedWork>;
     stillArchived?: (taskId: string, archived: { sandbox: SandboxRef; repos: readonly ArchivedRepo[] }, real: (id: string, archived: { sandbox: SandboxRef; repos: readonly ArchivedRepo[] }) => Promise<string>) => Promise<string>;
+    /** The branch the checkouts are on, and a tag on its commit (test/archive-sandbox.ts). */
+    names?: { branch?: string; tag?: string };
   } = {},
 ) {
   const archives = options.archiveDir === undefined ? join(mkdtempSync(join(tmpdir(), "boat-clear-all-")), "archives") : options.archiveDir;
@@ -72,7 +74,7 @@ async function setup(
   const rpc = <T>(method: string, input: unknown, caller?: { kind: "plugin"; pluginId: string }) =>
     harness.behavior.callRpc(method, input, caller ? { experimental_caller: caller } : undefined) as Promise<T>;
   // Each task's sandbox answers the archive scripts (test/archive-sandbox.ts); `order` records archives, reads and closes.
-  const sandbox = archiveSandbox();
+  const sandbox = archiveSandbox(options.names);
   const order = sandbox.order;
   const previous = env.boat.execResult;
   env.boat.execResult = (script, sandboxId) => sandbox.exec(script, (sandboxId ?? "").replace(/^bx_/, "")) ?? previous(script, sandboxId);
@@ -412,8 +414,8 @@ test("the manifest, the task's history and the plugin log say what was cleared a
   for (const id of ["t_0000000a", "t_0000000b"]) {
     const entry = manifest.find((m) => m.taskId === id)!;
     const refs = e.sandbox.refs(id);
-    const { verifiedAt, bundle, ...rest } = entry;
-    const expected: Omit<ArchiveManifestEntry, "verifiedAt" | "bundle"> = {
+    const { verifiedAt, bundle, restore, ...rest } = entry;
+    const expected: Omit<ArchiveManifestEntry, "verifiedAt" | "bundle" | "restore"> = {
       jobId: started.jobId, taskId: id, title: `Work ${id}`, repo: "acme/web", path: "/home/user/work/web",
       branch: "boat/sticky-header", head: e.sandbox.head, sandboxId: `bx_${id}`, fingerprint: fingerprintOf(refs), refs,
     };
@@ -424,6 +426,10 @@ test("the manifest, the task's history and the plugin log say what was cleared a
     assert.equal(createHash("sha256").update(readFileSync(bundle.file)).digest("hex"), bundle.sha256);
     assert.equal(statSync(bundle.file).size, bundle.bytes);
     assert.equal(statSync(bundle.file).mode & 0o777, 0o600);
+    // Beside it, the restore file: the exact refs, only the owner's to read.
+    assert.ok(restore.startsWith(join(e.archives!, id)) && restore.endsWith(".restore.json"), restore);
+    assert.equal(statSync(restore).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(restore, "utf8")).repos[0].refs, refs);
     // The task's history: the archive, then what Clear all did, with the consent and where it lives.
     assert.equal(
       e.env.store.latestEvent(id, "archived")?.text,
@@ -437,4 +443,37 @@ test("the manifest, the task's history and the plugin log say what was cleared a
   // Nothing was pushed anywhere, and no remote URL, token or email is in it.
   assert.ok(!e.env.boat.execs.some((x) => /git push|ls-remote/.test(x.script)));
   assert.doesNotMatch(JSON.stringify(manifest), /:\/\/|token|@/i);
+});
+
+test("names git gave (a branch with an email, a tag with a link) are hidden in the manifest, history and log; the restore file keeps them exactly", async (t) => {
+  // A GitHub noreply address and a host with a path: git allows both in ref names (a `scheme://` it refuses).
+  const branch = "fix/1234+octo@users.noreply.github.com-typo";
+  const tag = "release-github.com/acme/web";
+  const e = await setup(t, { names: { branch, tag } });
+  await e.stale("t_0000000a");
+  const { clearable } = await e.cleanupGroup();
+  await e.clearAll(clearable);
+  await e.team.cleanup.settled();
+  assert.equal(e.status("t_0000000a"), "cancelled", "archived and let go");
+  const [entry] = e.team.cleanup.manifest();
+  assert.equal(entry!.branch, "fix/[email]");
+  assert.deepEqual(entry!.refs.map((ref) => ref.name), ["refs/heads/fix/[email]", "refs/tags/[link]", "refs/boat-archive/head"]);
+  assert.equal(entry!.head, e.sandbox.head, "commits stay exact");
+  // Nowhere shown or logged: the manifest, the task's history, the ask's events, the plugin log.
+  const shown = [
+    JSON.stringify(e.team.cleanup.manifest()),
+    JSON.stringify(e.env.store.events("t_0000000a", 500)),
+    JSON.stringify((e.engine.store as unknown as { db(): { prepare(sql: string): { all(...args: unknown[]): unknown[] } } }).db().prepare("SELECT kind, body FROM team_events").all()),
+    e.harness.inspection.logEntries.map((l) => l.message).join("\n"),
+  ];
+  for (const text of shown) {
+    assert.doesNotMatch(text, /@|noreply|github\.com|octo/i, text.slice(0, 400));
+    assert.ok(text.length > 0);
+  }
+  assert.match(e.env.store.latestEvent("t_0000000a", "archived")?.text ?? "", /^Archived before Clear all: acme\/web: fix\/\[email\] at [0-9a-f]{7}, 3 refs in a git bundle on this machine/);
+  // The exact names: only in the restore file (mode 0600) and the bundle, both in the plugin's data folder.
+  assert.equal(statSync(entry!.restore).mode & 0o777, 0o600);
+  const restored = JSON.parse(readFileSync(entry!.restore, "utf8")) as { repos: { branch: string; refs: { name: string }[] }[] };
+  assert.equal(restored.repos[0]!.branch, branch);
+  assert.deepEqual(restored.repos[0]!.refs.map((ref) => ref.name), [`refs/heads/${branch}`, `refs/tags/${tag}`, "refs/boat-archive/head"]);
 });
