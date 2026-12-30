@@ -1464,6 +1464,47 @@ That channel is now the one source of the owner's consent:
   input can make one; tests check that only that module registers a
   message and mints from it.
 
+**A tap that decides something is proven by the tray's message.** bb
+labels every caller of a UI handler "client": its app, its CLI and an agent
+running `bb plugin rpc call` look the same. So a call alone no longer counts
+for an ask's confirm (`confirmAsk`), an answer that takes effect at once
+(`answerAsk` with a Contained option, `answerTakesEffect` in
+`contract-team.ts`) or Clear all (`confirmClearAll`, §5.14). Those go in
+three steps (`src/team/gestures.ts`):
+
+1. `openOwnerGesture` opens a one-time request for exactly that action (an
+   ask at one revision and option, or Clear all's cards) and returns its id
+   and its words, `[team · tap] Confirm “<option>” on “<title>”. [/team]`
+   (or `Answer …`, or `Clear all: let go of N old items in Cleanup. …`).
+   Nothing is decided.
+2. The tray (`useOwnerGesture`, `web/team.tsx`) writes those words into the
+   chief home chat's composer and submits them with `{ boatGesture: <id> }`
+   as the composer's submission data, then puts the owner's own draft back.
+   bb delivers that data to dispatch hooks paired with the submitting
+   plugin's id (`experimental_submission`). Team's dispatch hook mints a
+   gesture tap (`gestureTap`, `src/owner-consent.ts`) only when it's this
+   plugin's submission for an open request, in the chat the request was
+   opened for, sent by the owner (initiator user, no sending chat, no other
+   plugin named) and not through bb's CLI or SDK, a fresh message with the
+   request's exact words. Anything else with this plugin's data is refused
+   (`reject`, so it isn't sent), and its request goes. `bb thread send`
+   sends no submission data, and another plugin's data is paired with its
+   own id, so neither proves a tap. The message itself is labelled as
+   Team's: it voids no approval (§5.13), and the turn record counts it as
+   the plugin's words, never the owner's own.
+3. The handler, called with `gesture: <id>`, takes that tap once, for
+   exactly the action it was opened for (60 seconds), and mints the
+   consent from it. The record keeps `gesture: {threadId, requestId}`. The
+   engine refuses any other bb-ui record for these (`assertOwnerGesture`).
+
+Choosing an option that only opens its confirm, **Not now**, **Confirm
+again** (it revokes a grant and reopens the confirm) and a Review ask's
+**Merge…** (the Merge form decides, §5.6) stay plain taps: they decide
+nothing yet. Where Nora's chat isn't on screen, the tray's buttons say
+"Open Nora's chat to do this". The overview's Ship and Merge forms,
+Today's decision answers and the overview's Close still take the
+handler's word (SECURITY.md).
+
 **Bound and used once.**
 
 - A tap's consent names the ask's revision and option; a tap on an older
@@ -2432,14 +2473,15 @@ about to delete. Its work is archived first, so nothing is lost.
 **Owner-only.** **Clear all** sits in the Cleanup header, next to its
 fold. It opens one confirm, "Let go of N old items? Their work is archived
 first, so nothing is lost.", with **Let all go** and **Cancel**. Let all go
-calls `confirmClearAll`, a UI handler registered with the tray's other
-owner handlers (`registerOwnerRpc`, §5.11) and nowhere else. No agent
-tool, CLI command or MCP path has it. The handler mints the owner's bb-ui
-consent for each card (an `ask` subject: the card, its revision, its "Let
-it go" option), and the job (`src/team/cleanup.ts`) asserts every one
-before anything runs. Another plugin's call is refused (`NOT_OWNER`). As
-with every tap (§5.11), bb labels the app, the `bb` CLI and agents running
-it all "client".
+sends the tray's message for it through Nora's composer, then calls
+`confirmClearAll` with that proven tap (§5.11), a UI handler registered
+with the tray's other owner handlers (`registerOwnerRpc`) and nowhere else.
+No RPC call alone (so not `bb plugin rpc call` from an agent's shell), agent
+tool, CLI command or MCP path can start it. The handler mints the owner's
+bb-ui consent for each card from that tap (an `ask` subject: the card, its
+revision, its "Let it go" option), and the job (`src/team/cleanup.ts`) and
+`engine.answerCleared` assert every one, gesture-proven, before anything
+runs. Another plugin's call is refused (`NOT_OWNER`).
 
 **Scope.** The input names the cards the confirm counted, each at its
 revision. Only a card in Cleanup now counts: an open adopted retention
@@ -2453,47 +2495,82 @@ a decision, a Team ask, a card already mid-confirm), and it gets no note.
 1. Hold its decision (`holdDecision`, one answer at a time as for
    `answerDecision`): the mirror relays nothing for it and the relevance
    re-check leaves it alone meanwhile. Held elsewhere: kept.
-2. Archive (`BoatService.archiveWork`, `src/archive-work.ts`). Wake the
-   stopped sandbox (one wake per sandbox, as a confirm's read) and hold it.
-   Then run one script over every repo of the task. First every checkout
-   must be clean as `boat_clean_tree` reads it, nothing uncommitted or
-   untracked: a dirty tree archives nothing, in any repo, and is kept.
-   Then each repo with commits not on `origin/<base>` (or a base it can't
-   read) pushes its head's literal SHA to `refs/archive/<task-id>` on its
-   own origin. That's never `refs/heads/…`, so no base branch moves, and
-   it's never forced, so an earlier archive at a commit that isn't an
-   ancestor refuses the push. `git ls-remote origin` must then show that
-   ref at that SHA. Every git call goes through `SAFE_GIT_FN`, so no hook
-   of the checkout's runs.
-3. Record each verified archive: the manifest (Team setting
+2. Archive (`BoatService.archiveWork`, `src/archive-work.ts`): a private
+   git bundle, never a push. Wake the stopped sandbox (one wake per
+   sandbox, as a confirm's read) and hold it. With no data folder to keep
+   bundles in (`archiveDir`, the plugin's `archives/`), nothing runs and
+   the card is kept. In the sandbox, first every checkout must be clean as
+   `boat_clean_tree` reads it (nothing uncommitted or untracked: a bundle
+   holds commits, never a working tree) and have an origin. Then each repo
+   fetches origin's branches (`git fetch --prune --no-tags origin
+   '+refs/heads/*:refs/remotes/origin/*'`); no access keeps the card, and
+   the cached `origin/<base>` is never trusted. It lists its local refs:
+   every ref outside `refs/remotes` (branches, tags, `refs/stash`), HEAD
+   (as `refs/boat-archive/head`) and each stash entry (as
+   `refs/boat-archive/stash/<n>`). Their sha256 is the repo's
+   **fingerprint**. Those refs go into a throwaway bare repo that borrows
+   the checkout's objects (`objects/info/alternates`), so the checkout's
+   own refs never change, and `git bundle create --all --not <origin's
+   branches as just fetched>` writes everything origin doesn't have. The
+   task checkouts are blobless (`--filter=blob:none`): they have no blob of
+   origin's history and need none, since those commits are the bundle's
+   prerequisites, on origin. `git bundle verify` runs there, and each ref
+   must be in the bundle at its exact commit (`list-heads`) or be a commit
+   on origin's branches as just fetched; anything else archives nothing.
+   A bundle over 256 MiB keeps the card. Every git call goes through
+   `SAFE_GIT_FN`, so no hook of the checkout's runs, and git's own output
+   is never read.
+3. Copy each bundle to the bb machine in 4 MiB base64 chunks through exec,
+   into `archives/<task-id>/<time>-<n>.bundle` (folder 0700, file 0600, a
+   `.part` until checked). There its size and SHA-256 must be the sandbox's
+   and `git bundle list-heads` must show every ref the sandbox put in it at
+   the same commit; the refs must make the fingerprint the sandbox read.
+   The sandbox's staging copy goes either way. Restore: clone origin, then
+   `git fetch <bundle> 'refs/*:refs/restored/*'`.
+4. Record each verified archive: the manifest (Team setting
    `archiveManifest`, the newest 2000: job, task, title, repo as
-   owner/name, path, branch, head, commits, ref, remote, verifiedAt), the
+   owner/name, path, branch, head, sandbox, fingerprint, every ref and
+   where it is, the bundle's path, size and SHA-256, verifiedAt), the
    task's history (`archived`) and the plugin log. No remote URL is read or
-   written (one can carry a token), and a failure's git output goes
-   through `redactSecrets`.
-4. Wait out the Undo window: 10 s from the tap. Nothing is let go before
+   written (one can carry a token).
+5. Wait out the Undo window: 10 s from the tap. Nothing is let go before
    it ends.
-5. Read the card again. It must still be the one the owner confirmed: open,
+6. Read the card again. It must still be the one the owner confirmed: open,
    at the same revision, still in Cleanup. Otherwise it's kept, as the
    owner answered it ("It changed while Clear all ran").
-6. Let go: answer the card with that consent (`engine.answerCleared`:
+7. Read the work again (`BoatService.stillArchived`): the task's sandbox
+   must be the one it was archived in (same id and creation time; a new
+   one under the same id keeps the card), and every checkout clean with
+   the same fingerprint. Anything new since (a commit, a ref, a stash
+   entry) is archived once more (steps 2 to 4, "Archived again") and read
+   again; still different, or a tree that isn't clean now, keeps the card.
+   Then the card is read once more (step 6).
+8. Let go: answer the card with that consent (`engine.answerCleared`:
    provenance "owner tap", "Confirmed in bb"; it's the owner's action, never
    `retired`). Then close the task with `discard` and status cancelled, as
    the overview's Close does (its sandbox goes unless the delete-on-close
-   setting keeps it), and answer its decision "Let it go". The task's
-   history gets `cleared` with the consent's id and where each archive
+   setting keeps it). Once the close returns, the answer's `after.ranAt`
+   is set (`ranBy: "harbormaster"`, so the receipt reads "ran 10:02 (by
+   Harbormaster)"), and its decision is answered "Let it go". The task's
+   history gets `cleared` with the consent's id and where each bundle
    lives. A close that throws reopens the card, unanswered, and keeps it.
 
 **Never discards unarchived work.** Any step that fails keeps its card,
-and `TeamState.cleanup.kept` gives the card its reason, in plain words,
-until the next Clear all of it: a dirty tree, a sandbox gone or not
-woken, a missing checkout, a push or read-back that failed, a card that
-changed. The other cards go on.
+and `TeamState.cleanup.kept` gives the card its reason until the next Clear
+all of it. Reasons are fixed codes (`ArchiveFailure`) with fixed words
+(`ARCHIVE_FAILURES`): "uncommitted-changes", "no-origin",
+"no-access-to-origin", "archive-verification-failed",
+"archive-copy-failed", "archive-too-large", "no-archive-storage",
+"no-checkout", "sandbox-unreachable", "sandbox-gone", "sandbox-asleep",
+"sandbox-changed", "work-changed", "work-unreadable"; plus a card that
+changed, was busy elsewhere, or whose close failed. The log gets the code;
+no git output, remote URL, path or token reaches a card, the log or the
+manifest. The other cards go on.
 
 **Undo.** `undoClearAll` stops every card not let go yet: one waiting for
 its archive, the window or its let-go. A card already let go stays let go.
-Archives already made stay on origin, which is harmless; they're in the
-manifest. A card kept by Undo gets no note. A restart mid-job lets nothing
+Archives already made stay on the bb machine, which is harmless; they're in
+the manifest. A card kept by Undo gets no note. A restart mid-job lets nothing
 more go: the job lives in the plugin's process.
 
 ## 6. Memory

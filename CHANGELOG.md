@@ -9,22 +9,45 @@
   lost.", **Let all go** or **Cancel**), then
   a toast with **Undo** for 10 seconds; nothing is let go before those 10
   seconds end. For each card, two at a time, Harbormaster wakes the task's
-  stopped sandbox and pushes each repo's unshipped commits to
-  `refs/archive/<task-id>` on that repo's origin. That's never a branch, so
-  no base branch moves, and nothing is forced. It reads the ref back from
-  origin at that exact commit before it lets anything go. A checkout with
-  uncommitted or untracked files is kept: an archive holds commits, never a
-  working tree. So is one whose archive fails or whose card changed
-  meanwhile, and the card says why. Each verified archive goes into a
-  manifest (task, repo, branch, head, ref, time), the task's history and
-  the plugin log. Then the card is answered "Let it go" with your consent
-  recorded ("Confirmed in bb"; it isn't retired), and its task closes
-  with its sandbox, as Close on the overview does. Only cards in Cleanup
-  count: a due card, a decision or anything else stays exactly as it was.
-  Undo keeps every card not let go yet; archives already made stay on
-  origin, which is harmless. It's your tap only: a UI handler like the
-  tray's other buttons, with no agent tool or CLI command, and another
-  plugin's call is refused.
+  stopped sandbox and archives its work as a private git bundle on your
+  Mac, never pushed anywhere. Each repo fetches origin first (no origin,
+  or no access, keeps the card). Then every local branch, tag and other
+  ref, HEAD and each stash entry goes into the bundle, except what's on
+  origin's branches as just fetched, and `git bundle verify` checks it in
+  the sandbox. The bundle is copied into the plugin's data folder (only you
+  can read it), where its size and SHA-256 must match and `git bundle
+  list-heads` must show every ref at the same commit. A checkout with
+  uncommitted or untracked files is kept: a bundle holds commits, never a
+  working tree. Right before each let-go, the work is read again: the same
+  sandbox, still clean, with the same refs, HEAD and stash entries. A commit
+  or stash since is archived again first; a dirty tree or a new sandbox
+  keeps the card. A card that's kept says why in fixed words, never with
+  git's output, a URL or a token. Each archive goes into a manifest (task,
+  repo, branch, head, every ref, the bundle's path and SHA-256, time), the
+  task's history and the plugin log. Then the card is answered "Let it go"
+  with your consent recorded ("Confirmed in bb"; it isn't retired), its
+  task closes with its sandbox, as Close on the overview does, and its
+  receipt says it ran ("ran 10:02 (by Harbormaster)"). Only cards in
+  Cleanup count: a due card, a decision or anything else stays exactly as
+  it was. Undo keeps every card not let go yet; bundles already made stay
+  on your Mac, which is harmless. It's your tap only, proven by its message
+  in Nora's chat (below): no RPC call alone, agent tool or CLI command can
+  start it.
+
+- **Fixed: a CLI call could confirm a Team ask as if you'd tapped it.** bb
+  labels its app, its CLI and agents' shells the same to a plugin's UI
+  handlers, so `bb plugin rpc call` could confirm an ask (making a ship
+  grant, say) or answer one that takes effect at once, with your consent
+  recorded. Now those taps in the tray, and Clear all, are proven by a
+  message: the tray sends its words in Nora's chat through bb's own
+  composer (`[team · tap] Confirm “Approve” on “…”. [/team]`), and the
+  plugin accepts it only as your message from bb's app, with the one-time
+  request it opened, once. A call without it changes nothing and says
+  "Tap it in Nora's chat in bb". Where Nora's chat isn't on screen, these
+  buttons say "Open Nora's chat to do this". Choosing an option that only
+  opens its confirm, Not now and Confirm again work as before. The
+  overview's Ship and Merge forms, Today's decision answers and the
+  overview's Close don't have this proof yet (SECURITY.md).
 
 - **A long Cleanup group no longer takes over the chat.** Opened, the tray
   in the chief's chat grew with every "Ship or let go of unshipped work"

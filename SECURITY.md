@@ -89,28 +89,63 @@ What limits it today:
   confirm or grant use on it is refused, also when its pull request is
   reopened (Team raises a fresh ask instead). A GitHub lookup that fails
   retires nothing.
+- **Taps in the tray that decide something need proof it was you.** An
+  ask's **Confirm**, an answer that takes effect at once (a Contained
+  option), and **Clear all** no longer count from the UI handler alone,
+  because bb can't tell its app from its CLI there. The tray first opens a
+  one-time request, then sends its words as your message in Nora's chat
+  through bb's own composer (`[team · tap] Confirm “Approve” on “…”.
+  [/team]`), with the request's id as the composer's submission data. bb
+  hands that data to the plugin's dispatch hook paired with the plugin's
+  own id. The plugin accepts it only as your message from bb's app: no
+  other chat, agent or plugin sent it, it didn't come through bb's CLI or
+  SDK, it's in the chief's home chat, it has the request's exact words, and
+  it's within 60 seconds and used once. Only then does the handler's call
+  carrying that id make your consent; the consent record names the message
+  (`gesture`). `bb thread send` carries no submission data, and another
+  plugin's composer data is paired with that plugin's id, so neither can
+  prove a tap. Anything else carrying the plugin's data is refused and not
+  sent. Another plugin calling these handlers is refused before it can
+  open a request or use (or use up) one it saw. Where Nora's chat isn't on screen, those buttons say "Open Nora's
+  chat to do this". Choosing an option that only opens its confirm, **Not
+  now**, **Confirm again** (it revokes and reopens a confirm) and a Review
+  ask's **Merge…** (its Merge form decides) still work as plain taps: they
+  decide nothing yet. This is bb's submission channel, which the SDK still
+  marks experimental; if bb stops sending it, these taps fail closed.
 - **Clear all** in the tray's Cleanup group is a bulk action for your tap
-  only (docs/team/SPEC.md §5.14). It's one UI handler, `confirmClearAll`,
-  next to the tray's other buttons, and no agent tool or CLI command has
-  it. Another plugin's call is refused, and the handler makes your consent
-  for each card itself. It lets go only of "Ship or let go" cards in
-  Cleanup now, never a due card or anything else, and never before its
-  10 seconds of **Undo** end. **Archive rule:** a task is let go only once
-  each of its repos' unshipped commits is pushed to `refs/archive/<task-id>`
-  on that repo's origin and read back there at the same commit. That ref
-  is never a branch, so no base branch moves, and the push is never forced.
-  A checkout with uncommitted or untracked files is kept, and so is any
-  task whose archive fails. Unarchived work is never discarded. Like every
-  tap, it reaches the plugin as "client", so an agent with `bb` CLI access
-  could call it as the app does. Even then, only archived work goes, Undo
-  shows for 10 seconds, and the archives stay on GitHub.
+  only (docs/team/SPEC.md §5.14). Its handler, `confirmClearAll`, needs a
+  tap proven as above; no RPC call alone, agent tool or CLI command can
+  start it, and another plugin's call is refused. It lets go only of "Ship
+  or let go" cards in Cleanup now, never a due card or anything else, and
+  never before its 10 seconds of **Undo** end. **Archive rule:** a task is
+  let go only once its work is in a private git bundle on your Mac, checked
+  there. In the sandbox, every checkout must be clean (uncommitted or
+  untracked files keep the task) and have an origin it can fetch (none, or
+  no access, keeps the task: the cached `origin/<base>` is never trusted).
+  Every local branch, tag and other ref, HEAD and each stash entry goes
+  into `git bundle create`, except commits on origin's branches as just
+  fetched; `git bundle verify` checks it there. It's copied to the plugin's
+  data folder on your Mac (mode 0600, never into a repo), where its size
+  and SHA-256 must match and `git bundle list-heads` must show every ref at
+  the same commit. Nothing is pushed anywhere, so nothing in the work
+  leaves your machines. Right before each let-go, the checkouts are read
+  again: the same sandbox, still clean, the same refs, HEAD and stash
+  entries. Anything new is archived again first, or the card is kept.
+  Failures are fixed codes with fixed words: no git output, remote URL or
+  token reaches a card, the log or the manifest. Unarchived work is never
+  discarded.
 
 What's still open: your own **Ship** and **Merge** forms (the overview's,
-Today's Ship and merge rows, which use the same handlers, and the task
-card's) have no hold, and an agent can act while you don't look at the notice. Closing this
-needs one bb feature: a caller label in a plugin's RPC context that tells
-bb's own app from a CLI client. When bb has it, `registerOwnerRpc`
-(src/owner-consent.ts) is the one place that would require it.
+Today's Ship and merge rows, which use the same handlers, the task card's,
+and the form a Review ask's **Merge…** opens) have no hold, and an agent can
+act while you don't look at the notice. Answers to Harbormaster's decisions
+on Today and the overview's **Close** (with its "throw the work away") take
+the UI handler's word too. Those don't go through the tray, so they don't
+have its proof yet. Closing this for them needs either the same proof on
+those pages (a composer of the chat they act in) or one bb feature: a
+caller label in a plugin's RPC context that tells bb's own app from a CLI
+client. When bb has that, `registerOwnerRpc` (src/owner-consent.ts) is the
+one place that would require it.
 
 ### Your words in the chief's chat
 
@@ -590,12 +625,11 @@ rights of the user who runs bb. In particular, it uses:
   git hook in plugin-prepared delegated checkouts stops pushes to protected branches (pushes to a folder inside
   the sandbox, like a test's temporary remote, pass), but it is a guard for
   well-behaved agents, not a security boundary. Protect your base branches
-  on GitHub. **Clear all** (above) makes the plugin push from a task's
-  sandbox too, with the sandbox's own GitHub login. It pushes only the
-  head's literal commit to `refs/archive/<task-id>`, never a branch and
-  never forced, with no hook of the checkout's running. Then it reads the
-  ref back with `git ls-remote`. It reads no remote URL, and a failure's
-  git output is redacted before it's shown or logged. Registering a native chat does not prepare a new checkout or
+  on GitHub. **Clear all** (above) pushes nothing: it fetches origin in a
+  task's sandbox (with the sandbox's own GitHub login, and no hook of the
+  checkout's running), bundles the work there and copies the bundle to your
+  Mac. It reads no remote URL, and git's own output is never shown, logged
+  or kept. Registering a native chat does not prepare a new checkout or
   retrofit that hook; it keeps bb's existing checkout behavior.
 - **bb machine credentials** in the sandboxes of task chats, chats on a
   boat.dev sandbox and cloud orchestrators. Those sandboxes run bb's daemon,
@@ -682,13 +716,17 @@ may use paid extra usage; it is not covered by that delegated confirmation.
   your approval waits 30 seconds with Cancel and a push notice, and "Wasn't
   me? Pause and revoke" stops unused grants (see "Your approvals in bb, and
   the bb CLI" above, and docs/team/SPEC.md §5.11).
-- Clear all's archive manifest, in Team's settings (`archiveManifest`, the
-  newest 2000 entries). Each entry holds the task, its title, the repo as
-  owner/name, the checkout's path, branch and head, the commit count, the
-  archive's ref on origin and when it was verified. Each task's history
-  says the same. There are no remote URLs, tokens or emails in either; the
-  archives themselves stay on your repos' origin until you delete the
-  refs.
+- Clear all's archives: one git bundle per repo of each task it let go, in
+  the plugin's data folder on your Mac (`archives/<task-id>/`, mode 0600),
+  kept until you delete them. A bundle holds that repo's work origin
+  doesn't have (its commits and files, stash entries included), so treat
+  the folder like the repo itself. To restore one: clone the repo, then
+  `git fetch <bundle> 'refs/*:refs/restored/*'`. The manifest, in Team's
+  settings (`archiveManifest`, the newest 2000 entries), holds per repo the
+  task, its title, the repo as owner/name, the checkout's path, branch and
+  head, the sandbox, every ref (in the bundle, or on origin), their
+  fingerprint, and the bundle's path, size and SHA-256. Each task's history
+  says the same. There are no remote URLs, tokens or emails in either.
 - No cloud service of its own: in the cloud there are only your sandboxes.
 - Two kinds of links carry access on purpose, and the database keeps them:
   private preview links (`?_token=…`, they work as long as the sandbox
