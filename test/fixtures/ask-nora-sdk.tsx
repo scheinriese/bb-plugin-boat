@@ -42,6 +42,9 @@ export const useBbNavigate = () => ({
 export const useComposer = () => ({
   scope: { kind: "new-thread" as const, projectId: null },
 });
+// No composer is on screen in a render test: a tap that decides something
+// fails closed with OPEN_NORA, as in a bb window without Nora's chat.
+export const useComposers = () => [];
 export const ThreadTitle = () => null;
 export const UrlLink = () => null;
 export const experimental_ProviderIcon = () => null;

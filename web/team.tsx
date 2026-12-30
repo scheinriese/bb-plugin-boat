@@ -9,15 +9,17 @@ import {
 import { mergeRpcContract } from "../contract-merge";
 import { answerSource, needsReconfirm } from "../contract-consent.ts";
 import { teamAvatars } from "./team-avatars";
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   experimental_useRpcQuery,
   experimental_useRpcMutation,
   useBbNavigate,
   useComposer,
+  useComposers,
   type ExperimentalBadge,
 } from "@get-bb/plugin-sdk/app";
 import {
+  answerTakesEffect,
   isMergeAsk,
   optionLabel,
   teamRpcContract,
@@ -27,6 +29,7 @@ import {
   type TeamState,
   type Assignment,
   type YourMoveItem,
+  type GestureAction,
 } from "../contract-team";
 import {
   askerAvatar,
@@ -159,9 +162,60 @@ export function TeamAvatar({
     </span>
   );
 }
+/** Where a tap that carries consent can't be proven: no composer of Nora's chat on screen. */
+export const OPEN_NORA = "Open Nora's chat to do this: a tap there is how Harbormaster knows it's you.";
+/**
+ * A tap that carries consent (an answer that takes effect at once, a
+ * confirm, Clear all), proven as src/team/gestures.ts asks: a one-time
+ * request, its words sent through Nora's chat's composer with the request's
+ * id, and then the call with that id. The owner's own draft comes back
+ * after. Without Nora's composer on screen, it does nothing and says where
+ * to tap instead.
+ */
+export function useOwnerGesture() {
+  const open = experimental_useRpcMutation({ contract: teamRpcContract, method: "openOwnerGesture" });
+  const status = experimental_useRpcMutation({ contract: teamRpcContract, method: "ownerGestureState" });
+  const composers = useComposers();
+  const latest = useRef(composers);
+  latest.current = composers;
+  return useCallback(
+    async (action: GestureAction): Promise<string> => {
+      const opened = await open.mutate(action);
+      const composer = latest.current.find((c) => c.scope.kind === "thread" && c.scope.threadId === opened.threadId);
+      if (!composer) throw new Error(OPEN_NORA);
+      const saved = composer.draft;
+      composer.replace({ text: opened.text, mentions: [], attachments: [] });
+      try {
+        await composer.submit({ experimental_mode: "queue-if-active", experimental_data: { boatGesture: opened.requestId } });
+      } finally {
+        composer.replace({ text: saved.text, mentions: saved.mentions, attachments: saved.attachments });
+      }
+      // bb's dispatch hook saw the message as it was sent; wait for its word.
+      for (let i = 0; i < 20; i++) {
+        const { state } = await status.mutate({ requestId: opened.requestId });
+        if (state === "proven") return opened.requestId;
+        if (state === "gone") break;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      throw new Error("This tap couldn't be checked, so nothing happened. Tap it again in Nora's chat.");
+    },
+    [open, status],
+  );
+}
 type AskSurface = "today" | "tray" | "strip" | "board" | "confirm-view";
 /** One ask's answer, confirm, cancel and revoke flow, shared by every surface. */
 function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
+  const prove = useOwnerGesture();
+  const [proving, setProving] = useState(false);
+  /** The tray's message first, for a tap that carries consent. */
+  const proven = async (action: GestureAction) => {
+    setProving(true);
+    try {
+      return await prove(action);
+    } finally {
+      setProving(false);
+    }
+  };
   const answer = experimental_useRpcMutation({
     contract: teamRpcContract,
     method: "answerAsk",
@@ -245,12 +299,15 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
   });
   async function choose(option: string) {
     await run(async () => {
+      // An answer that takes effect at once is proven by the tray's message; one that waits for its confirm isn't yet.
+      const gesture = answerTakesEffect(ask, option) ? await proven({ kind: "answerAsk", askId: ask.id, revision: ask.revision, option }) : undefined;
       const result = await answer.mutate({
         askId: ask.id,
         revision: ask.revision,
         option,
         text: reply,
         surface,
+        ...(gesture ? { gesture } : {}),
       });
       // A ship confirm without its facts reads them again as it opens and
       // shows the outcome itself: no second copy of a failed read below it.
@@ -286,10 +343,12 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
         setNotice("This confirmation timed out. Review it again");
         return;
       }
+      const gesture = await proven({ kind: "confirmAsk", askId: ask.id, revision: ask.revision });
       await confirm.mutate({
         askId: ask.id,
         revision: ask.revision,
         confirmToken: token.confirmToken,
+        gesture,
       });
       setToken(null);
     });
@@ -313,8 +372,8 @@ function useAskActions(ask: Ask, surface: AskSurface, full: boolean) {
     reconfirmNow: () =>
       run(() => reconfirm.mutate({ askId: ask.id, revision: ask.revision })),
     reconfirming: reconfirm.isPending,
-    answering: answer.isPending || merge.isPending,
-    confirming: open.isPending || confirm.isPending,
+    answering: answer.isPending || merge.isPending || proving,
+    confirming: open.isPending || confirm.isPending || proving,
   };
 }
 type AskActions = ReturnType<typeof useAskActions>;
@@ -609,7 +668,9 @@ function AskReceipt({
                 ? `merged ${time(ask.after.ranAt)} · can't be undone`
                 : isSendAsk(ask)
                 ? `sent ${time(ask.after.ranAt)} · can't be unsent`
-                : `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
+                : ask.after.ranBy === "harbormaster"
+                  ? `ran ${time(ask.after.ranAt)} (by Harbormaster)`
+                  : `ran ${time(ask.after.ranAt)} (reported by ${member?.name ?? "the member"})`
             ) : held ? (
               <>
                 <span className="team-receipt-held" role="timer" aria-live="off">
@@ -1078,11 +1139,17 @@ function TrayCleanup({ asks, state, threadId }: { asks: Ask[]; state: TeamState;
 function useClearAll() {
   const start = experimental_useRpcMutation({ contract: teamRpcContract, method: "confirmClearAll" });
   const undo = experimental_useRpcMutation({ contract: teamRpcContract, method: "undoClearAll" });
+  const prove = useOwnerGesture();
+  const [proving, setProving] = useState(false);
   return {
-    pending: start.isPending,
+    pending: start.isPending || proving,
     run: async (asks: readonly Ask[]) => {
       try {
-        const result = await start.mutate({ items: asks.map((a) => ({ askId: a.id, revision: a.revision })) });
+        const items = asks.map((a) => ({ askId: a.id, revision: a.revision }));
+        // The tap is proven by its message in Nora's chat, sent through its composer (src/team/gestures.ts).
+        setProving(true);
+        const gesture = await prove({ kind: "clearAll", items }).finally(() => setProving(false));
+        const result = await start.mutate({ items, gesture });
         if (result.count === 0) {
           toast("Nothing to let go", { duration: 3000, description: "These cards changed. Check them again." });
           return;

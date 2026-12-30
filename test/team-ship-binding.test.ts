@@ -14,6 +14,7 @@ import type { OrchestratorProject } from "../src/projects.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, Grant, Member } from "../contract-team.ts";
 import { setEffectHoldForTests } from "../src/team/engine.ts";
+import { trayRpc } from "./owner-tap.ts";
 // The 30-second hold before a guarded ship or merge, shortened for tests.
 setEffectHoldForTests(25);
 
@@ -42,7 +43,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const lead = engine.store.list("member").find((m) => m.homeThreadId === "home-web") as Member;
   let head: string | null = HEAD_A;
   answerHeads(env, () => head);
-  const rpc = <T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>;
+  const rpc = trayRpc(<T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>, team);
   const create = async (targets: string[], uses: number) => {
     const result = (await harness.behavior.callAgentTool("team_create_ask", {
       memberId: lead.id, verb: "Approve", title: "Ship the web fixes", unblocks: "Shipping the web fixes", secondary: "Deny",

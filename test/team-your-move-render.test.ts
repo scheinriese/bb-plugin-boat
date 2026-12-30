@@ -63,6 +63,10 @@ const render = (await import(
   press(label: string, index?: number): Promise<void>;
   mutations: { method: string; input: { id?: string; askId?: string } }[];
   navigations: string[];
+  taps: { requestId: string; action: unknown; sent: { text: string; data: unknown } | null }[];
+  setNoraOnScreen(on: boolean): void;
+  setNoraDraft(text: string): void;
+  noraDraft(): string;
   toasts: { title: unknown; action?: { label: string; onClick: () => void } }[];
 };
 
@@ -153,7 +157,22 @@ test("asks answer through the ask's own path; Open only opens a page", async () 
   // Decide options: the recommended one is the primary button, no star.
   assert.match(html, /<button[^>]*data-kind="primary"[^>]*data-recommended=""[^>]*>Rebuild tonight<\/button>/);
   assert.match(html, /Recommended: Rebuild tonight</, "no reason given: the option alone");
+  // An answer that takes effect at once is a tap that decides something: with
+  // no Nora's chat on screen it does nothing at all.
+  render.setNoraOnScreen(false);
   await render.press("Rebuild tonight");
+  assert.deepEqual(render.mutations, [], "no proof, no answer");
+  assert.equal(render.taps.length, 1, "the request was opened, never proven");
+  assert.equal(render.taps[0].sent, null);
+  // With it, the tray's message goes out through Nora's composer with the
+  // request's id, the owner's draft comes back, and the answer carries the id.
+  render.setNoraOnScreen(true);
+  render.setNoraDraft("half a thought");
+  await render.press("Rebuild tonight");
+  const tap = render.taps[1];
+  assert.deepEqual(tap.action, { kind: "answerAsk", askId: adopted.id, revision: adopted.revision, option: "0" });
+  assert.deepEqual(tap.sent, { text: `[team · tap] ${tap.requestId} [/team]`, data: { boatGesture: tap.requestId } });
+  assert.equal(render.noraDraft(), "half a thought", "the owner's draft is left as it was");
   assert.deepEqual(render.mutations, [
     {
       method: "answerAsk",
@@ -163,6 +182,7 @@ test("asks answer through the ask's own path; Open only opens a page", async () 
         option: "0",
         text: "",
         surface: "today",
+        gesture: tap.requestId,
       },
     },
   ]);
@@ -180,6 +200,7 @@ test("asks answer through the ask's own path; Open only opens a page", async () 
       surface: "today",
     },
   });
+  assert.equal(render.taps.length, 2, "a confirm-tier answer decides nothing yet: no tap to prove");
   // Open: the sign-in page, the expired task's chat, the decision's chat
   // (to answer it in your own words).
   assert.equal(render.count("Open"), 3);

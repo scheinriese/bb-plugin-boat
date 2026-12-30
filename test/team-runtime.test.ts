@@ -6,7 +6,7 @@ import { makeService } from "./fakes.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, TeamState } from "../contract-team.ts";
-import { tapAnswer } from "./owner-tap.ts";
+import { tapAnswer, trayRpc } from "./owner-tap.ts";
 import { setEffectHoldForTests } from "../src/team/engine.ts";
 // The 30-second hold before a guarded ship or merge, shortened for tests.
 setEffectHoldForTests(25);
@@ -150,7 +150,7 @@ test("fake runtime: enable, adopt once, assign, labelled delivery, typed Confirm
     askId: ask.id,
     revision: waiting.revision,
   })) as { confirmToken: string };
-  const confirmed = (await harness.behavior.callRpc("confirmAsk", {
+  const confirmed = (await trayRpc((method: string, input: unknown) => harness.behavior.callRpc(method, input), team)("confirmAsk", {
     askId: ask.id,
     revision: waiting.revision,
     confirmToken: token.confirmToken,

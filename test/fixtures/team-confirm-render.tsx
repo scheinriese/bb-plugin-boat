@@ -8,6 +8,7 @@ import type { TeamState } from "../../contract-team";
 import { mutations, navigations, setTeamAsksFixture, setTeamMutations } from "./team-asks-sdk";
 
 export { act, mutations, navigations };
+export { setNoraOnScreen, taps } from "./team-asks-sdk";
 type Surface = "today" | "tray" | "strip" | "board" | "confirm-view";
 export function mountAsk(
   state: TeamState,

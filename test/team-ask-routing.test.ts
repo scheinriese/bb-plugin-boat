@@ -142,6 +142,10 @@ for (const surface of SURFACES)
       view.update(s.state());
       await tick();
       assert.deepEqual(ui.mutations.map((m) => m.method), ["answerAsk", "openAskConfirm", "confirmAsk"]);
+      // Only the confirm decides something, so only it is proven through
+      // Nora's chat; the answer to a confirm-tier option just opens it.
+      assert.deepEqual(ui.taps.map((x) => (x.action as { kind: string }).kind), ["confirmAsk"]);
+      assert.equal((ui.mutations[2].input as { gesture?: string }).gesture, ui.taps[0].requestId);
       assert.deepEqual(ui.navigations.filter((n) => n.startsWith("thread:")), [], "no merge hand-off");
       const shipped = s.engine.store.get("ask", s.ship.id);
       assert.equal(shipped.state, "answered");

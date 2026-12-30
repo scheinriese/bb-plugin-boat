@@ -9,12 +9,13 @@ import { test } from "node:test";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { makeService, memoryStore } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
-import { ownerTap, tapAnswer, tapConfirm } from "./owner-tap.ts";
+import { ownerTap, tapAnswer, tapConfirm, trayGesture, trayMessage, trayRpc } from "./owner-tap.ts";
 import { answerHeads, HEAD_A, insertShipTask } from "./ship-heads.ts";
 import { TeamEngine } from "../src/team/engine.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { findGuardGrant, SHIP_ACTION } from "../src/team/consent.ts";
-import { NOT_OWNER } from "../src/owner-consent.ts";
+import { NEEDS_GESTURE, NOT_OWNER } from "../src/owner-consent.ts";
+import { GESTURE_REFUSED } from "../src/team/gestures.ts";
 import { grantConsented, needsReconfirm } from "../contract-consent.ts";
 import type { Runtime } from "../src/runtime.ts";
 import type { Ask, Grant, Member } from "../contract-team.ts";
@@ -58,17 +59,19 @@ async function setup(t: { after(fn: () => unknown): void }) {
   const lead = engine.store.list("member").find((m) => m.homeThreadId === "home-web") as Member;
   const rpc = <T>(method: string, input: unknown, caller?: { kind: "plugin"; pluginId: string }) =>
     harness.behavior.callRpc(method, input, caller ? { experimental_caller: caller } : undefined) as Promise<T>;
+  /** The owner's taps as the tray sends them: each proven by its message through the chief home's composer. */
+  const owner = trayRpc(rpc, team);
   /** The owner's tap and confirm, through the tray's handlers. */
   async function tray(askId: string) {
     let ask = engine.store.get("ask", askId);
-    ask = (await rpc<{ ask: Ask }>("answerAsk", { askId, revision: ask.revision, option: "approve", surface: "tray" })).ask;
+    ask = (await owner<{ ask: Ask }>("answerAsk", { askId, revision: ask.revision, option: "approve", surface: "tray" })).ask;
     const { confirmToken } = await rpc<{ confirmToken: string }>("openAskConfirm", { askId, revision: ask.revision });
-    return { revision: ask.revision, confirmToken, confirmed: await rpc<Ask>("confirmAsk", { askId, revision: ask.revision, confirmToken }) };
+    return { revision: ask.revision, confirmToken, confirmed: await owner<Ask>("confirmAsk", { askId, revision: ask.revision, confirmToken }) };
   }
   const grantOf = (askId: string) => engine.store.list("grant").find((g) => g.askId === askId);
   const guard = (reportedAt = new Date(Date.now() - 60_000).toISOString()) =>
     findGuardGrant(engine, { memberId: lead.id, actionClass: SHIP_ACTION, target: TASK, reportedAt });
-  return { env, harness, team, engine, lead, rpc, tray, grantOf, guard, setHead };
+  return { env, harness, team, engine, lead, rpc, owner, tray, grantOf, guard, setHead };
 }
 
 test("a tap through the tray's UI handler is the owner's consent, bound to the ask, revision and option", async (t) => {
@@ -80,12 +83,52 @@ test("a tap through the tray's UI handler is the owner's consent, bound to the a
   const grant = e.grantOf(ask.id)!;
   assert.equal(grant.consent?.channel, "bb-ui");
   assert.equal(grant.consent?.via, "confirmAsk");
+  assert.equal(grant.consent?.gesture?.threadId, "home-chief", "proven by the tray's message in the chief's home");
   assert.deepEqual(grant.consent?.subject, { kind: "ask", askId: ask.id, revision, option: "approve" });
   assert.ok(grantConsented(grant));
   // The guard and team_grant_use read the same record.
   assert.ok(e.guard().ok);
   e.engine.useGrant(grant.id, e.lead.id, SHIP_ACTION, TASK);
   assert.equal(e.grantOf(ask.id)!.status, "used");
+});
+
+test("an RPC call alone (bb's CLI, an agent's shell) is no tap: an ask's confirm or an answer that takes effect at once needs the tray's message", async (t) => {
+  const e = await setup(t);
+  const ask = e.engine.createAsk(shipAsk(e.lead.id));
+  // Choosing an option that waits for its confirm decides nothing yet: a plain call, as before.
+  const chosen = (await e.rpc<{ ask: Ask }>("answerAsk", { askId: ask.id, revision: ask.revision, option: "approve", surface: "tray" })).ask;
+  assert.equal(chosen.state, "confirming");
+  const { confirmToken } = await e.rpc<{ confirmToken: string }>("openAskConfirm", { askId: ask.id, revision: chosen.revision });
+  // The confirm, as `bb plugin rpc call` sends it (a client, like bb's app): refused, and nothing is granted.
+  await assert.rejects(e.rpc("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken }), new RegExp(NEEDS_GESTURE));
+  // With a request it opened itself but no message of the owner's: refused too.
+  const opened = await e.rpc<{ requestId: string; text: string; threadId: string }>("openOwnerGesture", { kind: "confirmAsk", askId: ask.id, revision: chosen.revision });
+  assert.equal(opened.text, "[team · tap] Confirm “Approve” on “Ship the sticky header”. [/team]");
+  await assert.rejects(e.rpc("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken, gesture: opened.requestId }), new RegExp(NEEDS_GESTURE));
+  // Its words sent through the CLI with this plugin's data: refused at the dispatch hook, and not sent.
+  assert.deepEqual(e.team.dispatch(trayMessage(opened.threadId, opened.text, opened.requestId, { origin: "cli" }) as never), { action: "reject", message: GESTURE_REFUSED });
+  await assert.rejects(e.rpc("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken, gesture: opened.requestId }), new RegExp(NEEDS_GESTURE));
+  assert.equal(e.engine.store.get("ask", ask.id).state, "confirming");
+  assert.equal(e.grantOf(ask.id), undefined);
+  // An answer that takes effect at once (a Contained scope) is refused the same way.
+  const contained = e.engine.createAsk({
+    ...shipAsk(e.lead.id, "Restart staging"),
+    options: [{ id: "approve", label: "Restart", effect: "Restart the staging API", tier: "contained" }],
+    scope: { actionClass: "restart-nonprod", targets: ["staging"], members: [e.lead.id], uses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+  });
+  await assert.rejects(e.rpc("answerAsk", { askId: contained.id, revision: contained.revision, option: "approve", surface: "tray" }), new RegExp(NEEDS_GESTURE));
+  assert.deepEqual([e.engine.store.get("ask", contained.id).state, e.grantOf(contained.id)], ["open", undefined]);
+  // The engine refuses a consent an RPC call minted for either, whoever calls it.
+  const rpcTap = ownerTap("confirmAsk").consent({ kind: "ask", askId: ask.id, revision: chosen.revision, option: "approve" });
+  assert.throws(() => e.engine.confirm(ask.id, chosen.revision, confirmToken, rpcTap), new RegExp(NEEDS_GESTURE));
+  const rpcAnswer = ownerTap("answerAsk").consent({ kind: "ask", askId: contained.id, revision: contained.revision, option: "approve" });
+  assert.throws(() => e.engine.answer({ askId: contained.id, revision: contained.revision, option: "approve", text: "", surface: "tray" }, rpcAnswer), new RegExp(NEEDS_GESTURE));
+  // The tray's own way: its message through the chief home's composer proves the tap, then the same calls work.
+  const confirmed = await e.owner<Ask>("confirmAsk", { askId: ask.id, revision: chosen.revision, confirmToken });
+  assert.equal(confirmed.state, "answered");
+  assert.ok(grantConsented(e.grantOf(ask.id)!));
+  const restarted = (await e.owner<{ ask: Ask }>("answerAsk", { askId: contained.id, revision: contained.revision, option: "approve", surface: "tray" })).ask;
+  assert.equal(restarted.answer?.consent?.gesture?.threadId, "home-chief");
 });
 
 test("provenance comes from the handler, never from the input: another plugin's call and client fields don't count", async (t) => {
@@ -106,6 +149,18 @@ test("provenance comes from the handler, never from the input: another plugin's 
   assert.equal(sneaky.ask.answer?.provenance, "owner tap");
   assert.notEqual(sneaky.ask.answer?.consent?.id, "oc_forged");
   assert.equal(sneaky.ask.answer?.consent?.subject.kind === "ask" && sneaky.ask.answer.consent.subject.revision, ask.revision);
+  // Nor with the owner's proven tap: another plugin that saw its id can't use it, or use it up.
+  const second = e.engine.createAsk(shipAsk(e.lead.id));
+  const confirming = (await e.owner<{ ask: Ask }>("answerAsk", { askId: second.id, revision: second.revision, option: "approve", surface: "tray" })).ask;
+  const { confirmToken } = await e.rpc<{ confirmToken: string }>("openAskConfirm", { askId: second.id, revision: confirming.revision });
+  const gesture = await trayGesture(e.rpc, e.team, { kind: "confirmAsk", askId: second.id, revision: confirming.revision });
+  const other = { kind: "plugin" as const, pluginId: "other" };
+  await assert.rejects(e.rpc("confirmAsk", { askId: second.id, revision: confirming.revision, confirmToken, gesture }, other), new RegExp(NOT_OWNER));
+  await assert.rejects(e.rpc("openOwnerGesture", { kind: "confirmAsk", askId: second.id, revision: confirming.revision }, other), new RegExp(NOT_OWNER));
+  assert.equal((await e.rpc<{ state: string }>("ownerGestureState", { requestId: gesture })).state, "proven", "still the owner's");
+  assert.equal(e.grantOf(second.id), undefined, "nothing was confirmed");
+  await e.rpc("confirmAsk", { askId: second.id, revision: confirming.revision, confirmToken, gesture });
+  assert.equal(e.grantOf(second.id)?.status, "active", "the owner's own call still confirms");
 });
 
 test("no agent tool can make the owner's consent: every Team tool, with forged fields, leaves no consented grant", async (t) => {
@@ -163,6 +218,10 @@ test("only UI RPC modules and the chief-chat check mint consent; agent tool modu
   const callers = (pattern: RegExp) => source.filter((f) => pattern.test(f.text) && f.path !== join("src", "owner-consent.ts")).map((f) => f.path).sort();
   assert.deepEqual(callers(/heardFromOwner\(/), [join("src", "team", "chief-consent.ts")]);
   assert.deepEqual(callers(/chiefConsent\(/), [join("src", "team", "chief-consent.ts")]);
+  // The third: only the dispatch hook's check of the tray's message makes a gesture tap.
+  assert.deepEqual(callers(/gestureTap\(/), [join("src", "team", "gestures.ts")]);
+  assert.deepEqual(callers(/gestures\.prove\(/), [join("src", "team", "runtime.ts")]);
+  assert.match(team.slice(team.indexOf("function dispatch("), team.indexOf("function dispatch(") + 600), /const gesture = gestures\.prove\(context\);/);
 });
 
 test("a replayed or stale tap is refused", async (t) => {
@@ -208,7 +267,7 @@ test("an older grant without a consent record: refused, one step to confirm agai
   // Opening the confirm reads the ship facts again, so the revision moves on.
   const opened = await e.rpc<{ ask: Ask; confirmToken: string }>("openAskConfirm", { askId: ask.id, revision: reopened.revision });
   assert.equal(opened.ask.work?.[0]?.repos[0]?.head, "a".repeat(40));
-  await e.rpc("confirmAsk", { askId: ask.id, revision: opened.ask.revision, confirmToken: opened.confirmToken });
+  await e.owner("confirmAsk", { askId: ask.id, revision: opened.ask.revision, confirmToken: opened.confirmToken });
   const fresh = e.engine.store.list("grant").find((g: Grant) => g.askId === ask.id && g.status === "active")!;
   assert.ok(grantConsented(fresh));
   assert.ok(e.guard().ok);

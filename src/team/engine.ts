@@ -24,7 +24,7 @@ import {
 import { TeamStore } from "./store.ts";
 import { collectYourMove } from "./your-move.ts";
 import { core, CONSENT } from "./instructions.ts";
-import { assertOwnerConsent, NOT_OWNER } from "../owner-consent.ts";
+import { assertOwnerConsent, assertOwnerGesture, NOT_OWNER } from "../owner-consent.ts";
 import { answerSource, fromChiefChat, grantConsented, type OwnerConsent } from "../../contract-consent.ts";
 import type { OwnerApproval } from "../../contract-team.ts";
 /** Answers relabelled from "unverified tap" when the code path proves the UI handler. */
@@ -1081,6 +1081,10 @@ export class TeamEngine {
           }),
           message: "Not now",
         };
+      // A tap that takes effect at once: only one the owner's composer message proved (src/team/gestures.ts).
+      // A Review ask's Merge goes on to Harbormaster's Merge form, which confirms it (src/merge.ts).
+      if (owner && option.tier !== "confirm" && !isMergeAsk(a))
+        assertOwnerGesture(origin, { kind: "ask", askId: input.askId, revision: input.revision, option: input.option });
       const answer = {
         option: option.id,
         text: input.text,
@@ -1114,7 +1118,7 @@ export class TeamEngine {
    */
   answerCleared(askId: string, revision: number, option: string, consent: OwnerConsent): Ask {
     this.requireEnabled();
-    assertOwnerConsent(consent, { kind: "ask", askId, revision, option });
+    assertOwnerGesture(consent, { kind: "ask", askId, revision, option });
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
       const stale = this.stale(a, revision);
@@ -1122,6 +1126,19 @@ export class TeamEngine {
       if (!a.legacyDecisionId || a.scope || a.after.heldUntil) throw new Error("Clear all only answers Harbormaster's own Cleanup cards");
       if (!a.options.some((o) => o.id === option)) throw new Error("Choose one of this ask's options");
       return this.apply(a, { option, text: "", at: this.at(), surface: "tray", provenance: "owner tap", consent });
+    });
+  }
+  /**
+   * Clear all let go of this card's task (src/team/cleanup.ts): its answer
+   * ran, as Harbormaster itself saw (closeTask returned), so the receipt
+   * says so. Only the answer Clear all recorded, with this consent.
+   */
+  clearedRan(askId: string, consentId: string): Ask {
+    return this.store.transaction(() => {
+      const a = this.store.get("ask", askId);
+      if (!["answered", "verifying"].includes(a.state) || a.answer?.consent?.id !== consentId || a.after.ranAt) return a;
+      this.store.event(a.id, "effect-reported", "Harbormaster", this.at(), { evidence: "Clear all closed its task" });
+      return this.putAsk(a, { state: "answered", after: { ...a.after, ranAt: this.at(), ranBy: "harbormaster" } });
     });
   }
   /**
@@ -1368,7 +1385,8 @@ export class TeamEngine {
     return this.store.transaction(() => {
       const a = this.store.get("ask", askId);
       if (isMergeAsk(a)) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
-      assertOwnerConsent(consent, {
+      // Only a tap the owner's composer message proved (src/team/gestures.ts): never an RPC call alone.
+      assertOwnerGesture(consent, {
         kind: "ask",
         askId,
         revision,

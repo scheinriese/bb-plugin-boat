@@ -76,6 +76,12 @@ export const ownerConsentSchema = z.object({
   at: z.string(),
   /** chief-chat: the owner's message (null for a tap). */
   words: ownerWordsSchema.nullable().default(null),
+  /**
+   * bb-ui: the tray's message in the chief's home that proved the tap (the
+   * chat and the one-time request, src/team/gestures.ts). Absent: an RPC
+   * call alone, which an ask's tap or Clear all never accepts.
+   */
+  gesture: z.object({ threadId: z.string(), requestId: z.string() }).optional(),
 });
 export type OwnerConsent = z.infer<typeof ownerConsentSchema>;
 export type ConsentSubject = OwnerConsent["subject"];

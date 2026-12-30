@@ -19,6 +19,17 @@
 // message, checks the whole message names the item, and only then registers
 // the message here (heardFromOwner). chiefConsent mints a record only for a
 // registered message, so no tool input, relay or stored copy can make one.
+//
+// The third is a tap the owner makes in the tray, proven by a message bb's
+// own composer sent (gestureTap). An RPC call alone can't tell the app from
+// the CLI, so a tap on an ask, or Clear all, first opens a one-time request
+// (src/team/gestures.ts); the tray sends its words through the chief home
+// chat's composer with the request's id (the composer's submit); and bb's
+// dispatch hook hands the plugin that id paired with the plugin's own id
+// (experimental_submission), with who sent it and how. Only a message the
+// owner sent there, from no other chat, by no plugin, not through bb's CLI
+// or SDK, with the request's exact words, mints a gesture tap. The bb CLI
+// sends messages with no submission, so no shell can make one.
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext, PluginRpcContract } from "@get-bb/plugin-sdk";
 import { CHIEF_CHAT_PROVENANCE, type ConsentSubject, type OwnerConsent } from "../contract-consent.ts";
@@ -26,6 +37,8 @@ import { CHIEF_CHAT_PROVENANCE, type ConsentSubject, type OwnerConsent } from ".
 export const NOT_OWNER = "Only the owner's tap in bb can approve this";
 
 const minted = new WeakSet<object>();
+/** Taps handed to another plugin's call (bb.sdk.plugins.callRpc): they refuse. */
+const fromPlugins = new WeakSet<OwnerTap>();
 
 /** What a UI RPC handler gets: the owner's consent to one subject, made now. */
 export interface OwnerTap {
@@ -65,7 +78,7 @@ export function ownerHandler<I, R>(via: string, handler: (input: I, owner: Owner
 }
 
 function tap(via: string, context: Context): OwnerTap {
-  return {
+  const owner: OwnerTap = {
     consent(subject) {
       if (context?.experimental_caller?.kind === "plugin") throw new Error(NOT_OWNER);
       const record: OwnerConsent = {
@@ -80,7 +93,103 @@ function tap(via: string, context: Context): OwnerTap {
       return record;
     },
   };
+  if (context?.experimental_caller?.kind === "plugin") fromPlugins.add(owner);
+  return owner;
 }
+
+/**
+ * Refuse another plugin's call before it touches a tray tap's request: a
+ * plugin that saw the request's id can neither use it nor use it up.
+ */
+export function refusePlugins(owner: OwnerTap): void {
+  if (fromPlugins.has(owner)) throw new Error(NOT_OWNER);
+}
+
+/** A dispatch, as bb's message.dispatch hook describes it (the fields a gesture tap reads). */
+export interface SubmissionContext {
+  thread: { id: string };
+  attempt: string;
+  initiator: string;
+  senderThreadId: string | null;
+  origin?: string | null;
+  originPluginId?: string | null;
+  input: { text: string };
+  queuedMessages?: readonly unknown[];
+  experimental_submission?: { pluginId: string; data: unknown } | null;
+}
+
+/** What a gesture tap was opened for: the chat, the exact words, and the request's id. */
+export interface GestureExpectation {
+  /** This plugin's id (bb.pluginId): bb pairs the submission's data with the id of the plugin that submitted it. */
+  pluginId: string;
+  threadId: string;
+  requestId: string;
+  text: string;
+}
+
+/** The request id a submission of this plugin's names, or null. */
+export function submittedGesture(context: Pick<SubmissionContext, "experimental_submission">, pluginId: string): string | null {
+  const submission = context.experimental_submission;
+  if (!submission || submission.pluginId !== pluginId) return null;
+  const data = submission.data as { boatGesture?: unknown } | null;
+  return typeof data === "object" && data !== null && typeof data.boatGesture === "string" ? data.boatGesture : null;
+}
+
+/** Why this dispatch isn't the owner's tap for this request; null when it is. */
+export function notOwnersGesture(context: SubmissionContext, expected: GestureExpectation): string | null {
+  if (submittedGesture(context, expected.pluginId) !== expected.requestId) return "not sent from the tray";
+  if (context.thread.id !== expected.threadId) return "sent in another chat";
+  if (context.initiator !== "user" || context.senderThreadId !== null) return "not sent by the owner";
+  // bb names the plugin on a message a plugin sends; the owner's own carry none (or, for a submit, this plugin's).
+  if (context.originPluginId && context.originPluginId !== expected.pluginId) return "sent by another plugin";
+  if (context.origin === "cli" || context.origin === "sdk" || context.origin === "plugin" || context.origin === "mixed") return "not sent from bb's app";
+  if ((context.queuedMessages?.length ?? 0) > 0) return "not a fresh message";
+  if (context.input.text.trim() !== expected.text.trim()) return "its words changed";
+  return null;
+}
+
+/**
+ * The owner's tap, proven by their composer's message (see the top of this
+ * file): an OwnerTap for the UI method `via`, whose records name the message
+ * that proved it (`gesture`), or why not. Its only caller is the dispatch
+ * hook (src/team/gestures.ts).
+ */
+export function gestureTap(context: SubmissionContext, expected: GestureExpectation, via: string): OwnerTap | string {
+  const refused = notOwnersGesture(context, expected);
+  if (refused !== null) return refused;
+  return {
+    consent(subject) {
+      const record: OwnerConsent = {
+        id: `oc_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+        channel: "bb-ui",
+        via,
+        subject: structuredClone(subject),
+        at: new Date().toISOString(),
+        words: null,
+        gesture: { threadId: expected.threadId, requestId: expected.requestId },
+      };
+      minted.add(record);
+      gestured.add(record);
+      return record;
+    },
+  };
+}
+
+const gestured = new WeakSet<object>();
+
+/** Was this record minted by a gesture tap (the owner's composer message), not by an RPC call alone? */
+export function isGestureConsent(consent: unknown): boolean {
+  return typeof consent === "object" && consent !== null && gestured.has(consent);
+}
+
+/** As assertOwnerConsent, and only from a gesture tap or the owner's own words in the chief's chat: never an RPC call alone. */
+export function assertOwnerGesture(consent: unknown, subject: ConsentSubject): asserts consent is OwnerConsent {
+  assertOwnerConsent(consent, subject);
+  if (!isGestureConsent(consent) && (consent as OwnerConsent).channel !== "chief-chat") throw new Error(NEEDS_GESTURE);
+}
+
+/** What an ask's tap or Clear all says when no composer message proves it. */
+export const NEEDS_GESTURE = "Tap it in Nora's chat in bb: a tap there is how Harbormaster knows it's you";
 
 /**
  * The owner's own message in the chief's home chat, as src/team/chief-consent.ts

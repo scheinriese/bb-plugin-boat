@@ -12,7 +12,9 @@ import {
   isMergeAsk,
   isShipScopeAsk,
   resultSchema,
+  answerTakesEffect,
   type Ask,
+  type GestureAction,
 } from "../../contract-team.ts";
 import { TeamEngine } from "./engine.ts";
 import { setupRefresher, yourMoveReader } from "./your-move-sources.ts";
@@ -23,11 +25,12 @@ import {
   TEAM_TOOL_RULES,
 } from "./instructions.ts";
 import { parseOrchestratorProject } from "../projects.ts";
-import { registerOwnerRpc } from "../owner-consent.ts";
+import { refusePlugins, registerOwnerRpc } from "../owner-consent.ts";
 import { perItem, readShipWork, SHIP_ACTION } from "./consent.ts";
 import { retireStaleAsks } from "./stale-asks.ts";
 import { createRelevance } from "./relevance.ts";
-import { createCleanup, type CleanupOptions } from "./cleanup.ts";
+import { cleanupTarget, createCleanup, type CleanupOptions } from "./cleanup.ts";
+import { createGestures } from "./gestures.ts";
 import type { PullRequestState } from "../github.ts";
 import { shipLabels, type ShipTarget } from "./ask-labels.ts";
 import { finishedAsks, taskWorkFacts } from "./finished-asks.ts";
@@ -155,6 +158,33 @@ export function createTeamRuntime(
   });
   // Clear all in the tray's Cleanup group: owner-only, archives before it lets go (src/team/cleanup.ts).
   const cleanup = createCleanup(service, engine, { ...options.cleanup, log: (text) => bb.log.info(text) });
+  // The owner's taps that carry consent, proven by their composer's message (src/team/gestures.ts).
+  const gestures = createGestures({ pluginId: bb.pluginId, log: (text) => bb.log.info(text) });
+  const CONFIRM_CHANGED = "This confirmation timed out or changed. Review it again";
+  const plainTitle = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 120);
+  /**
+   * What a tap's message says in the chief's home: plain words, labelled as
+   * Team's (so no chat check reads them as the owner's own OK to ship or to
+   * throw work away), naming exactly what was tapped.
+   */
+  function gestureText(action: GestureAction): string {
+    if (action.kind === "clearAll") {
+      const count = new Set(action.items.filter((item) => typeof cleanupTarget(engine, service, item.askId, item.revision) !== "string").map((item) => item.askId)).size;
+      if (count === 0) throw new Error("Nothing in Cleanup can be let go now");
+      return `[team · tap] Clear all: let go of ${count} old item${count === 1 ? "" : "s"} in Cleanup. Harbormaster archives each one's work first. [/team]`;
+    }
+    const ask = engine.store.get("ask", action.askId);
+    if (action.kind === "confirmAsk" && (isMergeAsk(ask) || ask.revision !== action.revision || ask.state !== "confirming")) throw new Error(CONFIRM_CHANGED);
+    if (action.kind === "answerAsk") {
+      const stale = engine.stale(ask, action.revision);
+      if (stale) throw new Error(stale);
+      if (!answerTakesEffect(ask, action.option)) throw new Error("This answer takes effect only after its confirm: tap it as usual");
+    }
+    const optionId = action.kind === "answerAsk" ? action.option : (ask.answer?.option ?? "");
+    const option = ask.options.find((o) => o.id === optionId);
+    if (!option) throw new Error("This ask changed; check it again");
+    return `[team · tap] ${action.kind === "confirmAsk" ? "Confirm" : "Answer"} “${plainTitle(option.label)}” on “${plainTitle(ask.title)}”. [/team]`;
+  }
   const turnOrigins = new Map<
     string,
     { initiator: string; senderThreadId: string | null; input: string }
@@ -519,10 +549,32 @@ export function createTeamRuntime(
           queued: sent.delivery === "queued",
         };
       }),
-    answerAsk: async (input, owner) => {
+    // A tap that carries consent, step 1: a one-time request; the tray sends
+    // its words through the chief home's composer (src/team/gestures.ts).
+    // A tray tap's calls come from bb's app; another plugin's is refused
+    // before it can open, use or use up a request.
+    openOwnerGesture: async (input, owner) => {
+      refusePlugins(owner);
+      engine.requireEnabled();
+      if (input.kind === "clearAll") await prepare();
+      const chief = engine.chief();
+      if (!chief?.homeThreadId || chief.availability !== "available")
+        throw new Error("Nora's home chat is unavailable. Check Team settings.");
+      return { ...gestures.open(input, chief.homeThreadId, gestureText(input)), threadId: chief.homeThreadId };
+    },
+    ownerGestureState: (input) => ({ state: gestures.state(input.requestId) }),
+    answerAsk: async ({ gesture, ...input }, owner) => {
+      refusePlugins(owner);
+      // An answer that takes effect at once needs the owner's composer
+      // message (gesture); an RPC call alone, from any client, is refused.
+      // (A stale one answers nothing: the engine says why.)
+      const asked = engine.store.get("ask", input.askId);
+      const tap = engine.stale(asked, input.revision) === null && answerTakesEffect(asked, input.option)
+        ? gestures.take(gesture, { kind: "answerAsk", askId: input.askId, revision: input.revision, option: input.option })
+        : owner;
       const result = engine.answer(
         input,
-        owner.consent({
+        tap.consent({
           kind: "ask",
           askId: input.askId,
           revision: input.revision,
@@ -562,7 +614,13 @@ export function createTeamRuntime(
       return engine.openConfirm(shown.id, shown.revision);
     },
     confirmAsk: async (input, owner) => {
+      refusePlugins(owner);
       const ask = engine.store.get("ask", input.askId);
+      // A Review ask confirms in Harbormaster's Merge form, never here.
+      if (isMergeAsk(ask)) throw new Error("Open Harbormaster’s merge confirmation in the task chat");
+      if (ask.revision !== input.revision || ask.state !== "confirming") throw new Error(CONFIRM_CHANGED);
+      // The confirm is the owner's tap only with their composer message (gesture), taken once, before anything is read.
+      const tap = gestures.take(input.gesture, { kind: "confirmAsk", askId: input.askId, revision: input.revision });
       // One task, one use: the head the owner confirms is the head read now,
       // and it must still be the one the confirm showed.
       if (shipConfirm(ask) && perItem(ask.scope!)) {
@@ -580,7 +638,7 @@ export function createTeamRuntime(
         input.askId,
         input.revision,
         input.confirmToken,
-        owner.consent({
+        tap.consent({
           kind: "ask",
           askId: input.askId,
           revision: input.revision,
@@ -621,11 +679,14 @@ export function createTeamRuntime(
       engine.revoke(input.askId);
       return { ok: true as const };
     },
-    // Clear all, after its one confirm: the owner's tap makes the consent for
-    // each card here, and nowhere else (no agent tool or CLI command has it).
+    // Clear all, after its one confirm: the owner's tap, proven by their
+    // composer message (gesture), makes the consent for each card here, and
+    // nowhere else (no RPC call alone, agent tool or CLI command has it).
     confirmClearAll: async (input, owner) => {
+      refusePlugins(owner);
+      const tap = gestures.take(input.gesture, { kind: "clearAll", items: input.items });
       await prepare();
-      return cleanup.start(input.items, owner);
+      return cleanup.start(input.items, tap);
     },
     undoClearAll: (input) => cleanup.cancel(input.jobId),
   });
@@ -931,11 +992,17 @@ export function createTeamRuntime(
     | { action: "proceed" }
     | { action: "wait"; reason: string }
     | { action: "reject"; message: string } {
+    // The tray's message for a tap (src/team/gestures.ts): proven, it goes on
+    // into the chat as usual; any other message with this plugin's
+    // submission is refused, and isn't sent.
+    const gesture = gestures.prove(context);
+    if (gesture !== null && gesture !== "proven") return { action: "reject", message: gesture.refused };
     // A new message from the owner in the chief's home, starting a turn, added to one or queued
     // behind one: fresh words decide, so every unused approval from earlier words goes (§5.13).
-    // First, whether or not Team is on: retiring never waits for anything.
+    // First, whether or not Team is on: retiring never waits for anything. A tap's message is a
+    // tap, not new words.
     try {
-      if (engine.chief()?.homeThreadId === context.thread.id && ownerWroteIn(context)) engine.voidUnusedApprovals(NEW_OWNER_WORDS);
+      if (gesture === null && engine.chief()?.homeThreadId === context.thread.id && ownerWroteIn(context)) engine.voidUnusedApprovals(NEW_OWNER_WORDS);
     } catch (error) {
       bb.log.warn(`Team couldn't retire approvals after the owner's message: ${error instanceof Error ? error.message : String(error)}`);
     }

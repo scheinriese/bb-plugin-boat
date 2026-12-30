@@ -10,7 +10,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { makeService } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { answerHeads, HEAD_A, HEAD_B, headsOutput, insertShipTask } from "./ship-heads.ts";
-import { tapAnswer } from "./owner-tap.ts";
+import { tapAnswer, trayRpc } from "./owner-tap.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { SHIP_ACTION, shipReadError } from "../src/team/consent.ts";
 import { shipLabels, shipOutcome } from "../src/team/ask-labels.ts";
@@ -58,7 +58,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     const result = (await harness.behavior.callAgentTool(name, input, { threadId })) as { content: { text: string }[]; isError?: boolean };
     return result.content[0].text;
   };
-  const rpc = <T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>;
+  const rpc = trayRpc(<T>(method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<T>, team);
   return { env, team, engine, lead, chief, tool, rpc };
 }
 

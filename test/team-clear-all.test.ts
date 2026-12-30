@@ -12,7 +12,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { makeService } from "./fakes.ts";
 import { strictTeamSpawn } from "./team-spawn.ts";
 import { insertShipTask } from "./ship-heads.ts";
-import { ownerTap } from "./owner-tap.ts";
+import { ownerTap, trayRpc } from "./owner-tap.ts";
 import { createTeamRuntime } from "../src/team/runtime.ts";
 import { KEPT_CHANGED, type ArchiveManifestEntry } from "../src/team/cleanup.ts";
 import { KEPT_DIRTY, type ArchiveOutcome } from "../src/archive-work.ts";
@@ -102,9 +102,10 @@ async function setup(t: { after(fn: () => unknown): void }, options: { undoMs?: 
     const cleanup = trayModel(s, Date.parse(s.now))?.cleanup ?? [];
     return { state: s, cleanup, clearable: clearAllAsks(cleanup, s) };
   }
-  /** The owner's Let all go, through the tray's handler. */
+  /** The owner's Let all go, through the tray's handler, its tap proven by the tray's message in Nora's chat. */
+  const tray = trayRpc(rpc, team);
   const clearAll = (asks: readonly Pick<Ask, "id" | "revision">[], caller?: { kind: "plugin"; pluginId: string }) =>
-    rpc<{ jobId: string; count: number; skipped: number; undoUntil: string }>("confirmClearAll", { items: asks.map((a) => ({ askId: a.id, revision: a.revision })) }, caller);
+    (caller ? rpc : tray)<{ jobId: string; count: number; skipped: number; undoUntil: string }>("confirmClearAll", { items: asks.map((a) => ({ askId: a.id, revision: a.revision })) }, caller);
   const status = (id: string) => env.store.get(id)!.status;
   return { env, harness, team, engine, rpc, answers, order, stale, state, askFor, cleanupGroup, clearAll, status };
 }
@@ -250,7 +251,7 @@ test("no agent tool, CLI command or other plugin can start Clear all", async (t)
   assert.deepEqual(callers(/confirmClearAll/).filter((path) => !path.startsWith(join("src", "team"))), [], "no CLI or tool module names it");
   const team = source.find((f) => f.path === join("src", "team", "runtime.ts"))!.text;
   const handlers = team.slice(team.indexOf("registerOwnerRpc(bb, teamRpcContract"), team.indexOf("function tool<"));
-  assert.match(handlers, /confirmClearAll: async \(input, owner\) => \{[\s\S]*cleanup\.start\(input\.items, owner\)/);
+  assert.match(handlers, /confirmClearAll: async \(input, owner\) => \{\s*refusePlugins\(owner\);[\s\S]*gestures\.take\(input\.gesture[\s\S]*cleanup\.start\(input\.items, tap\)/);
   assert.doesNotMatch(team.slice(team.indexOf("function tool<")), /cleanup\.start\(/);
 });
 
