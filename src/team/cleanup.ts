@@ -1,35 +1,42 @@
 // Clear all in the tray's Cleanup group (docs/team/SPEC.md §5.14): one tap
 // by the owner, after one confirm, lets go of every "Ship or let go" card in
-// it, and archives each task's unshipped work first.
+// it, and archives each task's work first.
 //
-// Owner-only. A job starts only from the confirmClearAll UI handler, which
-// mints the owner's consent for each card (src/owner-consent.ts), and start
-// checks every one before anything runs. No agent tool, CLI command or other
-// plugin can start one. Only cards in Cleanup right now count: an open "Ship
-// or let go" warning that Team adopted, with no due time, no scope and no
-// hold, for one open push task. Anything else the input names stays exactly
-// as it was.
+// Owner-only. A job starts only from the confirmClearAll UI handler, with a
+// tap the owner's composer message proved (src/team/gestures.ts): it mints
+// the owner's consent for each card (src/owner-consent.ts), and start checks
+// every one before anything runs. No RPC call alone, agent tool, CLI command
+// or other plugin can start one. Only cards in Cleanup right now count: an
+// open "Ship or let go" warning that Team adopted, with no due time, no scope
+// and no hold, for one open push task. Anything else the input names stays
+// exactly as it was.
 //
 // Each card like this (two archives at a time, then two let-gos at a time):
 // 1. hold its decision (one answer at a time, as answerDecision does), so
 //    the mirror and the relevance re-check wait;
-// 2. archive its work (BoatService.archiveWork), recorded in the manifest,
-//    the task's history and the plugin log once verified;
+// 2. archive its work (BoatService.archiveWork: a private git bundle of
+//    every local ref, HEAD and stash entry, on this machine, checked there),
+//    recorded in the manifest, the task's history and the plugin log;
 // 3. wait out the Undo window: nothing is let go before it ends;
-// 4. check that the card is still the one the owner confirmed;
+// 4. check that the card is still the one the owner confirmed, and read the
+//    task's checkouts again (BoatService.stillArchived): the same sandbox,
+//    clean, with the refs, HEAD and stash entries archived. Anything new is
+//    archived once more, or the card is kept;
 // 5. answer it with their consent (Confirmed in bb), close its task with
-//    discard as the overview's Close does, and answer its decision.
+//    discard as the overview's Close does, mark its answer as run, and
+//    answer its decision.
 // A card whose archive fails, whose tree is dirty, or that changed meanwhile
-// stays, and the card says why. Undo stops every card not let go yet.
-// Archives already made stay, which is harmless.
+// stays, and the card says why in fixed words (no git output, URL or path).
+// Undo stops every card not let go yet. Archives already made stay, which
+// is harmless.
 import { randomUUID } from "node:crypto";
 import type { Ask, CleanupState } from "../../contract-team.ts";
 import type { OwnerConsent } from "../../contract-consent.ts";
-import { assertOwnerConsent, type OwnerTap } from "../owner-consent.ts";
+import { assertOwnerGesture, type OwnerTap } from "../owner-consent.ts";
 import { holdDecision } from "../decision-answers.ts";
-import { archiveLine, type ArchiveOutcome, type ArchivedRepo } from "../archive-work.ts";
+import { ARCHIVE_FAILURES, archiveFailed, archiveLine, type ArchiveFailure, type ArchivedRef, type ArchivedRepo } from "../archive-work.ts";
 import { isRetentionWarning } from "./native-ask.ts";
-import type { BoatService } from "../service.ts";
+import type { ArchivedWork, ArchiveSandbox, BoatService } from "../service.ts";
 import type { Decision, Task } from "../store.ts";
 import type { TeamEngine } from "./engine.ts";
 
@@ -37,12 +44,15 @@ import type { TeamEngine } from "./engine.ts";
 export const CLEAR_ALL_UNDO_MS = 10_000;
 /** Cards worked on at once. */
 export const CLEAR_ALL_CONCURRENCY = 2;
-/** The newest manifest entries kept (the archives themselves stay on origin, and in each task's history). */
+/** The newest manifest entries kept (the bundles themselves stay in the plugin's data folder). */
 export const MANIFEST_LIMIT = 2000;
+/** Refs listed per manifest entry (a repo with more lists the first ones; the bundle has them all). */
+const MANIFEST_REFS = 500;
 
 export const KEPT_CHANGED = "It changed while Clear all ran, so it was kept.";
 export const KEPT_BUSY = "It was being answered somewhere else, so it was kept.";
 export const KEPT_OUTSIDE = "It isn't in Cleanup any more, so it was kept.";
+export const KEPT_CLOSE_FAILED = "Its task couldn't be closed, so it was kept.";
 const KEPT_GONE = "It's gone.";
 
 /** One archived repo of a task that Clear all let go, or tried to. */
@@ -54,13 +64,16 @@ export interface ArchiveManifestEntry {
   repo: string | null;
   path: string;
   branch: string;
-  head: string;
-  /** Commits not on its base; null when the base couldn't be read. */
-  commits: number | null;
-  /** The ref on the repo's origin, read back at `head`; null: nothing unshipped there. */
-  ref: string | null;
-  remote: "origin";
-  /** When the archive was read back from origin. */
+  head: string | null;
+  /** The sandbox it was archived from: Clear all lets go only while it's still that one. */
+  sandboxId: string;
+  /** sha256 of the local refs, HEAD and stash entries as archived (src/archive-work.ts inventoryText). */
+  fingerprint: string;
+  /** The bundle in the plugin's data folder (path, SHA-256, size); null when origin has every ref already. */
+  bundle: { file: string; sha256: string; bytes: number } | null;
+  /** Each ref: in the bundle, or a commit on origin's branches as fetched then. */
+  refs: ArchivedRef[];
+  /** When the bundle was checked here (its SHA-256 and its refs). */
   verifiedAt: string;
 }
 
@@ -131,7 +144,9 @@ export interface CleanupOptions {
   /** The plugin log. */
   log?: (text: string) => void;
   /** Archive a task's work (default: BoatService.archiveWork). */
-  archive?: (taskId: string) => Promise<ArchiveOutcome>;
+  archive?: (taskId: string) => Promise<ArchivedWork>;
+  /** Read it again right before the let-go (default: BoatService.stillArchived). */
+  stillArchived?: (taskId: string, archived: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }) => Promise<"same" | "changed" | ArchiveFailure>;
 }
 
 /** Run at most `n` at a time, first come first served; a finished one hands its slot straight to the next. */
@@ -156,6 +171,7 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
   const concurrency = Math.max(1, options.concurrency ?? CLEAR_ALL_CONCURRENCY);
   const log = options.log ?? (() => undefined);
   const archive = options.archive ?? ((taskId: string) => service.archiveWork(taskId));
+  const stillArchived = options.stillArchived ?? ((taskId: string, archived: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }) => service.stillArchived(taskId, archived));
   const jobs = new Map<string, Job>();
   /** Cards a job is working on, by ask id: no second job takes them. */
   const busy = new Map<string, string>();
@@ -173,24 +189,31 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
     engine.store.saveSetting("cleanupKept", next);
     engine.changed();
   }
-  function keep(item: Item, reason: string) {
+  /** Keep a card: its note says why (fixed words), and the log says the code. */
+  function keep(item: Item, reason: string, code: string) {
     note(item.askId, reason);
-    log(`Clear all kept ${item.taskId}: ${reason}`);
+    log(`Clear all kept ${item.taskId}: ${code}`);
   }
+  const keepFor = (item: Item, code: ArchiveFailure) => keep(item, ARCHIVE_FAILURES[code], code);
 
   /** Save what was archived: the manifest, the task's history and the plugin log. Only verified archives get here. */
-  function record(job: Job, task: Task, repos: readonly ArchivedRepo[]) {
+  function record(job: Job, task: Task, archived: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }, again: boolean) {
     const at = engine.at();
-    const entries: ArchiveManifestEntry[] = repos.map((repo) => ({
-      jobId: job.id, taskId: task.id, title: task.title.slice(0, 200), repo: repo.repo, path: repo.path, branch: repo.branch,
-      head: repo.head, commits: repo.commits, ref: repo.ref, remote: "origin", verifiedAt: at,
+    const entries: ArchiveManifestEntry[] = archived.repos.map((repo) => ({
+      jobId: job.id, taskId: task.id, title: task.title.slice(0, 200), repo: repo.repo, path: repo.path, branch: repo.branch, head: repo.head,
+      sandboxId: archived.sandbox.id, fingerprint: repo.fingerprint, bundle: repo.bundle, refs: repo.refs.slice(0, MANIFEST_REFS), verifiedAt: at,
     }));
     const manifest = engine.store.setting<ArchiveManifestEntry[]>("archiveManifest", []);
     engine.store.saveSetting("archiveManifest", [...manifest, ...entries].slice(-MANIFEST_LIMIT));
-    const lines = repos.map(archiveLine).join("; ");
-    service.store.addEvent(task.id, "archived", `Archived before Clear all: ${lines}. Verified on origin.`);
-    log(`Clear all archived ${task.id}: ${lines}`);
+    const lines = archived.repos.map(archiveLine).join("; ");
+    const bundled = archived.repos.some((repo) => repo.bundle !== null);
+    service.store.addEvent(task.id, "archived", `Archived ${again ? "again, as it changed, " : ""}before Clear all: ${lines}.${bundled ? " Each bundle checked on this machine (its SHA-256 and its refs)." : ""}`);
+    log(`Clear all archived ${task.id}${again ? " again" : ""}: ${lines}`);
   }
+
+  /** Archive one task's work: never throws (a failure is a code). */
+  const archiveOf = (item: Item): Promise<ArchivedWork> =>
+    archive(item.taskId).catch((): ArchivedWork => archiveFailed("work-unreadable"));
 
   /** The archive step, then the let-go step, each `concurrency` at a time; the Undo window never holds a slot. */
   const archiving = limiter(concurrency);
@@ -200,27 +223,24 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
     let release: (() => void) | null = null;
     try {
       // 1. Hold its decision and archive its work.
-      const archived = await archiving(async (): Promise<ArchiveOutcome | null> => {
+      const archived = await archiving(async (): Promise<ArchivedWork | null> => {
         if (job.cancelled) return null;
         release = holdDecision(item.decisionId);
         if (release === null) {
-          keep(item, KEPT_BUSY);
+          keep(item, KEPT_BUSY, "busy");
           return null;
         }
-        return archive(item.taskId).catch((error: unknown): ArchiveOutcome => {
-          log(`Clear all couldn't archive ${item.taskId}: ${error instanceof Error ? error.message : String(error)}`);
-          return { ok: false, reason: "Its work couldn't be archived, so it was kept." };
-        });
+        return archiveOf(item);
       });
       if (archived === null) return;
+      if (!archived.ok) return keepFor(item, archived.code);
       const task = service.store.get(item.taskId);
-      if (archived.ok && task) record(job, task, archived.repos);
-      if (!archived.ok) return keep(item, archived.reason);
+      if (task) record(job, task, archived, false);
       // 2. Nothing is let go before the Undo window ends.
       const wait = job.undoUntil - Date.now();
       if (wait > 0 && !job.cancelled) await Promise.race([new Promise((resolve) => setTimeout(resolve, wait)), job.woken]);
-      // 3. Let it go, if it's still the card the owner confirmed.
-      await lettingGo(() => letGo(job, item, archived.repos));
+      // 3. Let it go, if it's still the card the owner confirmed and the work archived.
+      await lettingGo(() => letGo(job, item, archived));
     } finally {
       job.waiting.delete(item.askId);
       busy.delete(item.askId);
@@ -229,43 +249,68 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
     }
   }
 
-  async function letGo(job: Job, item: Item, repos: readonly ArchivedRepo[]) {
+  /**
+   * Right before the let-go: the task's checkouts read again. Still as
+   * archived: that archive. Changed (a commit, a ref, a stash since): one
+   * more archive, read again too. Anything else: why it's kept.
+   */
+  async function current(job: Job, item: Item, archived: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }): Promise<{ sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] } | ArchiveFailure> {
+    const now = await stillArchived(item.taskId, archived).catch((): ArchiveFailure => "work-unreadable");
+    if (now === "same") return archived;
+    if (now !== "changed") return now;
+    if (job.cancelled) return "work-changed";
+    const again = await archiveOf(item);
+    if (!again.ok) return again.code;
+    const task = service.store.get(item.taskId);
+    if (task) record(job, task, again, true);
+    const after = await stillArchived(item.taskId, again).catch((): ArchiveFailure => "work-unreadable");
+    return after === "same" ? again : after === "changed" ? "work-changed" : after;
+  }
+
+  async function letGo(job: Job, item: Item, first: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }) {
+    if (job.cancelled) return;
+    const before = cleanupTarget(engine, service, item.askId, item.revision);
+    if (typeof before === "string") return keep(item, before, "card-changed");
+    const archived = await current(job, item, first);
+    if (typeof archived === "string") return keepFor(item, archived);
+    // Undo may have come while the work was read again; and the card may have moved on.
     if (job.cancelled) return;
     const target = cleanupTarget(engine, service, item.askId, item.revision);
-    if (typeof target === "string") return keep(item, target);
+    if (typeof target === "string") return keep(item, target, "card-changed");
     // From here it's let go: Undo can't stop it any more.
     job.waiting.delete(item.askId);
     let answered: Ask;
     try {
       answered = engine.answerCleared(item.askId, item.revision, item.option, item.consent);
     } catch {
-      return keep(item, KEPT_CHANGED);
+      return keep(item, KEPT_CHANGED, "card-changed");
     }
     try {
       await service.closeTask(item.taskId, { status: "cancelled", discard: true });
-    } catch (error) {
+    } catch {
       engine.reopenCleared(item.askId, answered.revision);
-      return keep(item, `Couldn't let it go: ${error instanceof Error ? error.message : String(error)}`.slice(0, 400));
+      return keep(item, KEPT_CLOSE_FAILED, "close-failed");
     }
+    // It ran: closeTask returned. The receipt says so.
+    engine.clearedRan(item.askId, item.consent.id);
     const optionText = target.decision.options[Number(item.option)] ?? "Let it go";
     service.store.resolveDecision(item.decisionId, "answered", optionText, true, item.consent);
-    const where = repos.filter((repo) => repo.ref !== null);
-    const archivedText = where.length ? `Its work is archived: ${where.map(archiveLine).join("; ")}.` : "It had nothing unshipped to archive.";
+    const bundled = archived.repos.filter((repo) => repo.bundle !== null);
+    const archivedText = bundled.length ? `Its work is archived: ${bundled.map(archiveLine).join("; ")}.` : "Origin has all of its work.";
     service.store.addEvent(item.taskId, "cleared", `Let go with Clear all, the owner's tap in bb (${item.consent.via} ${item.consent.id}). ${archivedText}`);
     engine.store.event(item.askId, "cleared", "owner", engine.at(), {
-      jobId: job.id, taskId: item.taskId, consent: item.consent.id,
-      archives: repos.map((repo) => ({ repo: repo.repo, path: repo.path, branch: repo.branch, head: repo.head, ref: repo.ref })),
+      jobId: job.id, taskId: item.taskId, consent: item.consent.id, sandboxId: archived.sandbox.id,
+      archives: archived.repos.map((repo) => ({ repo: repo.repo, path: repo.path, branch: repo.branch, head: repo.head, fingerprint: repo.fingerprint, bundle: repo.bundle?.file ?? null, sha256: repo.bundle?.sha256 ?? null })),
     });
     note(item.askId, null);
     log(`Clear all let go of ${item.taskId}. ${archivedText}`);
   }
-
   async function run(job: Job) {
     // Every card at once, in order; the limiters keep it to `concurrency` per step.
     await Promise.all(
       job.items.map((item) =>
-        one(job, item).catch((error: unknown) => {
-          log(`Clear all stopped on ${item.taskId}: ${error instanceof Error ? error.message : String(error)}`);
+        one(job, item).catch(() => {
+          log(`Clear all stopped on ${item.taskId}: unexpected`);
         }),
       ),
     );
@@ -277,7 +322,8 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
   return {
     /**
      * Start Clear all for these cards, as the confirm counted them. `owner`
-     * is the confirmClearAll handler's tap: it makes the consent for each
+     * is the tap the owner's composer message proved (src/team/gestures.ts,
+     * taken by the confirmClearAll handler): it makes the consent for each
      * card, checked here before anything runs. Cards not in Cleanup now
      * are skipped and left as they are.
      */
@@ -292,12 +338,12 @@ export function createCleanup(service: BoatService, engine: TeamEngine, options:
         const target = cleanupTarget(engine, service, askId, revision);
         if (typeof target !== "string") targets.push(target);
       }
-      // The owner's consent for each card, before anything runs: a tap that
-      // isn't the owner's (another plugin) refuses the whole Clear all.
+      // The owner's consent for each card, before anything runs: a tap no
+      // composer message proved (an RPC call alone) refuses the whole Clear all.
       const ready: Item[] = targets.map((target) => {
         const subject = { kind: "ask" as const, askId: target.ask.id, revision: target.ask.revision, option: target.option };
         const consent = owner.consent(subject);
-        assertOwnerConsent(consent, subject);
+        assertOwnerGesture(consent, subject);
         return { askId: target.ask.id, revision: target.ask.revision, decisionId: target.decision.id, taskId: target.task.id, option: target.option, consent };
       });
       const undoUntil = Date.now() + undoMs;

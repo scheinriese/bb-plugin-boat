@@ -553,7 +553,7 @@ export class FakeBoat {
   /** Scripts run with exec (sandbox id, script). */
   execs: { sandboxId: string; script: string }[] = [];
   /** Answers exec; the default succeeds silently. */
-  execResult: (script: string) => { exitCode: number; stdout: string; stderr: string } = () => ({ exitCode: 0, stdout: "", stderr: "" });
+  execResult: (script: string, sandboxId?: string) => { exitCode: number; stdout: string; stderr: string } = () => ({ exitCode: 0, stdout: "", stderr: "" });
   async exec(sandboxId: string, script: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     this.execs.push({ sandboxId, script });
     if (script.includes("BOAT_MEM_PROBE")) {
@@ -570,7 +570,7 @@ export class FakeBoat {
       if (probe === undefined || this.probeBroken) return { exitCode: 0, stdout: "", stderr: "" };
       return { exitCode: 0, stdout: probeOutput(probe, script), stderr: "" };
     }
-    return this.execResult(script);
+    return this.execResult(script, sandboxId);
   }
 
   /** Each sandbox's memory facts (a new one: its size's). */
@@ -995,6 +995,8 @@ export function makeService(
     reuse?: { store: TaskStore; chat?: FakeChat; boat?: FakeBoat };
     /** Sandbox wakes: the account's pacer and the retry plans (default: none, resumes go out at once). */
     wakes?: ServiceHooks["wakes"];
+    /** Where Clear all keeps its archives (default: nowhere, so it archives nothing). */
+    archiveDir?: string | null;
   } = {},
 ) {
   const boat = options.reuse?.boat ?? new FakeBoat();
@@ -1049,6 +1051,7 @@ export function makeService(
     ...(options.projectReviewer ? { projectReviewer: options.projectReviewer } : {}),
     checkPreview: options.checkPreview ?? (async () => "up" as const),
     ...(options.wakes ? { wakes: options.wakes } : {}),
+    ...(options.archiveDir !== undefined ? { archiveDir: options.archiveDir } : {}),
   });
   if (chat && options.linkedMachines) chat.link(boat, (sandboxId) => service.bringUp(sandboxId));
   return {

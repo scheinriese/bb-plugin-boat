@@ -2,7 +2,8 @@ import { isHarnessLimitNotice } from "./limit-notice.ts";
 import { UNKNOWN_WINDOW, classifyProviderError, limitAdvice, limitHitText, mergeWindows, readingText, readingWindow, type LimitWindow } from "./limit-window.ts";
 import { machineName as instaboxMachineName, instaboxLeaseInput } from "./providers/instabox/provider.ts";
 import { approvalOnHold, headsScript, parseHeads, REVIEW_HOLD, sameHeads, shortSha, type HeadRead } from "./review-heads.ts";
-import { archiveScript, KEPT_NO_CHECKOUT, parseArchive, type ArchiveOutcome, type ArchiveTarget } from "./archive-work.ts";
+import { archiveFailed, archiveStillCurrent, archiveTask, type ArchivedRepo, type ArchiveFailure, type ArchiveOutcome, type ArchiveTarget } from "./archive-work.ts";
+
 import type { RepoHead } from "../contract-team.ts";
 import { ownMacEvent, ownMacTaskNotice } from "./ownmac-notices.ts";
 import { legacyMacAdoptionSchema, macRentalQuoteSchema, type LegacyMacAdoptionEvidence, type MacRentalQuote, type OwnMacNotice } from "../contract-ownmac.ts";
@@ -117,6 +118,14 @@ import {
   steerRetryPrompt,
   type FailedTurn,
 } from "./steer-retry.ts";
+
+/** The sandbox a task was archived in: Clear all lets go only while it's still that one. */
+export interface ArchiveSandbox {
+  id: string;
+  createdAt: string | null;
+}
+/** Clear all's archive of one task: where it was archived, or why not. */
+export type ArchivedWork = (ArchiveOutcome & { ok: false }) | { ok: true; repos: ArchivedRepo[]; sandbox: ArchiveSandbox };
 
 export interface BoatSettings {
   /** An explicit design purpose prefers Claude; this grants no paid usage permission. */
@@ -253,6 +262,12 @@ export interface ServiceHooks {
   usageRefused?(provider: Provider): Promise<void>;
   /** The evidence uploader's source (the bundled one, or fetched from GitHub on this machine). */
   evidence?: EvidenceSource;
+  /**
+   * Where Clear all keeps its archives of tasks' work (git bundles) on this
+   * machine: a folder in the plugin's own data. Absent or null: nowhere
+   * durable, so Clear all archives nothing and keeps every task.
+   */
+  archiveDir?: string | null;
   /** Does a preview link answer? (Tests replace the HTTP check.) */
   checkPreview?(link: string): Promise<PreviewHealth>;
   /** bb Connect's status: worker chats need it (absent: not checked). */
@@ -5778,44 +5793,89 @@ export class BoatService {
     return wake;
   }
 
+  /** The task's checkouts, for its archive: its repo, then each extra repo with a folder. */
+  private archiveTargets(task: Task): ArchiveTarget[] {
+    if (task.repoPath === null) return [];
+    return [
+      { path: task.repoPath, repo: task.repo },
+      ...task.extraRepos.filter((extra): extra is typeof extra & { path: string } => typeof extra.path === "string").map((extra) => ({ path: extra.path, repo: extra.repo || null })),
+    ];
+  }
+
   /**
-   * Archive a task's unshipped work before Clear all lets it go
-   * (src/archive-work.ts): wake its stopped sandbox (one wake at a time per
-   * sandbox, as a confirm's read does), then push each repo's head to
-   * refs/archive/<task-id> on its origin and read it back. The sandbox is
-   * held meanwhile, so nothing stops it halfway. Fails closed: a dirty tree,
-   * a missing checkout, a sandbox that doesn't wake, a push or a read-back
-   * that fails is a reason to keep the task, never to let it go.
+   * The task's sandbox, awake, for its archive: the sandbox, or why not (a
+   * fixed code). `expected`: the one it was archived in; any other is
+   * "sandbox-changed".
    */
-  async archiveWork(taskId: string, signal?: AbortSignal): Promise<ArchiveOutcome> {
-    const task = this.mustGet(taskId);
-    const targets: ArchiveTarget[] =
-      task.repoPath === null || task.baseBranch === null
-        ? []
-        : [
-            { path: task.repoPath, baseBranch: task.baseBranch, repo: task.repo },
-            ...task.extraRepos
-              .filter((extra): extra is { repo: string; baseBranch: string; path: string } => typeof extra.path === "string")
-              .map((extra) => ({ path: extra.path, baseBranch: extra.baseBranch, repo: extra.repo || null })),
-          ];
+  private async archiveSandbox(task: Task, signal?: AbortSignal, expected?: ArchiveSandbox): Promise<{ sandboxId: string; createdAt: string | null } | ArchiveFailure> {
     const sandboxId = task.sandboxId;
-    if (sandboxId === null || targets.length === 0) return { ok: false, reason: KEPT_NO_CHECKOUT };
-    const kept = (why: string) => ({ ok: false as const, reason: `${why}, so it was kept.` });
+    if (sandboxId === null) return expected ? "sandbox-changed" : "no-checkout";
+    if (expected && sandboxId !== expected.id) return "sandbox-changed";
+    const sandbox = await this.sandboxProvider(task).findInfo(sandboxId, signal).catch(() => undefined);
+    if (sandbox === undefined) return "sandbox-unreachable";
+    if (sandbox === null) return "sandbox-gone";
+    if (sandbox.id !== sandboxId || (expected && sandbox.createdAt !== expected.createdAt)) return "sandbox-changed";
+    if (!ACTIVE_STATES.has(sandbox.state) && !(await this.wakeToRead(sandboxId, task.id, signal))) return "sandbox-asleep";
+    return { sandboxId, createdAt: sandbox.createdAt };
+  }
+
+  /**
+   * Clear all's archive of a task's work (src/archive-work.ts): wake its
+   * stopped sandbox (one wake at a time per sandbox, as a confirm's read
+   * does), then bundle every checkout's local refs, HEAD and stash entries
+   * there, as a private git bundle copied to the plugin's data folder and
+   * checked here. Never pushed anywhere. The sandbox is held meanwhile, so
+   * nothing stops it halfway. Fails closed: a dirty tree, a missing
+   * checkout, no origin or no access to it, a sandbox that doesn't wake, a
+   * bundle or copy that doesn't check out keeps the task, never lets it go.
+   * Failures are fixed codes (the log gets the code, never git's words).
+   */
+  async archiveWork(taskId: string, signal?: AbortSignal): Promise<ArchivedWork> {
+    const task = this.mustGet(taskId);
+    const targets = this.archiveTargets(task);
+    const failed = (code: ArchiveFailure) => {
+      this.hooks.log.warn(`archive ${task.id}: ${code}`);
+      return archiveFailed(code);
+    };
+    if (targets.length === 0) return failed("no-checkout");
+    if (!this.hooks.archiveDir) return failed("no-archive-storage");
+    const sandbox = await this.archiveSandbox(task, signal);
+    if (typeof sandbox === "string") return failed(sandbox);
     const provider = this.sandboxProvider(task);
-    const sandbox = await provider.findInfo(sandboxId, signal).catch((error: unknown) => {
-      this.hooks.log.warn(`archive ${task.id}: info ${sandboxId}: ${errorText(error)}`);
-      return undefined;
-    });
-    if (sandbox === undefined) return kept("Its sandbox couldn't be reached");
-    if (sandbox === null) return kept("Its sandbox is gone");
-    if (!ACTIVE_STATES.has(sandbox.state) && !(await this.wakeToRead(sandboxId, task.id, signal))) return kept("Its sandbox didn't wake");
-    const release = this.claim(sandboxId);
+    const release = this.claim(sandbox.sandboxId);
     try {
-      const result = await provider.exec(sandboxId, archiveScript(targets, task.id), { timeoutMs: 180_000, signal });
-      return parseArchive(result.stdout, result.exitCode, targets, task.id);
-    } catch (error) {
-      this.hooks.log.warn(`archive ${task.id}: ${errorText(error)}`);
-      return kept("Its work couldn't be archived");
+      const outcome = await archiveTask({
+        taskId: task.id,
+        targets,
+        dir: this.hooks.archiveDir,
+        exec: async (script, timeoutMs) => {
+          const result = await provider.exec(sandbox.sandboxId, script, { timeoutMs, signal });
+          return { stdout: result.stdout, exitCode: result.exitCode };
+        },
+      });
+      if (!outcome.ok) return failed(outcome.code);
+      return { ...outcome, sandbox: { id: sandbox.sandboxId, createdAt: sandbox.createdAt } };
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Right before Clear all lets a task go: is it in the sandbox it was
+   * archived in, with every checkout clean and its refs, HEAD and stash
+   * entries as archived? "changed": archive it again (or keep it).
+   */
+  async stillArchived(taskId: string, archived: { sandbox: ArchiveSandbox; repos: readonly ArchivedRepo[] }, signal?: AbortSignal): Promise<"same" | "changed" | ArchiveFailure> {
+    const task = this.mustGet(taskId);
+    const sandbox = await this.archiveSandbox(task, signal, archived.sandbox);
+    if (typeof sandbox === "string") return sandbox;
+    const provider = this.sandboxProvider(task);
+    const release = this.claim(sandbox.sandboxId);
+    try {
+      return await archiveStillCurrent(this.archiveTargets(task), async (script, timeoutMs) => {
+        const result = await provider.exec(sandbox.sandboxId, script, { timeoutMs, signal });
+        return { stdout: result.stdout, exitCode: result.exitCode };
+      }, archived.repos);
     } finally {
       release();
     }

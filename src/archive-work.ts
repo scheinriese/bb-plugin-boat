@@ -1,129 +1,490 @@
-// A task's unshipped work, archived before Clear all lets it go
-// (docs/team/SPEC.md §5.14). Each repo's head is pushed to
-// refs/archive/<task-id> on its own origin, which is never a branch, so no
-// base branch moves, and then read back from origin: only a ref that's there,
-// at that exact commit, counts. A checkout with anything uncommitted or
-// untracked (boat_clean_tree) archives nothing, and its task is kept: an
-// archive holds commits, never a working tree.
+// A task's work, archived before Clear all lets it go (docs/team/SPEC.md
+// §5.14), as a private git bundle on the bb machine. Nothing is pushed, so
+// nothing in the work (a secret in a commit, say) leaves the owner's own
+// machines.
 //
-// Every git call goes through SAFE_GIT_FN (no hook of the checkout's runs,
-// the push guard included), and nothing is forced: an archive already there
-// at another commit that isn't an ancestor refuses the push, and the task is
-// kept. No remote URL is read or recorded (one can carry a token); a repo is
-// named by the owner/name the task records.
-import { redactSecrets } from "./auto-checks.ts";
+// In the sandbox, every checkout must be clean first (boat_clean_tree:
+// anything uncommitted or untracked keeps the task; a bundle holds commits,
+// never a working tree) and have an origin. Then each repo fetches origin's
+// branches (no origin, or no access, keeps the task: the cached tracking
+// refs are never trusted) and lists its local refs: every branch, tag and
+// other ref outside refs/remotes, HEAD, and each stash entry (stash@{0},
+// stash@{1}, …). Those go into a throwaway bare repo that borrows the
+// checkout's objects (the checkout's own refs never change), and
+// `git bundle create --all --not <origin's branches as just fetched>` writes
+// everything origin doesn't have. A blobless checkout (the plugin clones
+// with --filter=blob:none) lacks the blobs of origin's history, and needs
+// none: those commits are on origin, and the bundle names them as its
+// prerequisites. `git bundle verify` runs there, where those prerequisites
+// are; and each ref must be in the bundle at its exact commit, or be a
+// commit on origin's branches as just fetched. Anything else archives
+// nothing.
+//
+// On the bb machine, the bundle is copied out in chunks (base64 through
+// exec), written with mode 0600 under the plugin's own data folder (never
+// in a repo), and checked again: its size and SHA-256 must be the bytes the
+// sandbox verified, and `git bundle list-heads` must list every ref the
+// sandbox put in it at the same commit. The refs also make the fingerprint
+// the sandbox read: what Clear all reads again right before it lets go, so
+// a commit or a stash made since is never lost.
+//
+// Failures are fixed codes with fixed words (ARCHIVE_FAILURES): no git
+// output, remote URL, path or token ever reaches a card, a log or the
+// manifest. Repos are named by the owner/name the task records.
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, open, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { shellQuote } from "./providers/shell.ts";
 import { CLEAN_TREE_FN, SAFE_GIT_FN } from "./review-heads.ts";
 
-/** Where a task's archive lives on each of its repos' origin. Task ids are the plugin's own (t_1a2b3c4d); anything else is refused. */
-export function archiveRef(taskId: string): string {
-  if (!/^t_[A-Za-z0-9_-]{1,64}$/.test(taskId)) throw new Error(`Not a task id: ${taskId.slice(0, 80)}`);
-  return `refs/archive/${taskId}`;
+/** Bytes per chunk copied out of the sandbox (base64 in one exec). */
+export const ARCHIVE_CHUNK_BYTES = 4 * 1024 * 1024;
+/** A bigger bundle in one repo keeps the task: copying it out would take too long. */
+export const ARCHIVE_MAX_BYTES = 256 * 1024 * 1024;
+
+/** Task ids are the plugin's own (t_1a2b3c4d); anything else is refused before it reaches a script or a file name. */
+export function archiveTaskId(taskId: string): string {
+  if (!/^t_[A-Za-z0-9_-]{1,64}$/.test(taskId)) throw new Error("Not a task id");
+  return taskId;
 }
 
-/** One checkout of the task: its folder, its base, and the repo it came from (owner/name; null: not known). */
+/** Why a task's work wasn't archived (or let go): a fixed code, for the log and the manifest. */
+export type ArchiveFailure =
+  | "uncommitted-changes"
+  | "no-origin"
+  | "no-access-to-origin"
+  | "archive-verification-failed"
+  | "archive-copy-failed"
+  | "archive-too-large"
+  | "no-archive-storage"
+  | "no-checkout"
+  | "sandbox-unreachable"
+  | "sandbox-gone"
+  | "sandbox-asleep"
+  | "sandbox-changed"
+  | "work-changed"
+  | "work-unreadable";
+
+/** The card's words for each code: fixed, so nothing from git or the sandbox shows. */
+export const ARCHIVE_FAILURES: Record<ArchiveFailure, string> = {
+  "uncommitted-changes": "It has changes that aren't committed, so it was kept. Commit them or throw them away in its chat first.",
+  "no-origin": "One of its repos has no origin, so it was kept.",
+  "no-access-to-origin": "Its repo's origin couldn't be reached from the sandbox, so it was kept.",
+  "archive-verification-failed": "Its archive couldn't be verified, so it was kept.",
+  "archive-copy-failed": "Its archive couldn't be copied out of the sandbox, so it was kept.",
+  "archive-too-large": "Its unshipped work is too large to archive, so it was kept.",
+  "no-archive-storage": "Harbormaster has nowhere to keep its archive, so it was kept.",
+  "no-checkout": "Harbormaster can't tell where its work is, so it was kept.",
+  "sandbox-unreachable": "Its sandbox couldn't be reached, so it was kept.",
+  "sandbox-gone": "Its sandbox is gone, so it was kept.",
+  "sandbox-asleep": "Its sandbox didn't wake, so it was kept.",
+  "sandbox-changed": "Its sandbox changed after it was archived, so it was kept.",
+  "work-changed": "Its work changed after it was archived, so it was kept.",
+  "work-unreadable": "Its work couldn't be read, so it was kept.",
+};
+export const KEPT_DIRTY = ARCHIVE_FAILURES["uncommitted-changes"];
+export const KEPT_NO_CHECKOUT = ARCHIVE_FAILURES["no-checkout"];
+export const isArchiveFailure = (code: unknown): code is ArchiveFailure => typeof code === "string" && Object.hasOwn(ARCHIVE_FAILURES, code);
+
+/** One checkout of the task: its folder, and the repo it came from (owner/name; null: not known). */
 export interface ArchiveTarget {
   path: string;
-  baseBranch: string;
   repo: string | null;
 }
 
-/** One repo as archived: its branch and head, its commits not on the base, and its verified archive (null: nothing unshipped). */
+/** One local ref as archived: in the bundle, or a commit on origin's branches as fetched just then. */
+export interface ArchivedRef {
+  /** refs/heads/…, refs/tags/…, refs/stash; HEAD is refs/boat-archive/head, stash@{n} refs/boat-archive/stash/<n>. */
+  name: string;
+  sha: string;
+  where: "bundle" | "origin";
+}
+
+/** One repo as archived. */
 export interface ArchivedRepo {
   path: string;
   repo: string | null;
+  /** Its branch (HEAD: detached). */
   branch: string;
-  head: string;
-  /** Commits not on origin/<base> as last fetched; null when the base couldn't be read (archived anyway). */
-  commits: number | null;
-  /** The ref on origin, read back at `head`; null when the repo had nothing unshipped. */
-  ref: string | null;
+  /** Its HEAD (null: no commit yet). */
+  head: string | null;
+  /** sha256 of its local refs, HEAD and stash entries as read (inventoryText): Clear all reads it again before it lets go. */
+  fingerprint: string;
+  refs: ArchivedRef[];
+  /** The bundle on this machine; null when origin has every ref already. */
+  bundle: { file: string; sha256: string; bytes: number } | null;
 }
 
 export type ArchiveOutcome =
   | { ok: true; repos: ArchivedRepo[] }
-  /** Nothing to let go: `reason` is the card's line, in plain words. */
-  | { ok: false; reason: string; dirty?: boolean };
+  /** Nothing to let go: `reason` is the card's line (ARCHIVE_FAILURES[code]). */
+  | { ok: false; code: ArchiveFailure; reason: string };
 
-/** The card's words for why a task was kept. */
-export const KEPT_DIRTY = "It has changes that aren't committed, so it was kept. Commit them or throw them away in its chat first.";
-export const KEPT_NO_CHECKOUT = "Harbormaster can't tell where its work is, so it was kept.";
-export const KEPT_UNREADABLE = "Its work couldn't be read, so it was kept.";
+export const archiveFailed = (code: ArchiveFailure): { ok: false; code: ArchiveFailure; reason: string } => ({ ok: false, code, reason: ARCHIVE_FAILURES[code] });
+
+/** Run a script in the task's sandbox. */
+export type ArchiveExec = (script: string, timeoutMs: number) => Promise<{ stdout: string; exitCode: number | null }>;
+/** git on this machine: exit code and stdout (stderr is never read). */
+export type LocalGit = (args: string[], cwd?: string) => Promise<{ code: number; stdout: string }>;
+
+const stage = (taskId: string) => `"$HOME"/${shellQuote(`.boat-archive/${archiveTaskId(taskId)}`)}`;
 
 /**
- * The script. Every checkout first, before anything is pushed: it must be
- * clean, and its head and branch are read. Then each one with commits not on
- * its base (or a base that can't be read) pushes its head's literal SHA to
- * the archive ref, and ls-remote must show that ref at that SHA.
+ * Shell functions: boat_sha256 (of stdin), and boat_inventory, a checkout's
+ * local refs as the fingerprint reads them: HEAD, every ref outside
+ * refs/remotes (sorted byte-wise), then each stash entry, newest first.
+ * inventoryText builds the same text from archived refs.
  */
-export function archiveScript(targets: readonly ArchiveTarget[], taskId: string): string {
-  const ref = archiveRef(taskId);
-  const each = (body: (target: ArchiveTarget, index: number) => string) => targets.map(body).join("\n");
-  return `set -uo pipefail
-export GIT_TERMINAL_PROMPT=0
-export GIT_OPTIONAL_LOCKS=0
+const INVENTORY_FN = String.raw`boat_sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | awk '{ print $1 }'; }
+boat_inventory() {
+  H=$(git rev-parse --verify -q HEAD 2>/dev/null) || H=none
+  printf 'HEAD %s\n' "$H"
+  git for-each-ref --format='%(objectname) %(refname)' | awk '$2 !~ /^refs\/(remotes|boat-archive)\//' | LC_ALL=C sort
+  { git log -g --format=%H refs/stash -- 2>/dev/null || true; } | awk '{ printf "stash %d %s\n", NR - 1, $1 }'
+}`;
+
+const PRELUDE = `set -uo pipefail
+export GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 LC_ALL=C
 ${SAFE_GIT_FN}
 ${CLEAN_TREE_FN}
-fail() { echo "BOAT_ARCHIVE_ERROR $1 $2"; [ -n "\${3:-}" ] && printf '%s\\n' "$3" | tail -3 | sed 's/^/BOAT_ARCHIVE_DETAIL /'; exit 3; }
-${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
-boat_clean_tree >/dev/null 2>&1 || fail ${index} dirty
-HEAD_${index}=$(git rev-parse --verify HEAD 2>/dev/null) || fail ${index} head
-BRANCH_${index}=$(git symbolic-ref --short -q HEAD 2>/dev/null || echo HEAD)
-AHEAD_${index}=$(git rev-list --count ${shellQuote(`origin/${target.baseBranch}`)}..HEAD 2>/dev/null || echo unknown)`)}
-${each((target, index) => `cd ${shellQuote(target.path)} || fail ${index} missing
-if [ "$AHEAD_${index}" = "0" ]; then
-  echo "BOAT_ARCHIVE_NONE ${index} $HEAD_${index} $BRANCH_${index}"
-else
-  OUT=$(git push --no-verify --quiet origin "$HEAD_${index}:${ref}" 2>&1) || fail ${index} push "$OUT"
-  REMOTE=$(git ls-remote origin ${shellQuote(ref)} 2>&1) || fail ${index} verify "$REMOTE"
-  AT=$(printf '%s\\n' "$REMOTE" | awk '$2 == "${ref}" { print $1 }')
-  [ "$AT" = "$HEAD_${index}" ] || fail ${index} verify "origin has \${AT:-nothing} at ${ref}"
-  echo "BOAT_ARCHIVED ${index} $HEAD_${index} $BRANCH_${index} $AHEAD_${index}"
-fi`)}
+${INVENTORY_FN}`;
+
+/**
+ * The bundle script: every checkout clean and with an origin before
+ * anything; then each one fetched, its refs listed, bundled and checked.
+ * Prints BOAT_ITEM per ref, then BOAT_BUNDLE (or BOAT_NOBUNDLE: origin has
+ * it all) per repo, and BOAT_ARCHIVE_DONE; or one BOAT_ARCHIVE_ERROR <i>
+ * <step> and nothing more. Git's own output is never printed.
+ */
+export function bundleScript(targets: readonly ArchiveTarget[], taskId: string, maxBytes = ARCHIVE_MAX_BYTES): string {
+  const each = (body: (target: ArchiveTarget, index: number) => string) => targets.map(body).join("\n");
+  return `${PRELUDE}
+STAGE=${stage(taskId)}
+fail() { echo "BOAT_ARCHIVE_ERROR $1 $2"; exit 3; }
+${each((target, i) => `cd ${shellQuote(target.path)} 2>/dev/null || fail ${i} missing
+boat_clean_tree >/dev/null 2>&1 || fail ${i} dirty
+git remote get-url origin >/dev/null 2>&1 || fail ${i} origin`)}
+${each((target, i) => `cd ${shellQuote(target.path)} 2>/dev/null || fail ${i} missing
+git fetch --quiet --prune --no-tags --no-recurse-submodules origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1 || fail ${i} access`)}
+rm -rf "$STAGE" && mkdir -p "$STAGE" || fail 0 bundle
+${each((target, i) => `cd ${shellQuote(target.path)} 2>/dev/null || fail ${i} missing
+W="$STAGE/${i}"
+mkdir -p "$W" || fail ${i} bundle
+boat_inventory > "$W/inventory" || fail ${i} read
+FP=$(boat_sha256 < "$W/inventory")
+HEAD_SHA=$(awk '$1 == "HEAD" { print $2 }' "$W/inventory")
+BRANCH=$(git symbolic-ref --short -q HEAD 2>/dev/null) || BRANCH=HEAD
+OBJ=$(cd "$(git rev-parse --git-path objects)" && pwd -P) || fail ${i} bundle
+git init --quiet --bare "$W/r.git" >/dev/null 2>&1 || fail ${i} bundle
+printf '%s\\n' "$OBJ" > "$W/r.git/objects/info/alternates" || fail ${i} bundle
+awk '$1 == "HEAD" { if ($2 != "none") print "create refs/boat-archive/head " $2; next }
+  $1 == "stash" { print "create refs/boat-archive/stash/" $2 " " $3; next }
+  { print "create " $2 " " $1 }' "$W/inventory" | git --git-dir="$W/r.git" update-ref --stdin >/dev/null 2>&1 || fail ${i} bundle
+NOT=$(git for-each-ref --format='%(objectname)' refs/remotes/origin/ | LC_ALL=C sort -u | tr '\\n' ' ')
+BUNDLED=0
+if [ -n "$(git --git-dir="$W/r.git" for-each-ref --count=1)" ]; then
+  if OUT=$(git --git-dir="$W/r.git" bundle create "$W/work.bundle" --all \${NOT:+--not $NOT} 2>&1); then BUNDLED=1
+  else case "$OUT" in (*"empty bundle"*) ;; (*) fail ${i} bundle ;; esac; fi
+fi
+: > "$W/heads"
+SUM=- SIZE=0
+if [ "$BUNDLED" = 1 ]; then
+  git --git-dir="$W/r.git" bundle verify "$W/work.bundle" >/dev/null 2>&1 || fail ${i} verify
+  git --git-dir="$W/r.git" bundle list-heads "$W/work.bundle" > "$W/heads" 2>/dev/null || fail ${i} verify
+  SIZE=$(wc -c < "$W/work.bundle" | tr -d ' ')
+  [ "$SIZE" -le ${Math.trunc(maxBytes)} ] || fail ${i} large
+  SUM=$(boat_sha256 < "$W/work.bundle")
+fi
+while read -r A B C; do
+  case "$A" in
+    (HEAD) [ "$B" = none ] && continue; NAME=refs/boat-archive/head; SHA=$B ;;
+    (stash) NAME="refs/boat-archive/stash/$B"; SHA=$C ;;
+    (*) NAME=$B; SHA=$A ;;
+  esac
+  if grep -qxF "$SHA $NAME" "$W/heads"; then WHERE=bundle
+  elif [ -n "$NOT" ] && [ "$(git cat-file -t "$SHA" 2>/dev/null)" = commit ] && R=$(git rev-list -n 1 "$SHA" --not $NOT -- 2>/dev/null) && [ -z "$R" ]; then WHERE=origin
+  else fail ${i} verify; fi
+  echo "BOAT_ITEM ${i} $WHERE $SHA $NAME"
+done < "$W/inventory"
+if [ "$BUNDLED" = 1 ]; then echo "BOAT_BUNDLE ${i} $SUM $SIZE $FP $HEAD_SHA $BRANCH"; else echo "BOAT_NOBUNDLE ${i} $FP $HEAD_SHA $BRANCH"; fi`)}
 echo "BOAT_ARCHIVE_DONE"
 `;
 }
 
-const STEP: Record<string, string> = {
-  missing: "its checkout is missing",
-  head: "its head couldn't be read",
-  push: "the push to its archive failed",
-  verify: "its archive couldn't be read back",
-};
-
-/**
- * What the script said. Ok only with BOAT_ARCHIVE_DONE, exit 0, and exactly
- * one line per checkout, each archived (a ref read back at its head) or
- * with nothing unshipped; anything else archives nothing usable.
- */
-export function parseArchive(stdout: string, exitCode: number, targets: readonly ArchiveTarget[], taskId: string): ArchiveOutcome {
-  const failed = stdout.match(/^BOAT_ARCHIVE_ERROR (\d+) (\w+)$/m);
-  if (failed) {
-    const target = targets[Number(failed[1])];
-    if (failed[2] === "dirty") return { ok: false, reason: KEPT_DIRTY, dirty: true };
-    const detail = [...stdout.matchAll(/^BOAT_ARCHIVE_DETAIL (.*)$/gm)].map((m) => redactSecrets(m[1]!.trim())).filter(Boolean).at(-1);
-    const where = targets.length > 1 && target ? ` in ${target.repo ?? target.path}` : "";
-    const why = STEP[failed[2]!] ?? "the archive stopped";
-    return { ok: false, reason: `Not archived${where}: ${why}${detail ? ` (${detail.slice(0, 160)})` : ""}. It was kept.` };
-  }
-  if (exitCode !== 0 || !/^BOAT_ARCHIVE_DONE$/m.test(stdout)) return { ok: false, reason: KEPT_UNREADABLE };
-  const repos: ArchivedRepo[] = [];
-  for (const [index, target] of targets.entries()) {
-    const archived = [...stdout.matchAll(new RegExp(`^BOAT_ARCHIVED ${index} ([0-9a-f]{40,64}) (\\S+) (\\d+|unknown)$`, "gm"))];
-    const none = [...stdout.matchAll(new RegExp(`^BOAT_ARCHIVE_NONE ${index} ([0-9a-f]{40,64}) (\\S+)$`, "gm"))];
-    if (archived.length + none.length !== 1) return { ok: false, reason: KEPT_UNREADABLE };
-    const line = archived[0] ?? none[0]!;
-    const commits = archived[0] ? (line[3] === "unknown" ? null : Number(line[3])) : 0;
-    repos.push({ path: target.path, repo: target.repo, branch: line[2]!, head: line[1]!, commits, ref: archived[0] ? archiveRef(taskId) : null });
-  }
-  return repos.length ? { ok: true, repos } : { ok: false, reason: KEPT_NO_CHECKOUT };
+/** One chunk of repo `index`'s bundle, base64 on one line. */
+export function chunkScript(taskId: string, index: number, chunk: number, chunkBytes = ARCHIVE_CHUNK_BYTES): string {
+  return `set -uo pipefail
+F=${stage(taskId)}/${Math.trunc(index)}/work.bundle
+[ -f "$F" ] || { echo BOAT_CHUNK_MISSING; exit 3; }
+printf 'BOAT_CHUNK '
+dd if="$F" bs=${Math.trunc(chunkBytes)} skip=${Math.trunc(chunk)} count=1 2>/dev/null | base64 | tr -d '\\n'
+printf '\\nBOAT_CHUNK_END\\n'
+`;
 }
 
-/** "acme/web: 3 commits on boat/x (abc1234), archived at refs/archive/t_1 on origin", for the task's history and the log. */
+/** The sandbox's copy of the bundles goes once they're on this machine (or the archive failed). */
+export function dropScript(taskId: string): string {
+  return `rm -rf ${stage(taskId)}\necho BOAT_ARCHIVE_DROPPED\n`;
+}
+
+/** Read every checkout again: clean or not, and its fingerprint now. */
+export function inventoryScript(targets: readonly ArchiveTarget[]): string {
+  return `${PRELUDE}
+${targets.map((target, i) => `if cd ${shellQuote(target.path)} 2>/dev/null; then
+  if boat_clean_tree >/dev/null 2>&1; then STATE=clean; else STATE=dirty; fi
+  if INV=$(boat_inventory); then FP=$(printf '%s\\n' "$INV" | boat_sha256); else FP=-; fi
+  echo "BOAT_INVENTORY ${i} $STATE $FP"
+else echo "BOAT_INVENTORY ${i} missing -"; fi`).join("\n")}
+echo "BOAT_INVENTORY_DONE"
+`;
+}
+
+const STEP_FAILURE: Record<string, ArchiveFailure> = {
+  missing: "no-checkout",
+  dirty: "uncommitted-changes",
+  origin: "no-origin",
+  access: "no-access-to-origin",
+  read: "work-unreadable",
+  bundle: "archive-verification-failed",
+  verify: "archive-verification-failed",
+  large: "archive-too-large",
+};
+
+const SHA = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
+const REF = String.raw`refs\/\S+`;
+
+/** What the bundle script found, per repo, before anything is copied. */
+export interface BundleRead {
+  path: string;
+  repo: string | null;
+  branch: string;
+  head: string | null;
+  fingerprint: string;
+  refs: ArchivedRef[];
+  bundle: { sha256: string; bytes: number } | null;
+}
+
+/**
+ * The bundle script's output. Ok only with BOAT_ARCHIVE_DONE, exit 0, one
+ * BOAT_BUNDLE or BOAT_NOBUNDLE per checkout, its refs making the
+ * fingerprint it read, and a bundle exactly when a ref is in one.
+ */
+export function parseBundles(stdout: string, exitCode: number | null, targets: readonly ArchiveTarget[]): { ok: true; repos: BundleRead[] } | { ok: false; code: ArchiveFailure } {
+  const failed = /^BOAT_ARCHIVE_ERROR (\d+) ([a-z]+)$/m.exec(stdout);
+  if (failed) return { ok: false, code: STEP_FAILURE[failed[2]!] ?? "work-unreadable" };
+  if (exitCode !== 0 || !/^BOAT_ARCHIVE_DONE$/m.test(stdout)) return { ok: false, code: "work-unreadable" };
+  if (targets.length === 0) return { ok: false, code: "no-checkout" };
+  const repos: BundleRead[] = [];
+  for (const [i, target] of targets.entries()) {
+    const bundled = [...stdout.matchAll(new RegExp(`^BOAT_BUNDLE ${i} ([0-9a-f]{64}) (\\d+) ([0-9a-f]{64}) (${SHA}|none) (\\S+)$`, "gm"))];
+    const plain = [...stdout.matchAll(new RegExp(`^BOAT_NOBUNDLE ${i} ([0-9a-f]{64}) (${SHA}|none) (\\S+)$`, "gm"))];
+    if (bundled.length + plain.length !== 1) return { ok: false, code: "work-unreadable" };
+    const refs = [...stdout.matchAll(new RegExp(`^BOAT_ITEM ${i} (bundle|origin) (${SHA}) (${REF})$`, "gm"))].map((m) => ({ name: m[3]!, sha: m[2]!, where: m[1] as "bundle" | "origin" }));
+    const [fingerprint, head, branch] = bundled[0] ? [bundled[0][3]!, bundled[0][4]!, bundled[0][5]!] : [plain[0]![1]!, plain[0]![2]!, plain[0]![3]!];
+    const bundle = bundled[0] ? { sha256: bundled[0][1]!, bytes: Number(bundled[0][2]) } : null;
+    if (fingerprintOf(refs) !== fingerprint) return { ok: false, code: "archive-verification-failed" };
+    if ((bundle === null) === refs.some((ref) => ref.where === "bundle")) return { ok: false, code: "archive-verification-failed" };
+    if (bundle && (!Number.isSafeInteger(bundle.bytes) || bundle.bytes <= 0)) return { ok: false, code: "archive-verification-failed" };
+    repos.push({ path: target.path, repo: target.repo, branch, head: head === "none" ? null : head, fingerprint, refs, bundle });
+  }
+  return { ok: true, repos };
+}
+
+/** The text boat_inventory prints for these refs: HEAD, the refs sorted byte-wise, then the stash entries in order. */
+export function inventoryText(refs: readonly Pick<ArchivedRef, "name" | "sha">[]): string {
+  const head = refs.find((ref) => ref.name === "refs/boat-archive/head")?.sha ?? "none";
+  const plain = refs
+    .filter((ref) => !ref.name.startsWith("refs/boat-archive/"))
+    .map((ref) => `${ref.sha} ${ref.name}`)
+    .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  const stash = refs
+    .flatMap((ref) => {
+      const n = /^refs\/boat-archive\/stash\/(\d+)$/.exec(ref.name)?.[1];
+      return n === undefined ? [] : [{ n: Number(n), sha: ref.sha }];
+    })
+    .sort((a, b) => a.n - b.n)
+    .map(({ n, sha }) => `stash ${n} ${sha}`);
+  return [`HEAD ${head}`, ...plain, ...stash].map((line) => `${line}\n`).join("");
+}
+export const fingerprintOf = (refs: readonly Pick<ArchivedRef, "name" | "sha">[]): string => createHash("sha256").update(inventoryText(refs)).digest("hex");
+
+/** git on this machine, with no hook, prompt or GIT_* setting of the environment's. */
+export const localGit: LocalGit = (args, cwd) =>
+  new Promise((resolve) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    execFile("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, timeout: 120_000, maxBuffer: 16 << 20, env: { ...env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } }, (error, stdout) => {
+      const code = error ? (typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 1) : 0;
+      resolve({ code, stdout: String(stdout) });
+    });
+  });
+
+/**
+ * On this machine: is `file` a git bundle whose refs are exactly what the
+ * sandbox put in it? Its header must say so, and `git bundle list-heads`
+ * must list every ref the sandbox put in the bundle at the same commit.
+ * (`git bundle verify` ran in the sandbox, where the commits the bundle
+ * builds on are; the bytes here are those bytes, by size and SHA-256.)
+ */
+export async function verifyCopy(file: string, refs: readonly ArchivedRef[], git: LocalGit = localGit): Promise<boolean> {
+  const handle = await open(file, "r");
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(32), 0, 32, 0);
+    if (!/^# v[23] git bundle\n/.test(buffer.subarray(0, bytesRead).toString("latin1"))) return false;
+  } finally {
+    await handle.close();
+  }
+  const listed = await git(["bundle", "list-heads", file]);
+  if (listed.code !== 0) return false;
+  const heads = new Set(listed.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
+  const inBundle = refs.filter((ref) => ref.where === "bundle");
+  return inBundle.length > 0 && inBundle.every((ref) => heads.has(`${ref.sha} ${ref.name}`));
+}
+
+export interface ArchiveTaskInput {
+  taskId: string;
+  targets: readonly ArchiveTarget[];
+  exec: ArchiveExec;
+  /** Where bundles live on this machine (the plugin's data folder); null: nowhere, so nothing is archived. */
+  dir: string | null;
+  chunkBytes?: number;
+  maxBytes?: number;
+  git?: LocalGit;
+  now?: () => Date;
+}
+
+const BUNDLE_TIMEOUT_MS = 300_000;
+const CHUNK_TIMEOUT_MS = 120_000;
+const DROP_TIMEOUT_MS = 60_000;
+
+/**
+ * Archive a task's work: bundle it in the sandbox, copy each bundle here,
+ * check it, and keep it. Never throws: anything that goes wrong is a code.
+ */
+export async function archiveTask(input: ArchiveTaskInput): Promise<ArchiveOutcome> {
+  const taskId = archiveTaskId(input.taskId);
+  if (!input.dir) return archiveFailed("no-archive-storage");
+  if (input.targets.length === 0) return archiveFailed("no-checkout");
+  const chunkBytes = Math.max(3, Math.trunc(input.chunkBytes ?? ARCHIVE_CHUNK_BYTES));
+  const git = input.git ?? localGit;
+  const drop = () => input.exec(dropScript(taskId), DROP_TIMEOUT_MS).catch(() => undefined);
+  let run: { stdout: string; exitCode: number | null };
+  try {
+    run = await input.exec(bundleScript(input.targets, taskId, input.maxBytes), BUNDLE_TIMEOUT_MS);
+  } catch {
+    await drop();
+    return archiveFailed("sandbox-unreachable");
+  }
+  const read = parseBundles(run.stdout, run.exitCode, input.targets);
+  if (!read.ok) {
+    await drop();
+    return archiveFailed(read.code);
+  }
+  const folder = join(input.dir, taskId);
+  const stamp = (input.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
+  const repos: ArchivedRepo[] = [];
+  try {
+    for (const [index, repo] of read.repos.entries()) {
+      if (repo.bundle === null) {
+        repos.push({ ...repo, bundle: null });
+        continue;
+      }
+      try {
+        await mkdir(folder, { recursive: true, mode: 0o700 });
+        await chmod(folder, 0o700);
+      } catch {
+        return archiveFailed("no-archive-storage");
+      }
+      const file = join(folder, `${stamp}-${index}.bundle`);
+      const part = `${file}.part`;
+      const copied = await copyBundle(input.exec, taskId, index, repo.bundle, part, chunkBytes);
+      if (copied !== null) return archiveFailed(copied);
+      if (!(await verifyCopy(part, repo.refs, git).catch(() => false))) {
+        await rm(part, { force: true }).catch(() => undefined);
+        return archiveFailed("archive-verification-failed");
+      }
+      try {
+        await rename(part, file);
+      } catch {
+        await rm(part, { force: true }).catch(() => undefined);
+        return archiveFailed("no-archive-storage");
+      }
+      repos.push({ ...repo, bundle: { file, ...repo.bundle } });
+    }
+    return { ok: true, repos };
+  } finally {
+    await drop();
+  }
+}
+
+/** Copy one bundle out, chunk by chunk, into `part` (mode 0600). Null when every byte is there and its SHA-256 matches. */
+async function copyBundle(exec: ArchiveExec, taskId: string, index: number, bundle: { sha256: string; bytes: number }, part: string, chunkBytes: number): Promise<ArchiveFailure | null> {
+  let handle;
+  try {
+    handle = await open(part, "wx", 0o600);
+  } catch {
+    return "no-archive-storage";
+  }
+  const hash = createHash("sha256");
+  let written = 0;
+  let ok = false;
+  try {
+    for (let chunk = 0; written < bundle.bytes; chunk++) {
+      let out: { stdout: string; exitCode: number | null };
+      try {
+        out = await exec(chunkScript(taskId, index, chunk, chunkBytes), CHUNK_TIMEOUT_MS);
+      } catch {
+        return "archive-copy-failed";
+      }
+      const match = /^BOAT_CHUNK ([A-Za-z0-9+/=]*)\nBOAT_CHUNK_END$/m.exec(out.stdout);
+      if (out.exitCode !== 0 || !match) return "archive-copy-failed";
+      const data = Buffer.from(match[1]!, "base64");
+      if (data.length !== Math.min(chunkBytes, bundle.bytes - written)) return "archive-copy-failed";
+      await handle.write(data);
+      hash.update(data);
+      written += data.length;
+    }
+    if (hash.digest("hex") !== bundle.sha256) return "archive-verification-failed";
+    ok = true;
+    return null;
+  } catch {
+    return "no-archive-storage";
+  } finally {
+    await handle.close().catch(() => undefined);
+    if (!ok) await rm(part, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Right before Clear all lets go: is every checkout still clean, with the
+ * refs, HEAD and stash entries it had when it was archived? "changed" for
+ * any difference (archive it again, or keep it); a code when it can't tell.
+ */
+export async function archiveStillCurrent(targets: readonly ArchiveTarget[], exec: ArchiveExec, archived: readonly Pick<ArchivedRepo, "path" | "fingerprint">[]): Promise<"same" | "changed" | ArchiveFailure> {
+  if (targets.length === 0 || targets.length !== archived.length || targets.some((target, i) => target.path !== archived[i]!.path)) return "changed";
+  let out: { stdout: string; exitCode: number | null };
+  try {
+    out = await exec(inventoryScript(targets), 120_000);
+  } catch {
+    return "sandbox-unreachable";
+  }
+  if (out.exitCode !== 0 || !/^BOAT_INVENTORY_DONE$/m.test(out.stdout)) return "work-unreadable";
+  for (const [i, repo] of archived.entries()) {
+    const line = new RegExp(`^BOAT_INVENTORY ${i} (clean|dirty|missing) ([0-9a-f]{64}|-)$`, "m").exec(out.stdout);
+    if (!line || line[2] === "-") return line?.[1] === "missing" ? "no-checkout" : "work-unreadable";
+    if (line[1] === "dirty") return "uncommitted-changes";
+    if (line[2] !== repo.fingerprint) return "changed";
+  }
+  return "same";
+}
+
+/** "acme/web: boat/x at abc1234, 3 refs in a git bundle on this machine (sha256 1a2b3c4d5e6f…), 1 on origin", for the task's history and the log. */
 export function archiveLine(repo: ArchivedRepo): string {
   const name = repo.repo ?? repo.path;
-  const head = repo.head.slice(0, 7);
-  if (repo.ref === null) return `${name}: nothing unshipped on ${repo.branch} (${head})`;
-  const commits = repo.commits === null ? "its commits" : `${repo.commits} commit${repo.commits === 1 ? "" : "s"}`;
-  return `${name}: ${commits} on ${repo.branch} (${head}), archived at ${repo.ref} on origin`;
+  const at = repo.head ? `${repo.branch} at ${repo.head.slice(0, 7)}` : repo.branch;
+  const bundled = repo.refs.filter((ref) => ref.where === "bundle").length;
+  const onOrigin = repo.refs.length - bundled;
+  const plural = (n: number) => `${n} ref${n === 1 ? "" : "s"}`;
+  if (repo.bundle === null) return `${name}: ${at}, nothing origin doesn't have (${plural(onOrigin)} on origin)`;
+  return `${name}: ${at}, ${plural(bundled)} in a git bundle on this machine (sha256 ${repo.bundle.sha256.slice(0, 12)}…)${onOrigin ? `, ${plural(onOrigin)} on origin` : ""}`;
 }
