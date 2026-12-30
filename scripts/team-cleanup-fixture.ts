@@ -50,10 +50,14 @@ export function cleanupFixture() {
   const tick = () => {
     now = new Date(start + Date.now() - wall);
     if (job && now.getTime() >= job.until) {
-      // The window is over: each card still as it was is answered "Let it go" (option 1).
+      // The window is over: each card still as it was is answered "Let it go" (option 1),
+      // and its task closed (here, at once), so its receipt says it ran.
       for (const { askId, revision } of job.waiting) {
         const consent = job.tap.consent({ kind: "ask", askId, revision, option: "1" });
-        try { engine.answerCleared(askId, revision, "1", consent); } catch { /* changed meanwhile: kept */ }
+        try {
+          engine.answerCleared(askId, revision, "1", consent);
+          engine.clearedRan(askId, consent.id);
+        } catch { /* changed meanwhile: kept */ }
       }
       job = null;
       cleanup = { ...cleanup, busy: [] };

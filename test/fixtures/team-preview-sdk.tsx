@@ -22,6 +22,8 @@ export const experimental_useRpcMutation = () => ({
     throw new Error("Static fixture preview");
   },
 });
+// The static page has no composer; the page's script (scripts/team-held-preview-sdk.tsx) brings Nora's.
+export const useComposers = () => [];
 export const useBbNavigate = () => ({
   toThread() {},
   toPluginPanel() {},
